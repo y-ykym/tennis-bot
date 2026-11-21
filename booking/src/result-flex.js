@@ -80,10 +80,11 @@ const slotRows = (label, slot, facility) => [row('予約者', label, { strong: t
 //   2026-11-10 に情報量を減らした: 見出しの下の言い直し・取り消し方の案内文・フッターのリンクを外し、予約番号は他の行と同じ大きさに
 //   penalty: 利用日がペナルティ期間(今日+3 日以内。「せってい」の「追加枠」の自動予約)なら、取消にペナルティが付く旨を出す(2026-10-15。10-25 に枠単位へ)
 //   doubleBooked: 同じ日に既にあった別の予約("17:00 木場公園")。自動予約が予約前の一覧を省いた回に、成立後の一覧で 2 件目と分かったときだけ渡す(2026-11-19)
-export function buildResultFlex(r, label = '', { auto = false, cancelData = null, penalty = false, doubleBooked = null } = {}) {
+//   swapped: 乗り換えで取り消した予約("9:00-11:00 亀戸中央公園")。swapFailed: 乗り換えで取り消すはずが取り消せなかった予約(2026-11-22)
+export function buildResultFlex(r, label = '', { auto = false, cancelData = null, penalty = false, doubleBooked = null, swapped = null, swapFailed = null } = {}) {
   const ok = r.status === 'success';
   // 見出しで「自動予約」と「LINE のボタン(手動)」を見分けられるようにする(2026-09-25)。自動予約: 🤖 + 「自動予約」。手動: 🎾/⚠️ + 「(ボタン)」
-  const title = auto ? (ok ? '🤖 自動予約が完了' : '🤖 自動予約できませんでした') : ok ? '🎾 予約完了(ボタン)' : '⚠️ 予約できませんでした(ボタン)';
+  const title = auto && ok && swapped ? '🤖 上位コートへ乗り換え' : auto ? (ok ? '🤖 自動予約が完了' : '🤖 自動予約できませんでした') : ok ? '🎾 予約完了(ボタン)' : '⚠️ 予約できませんでした(ボタン)';
   const rows = slotRows(label, r.slot, r.facility);
   if (ok) {
     rows.push(row('予約番号', r.reservationNo), row('料金', r.fee));
@@ -102,6 +103,8 @@ export function buildResultFlex(r, label = '', { auto = false, cancelData = null
       paddingAll: '10px',
       contents: [{ type: 'text', text, size: 'sm', color: '#8A4B00', wrap: true }],
     });
+    if (swapped) rows.push(row('取消', `${swapped}(乗り換え)`));
+    if (swapFailed) rows.push(warnBox(`⚠ 乗り換え前の予約(${swapFailed})を取り消せませんでした。「よやく」から取り消してください`));
     if (doubleBooked) rows.push(warnBox(`⚠ この日は予約が重なっています(${doubleBooked})。どちらかを取り消してください`));
     if (warn) {
       rows.push({

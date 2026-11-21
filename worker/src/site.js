@@ -340,6 +340,7 @@ export function isCancelDone(html) {
 }
 
 // 予約を1件キャンセルする。target = { id(予約番号), date, start, facility } は LINE のトークン由来。
+// (自動予約の「乗り換え」/auto/cancel からは { id?, date, start, matchFacility }。id が無ければ 日付・開始時刻・公園 で探す)
 // 手順: ログイン → 一覧 → 予約番号で行を探し、日付・時刻・公園も一致することを確認 → 取消 POST(1回だけ)→ 完了判定。
 // ログイン〜一覧取得までは fetchReservations と同じ再試行を行うが、取消 POST は絶対に再試行しない。
 // 戻り値: { status: 'success'|'not_found'|'mismatch'|'failed'|'unknown', reservation?, page? }
@@ -368,12 +369,15 @@ export async function cancelReservation(credentials, target, { signal, log = () 
   try {
     // 2. 対象行を探して照合
     const reservations = parseReservations(list);
-    const found = reservations.find((r) => r.id === target.id);
+    // 予約番号が無い依頼(自動予約の「乗り換え」。Pi の手元の一覧には番号が無い。2026-11-22)は 日付・開始時刻・公園 で行を探す。
+    // 公園の照合は target.matchFacility(施設名 → 真偽)があればそれで、無ければ施設名の完全一致
+    const sameFacility = (r) => (typeof target.matchFacility === 'function' ? !!target.matchFacility(r.facility) : r.facility === target.facility);
+    const found = target.id ? reservations.find((r) => r.id === target.id) : reservations.find((r) => r.date === target.date && r.start === target.start && sameFacility(r));
     if (!found) {
       log(`対象の予約が一覧にありません(${reservations.length}件中)`);
       return { status: 'not_found' };
     }
-    if (found.date !== target.date || found.start !== target.start || found.facility !== target.facility) {
+    if (found.date !== target.date || found.start !== target.start || !sameFacility(found)) {
       log(`対象の予約の内容が一致しません(一覧: ${found.date} ${found.start} ${found.facility})`);
       return { status: 'mismatch', reservation: found };
     }

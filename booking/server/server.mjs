@@ -27,6 +27,7 @@
 //   BROWSER_WARM=0          ブラウザを先に起こしてトップページを開いておく(src/browser-warmer.js。既定 on)のをやめる
 //   LOG_DIR                 サーバーのログを日付ごとに残す場所(例 /var/lib/booking/logs。無ければ docker logs だけ)
 //   NIGHT_HOLD=0            夜間(0:00〜8:00)の自動予約の成立カードを 8:00 にまとめて送る(src/morning-digest.js。既定 on)のをやめる
+//   AUTO_UPGRADE            '0' で、上位の公園への「乗り換え」(予約してから下位の予約を取消)を止める(既定は行う。2026-11-22)
 //   AUTO_SKIP_LIST          '0' で、自動予約が予約の前に必ずサイトの予約一覧を見る従来の動きに戻す(既定は、手元の予約一覧が使えれば省いて成立後に見る)
 //   DEBUG_DIR               失敗時のスクリーンショットと HTML の置き場(既定 /tmp/debug-out。volume に置くと作り直しても残る。7 日で削除)
 //   WARM_PRESEARCH_PARK     先に起こしたブラウザで検索しておく公園コード。カンマ区切りで複数可(例 1160,1050,1040。2026-11-01 から)。
@@ -72,7 +73,7 @@ import { createCalendarSyncRequester } from '../src/calendar-sync-request.js';
 
 const require = createRequire(import.meta.url);
 const { jstTodayIso } = require('../../lib/date.js');
-const { sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlansOrThrow, triggerCalendarSync } = require('../../lib/auto-client.js');
+const { sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlansOrThrow, triggerCalendarSync, cancelReservationViaWorker } = require('../../lib/auto-client.js');
 const { AUTO_BOOKING } = require('../../lib/config.js');
 const { slotKey } = require('../../lib/auto-rules.js');
 // 従来の空き通知カード(予約ボタン付き)。予約直前に対象外になった枠を Pi から通知するのに使う。
@@ -390,6 +391,7 @@ if (AUTO_MODE !== 'off') {
         dropAllowedSlots: (slots) => dropAllowedSlots(WORKER_URL, SECRET, slots),
         tennisbear: (person) => fetchTennisbearPlans(WORKER_URL, SECRET, person),
         plans: () => fetchPlansOrThrow(WORKER_URL, SECRET),
+        cancel: (target) => cancelReservationViaWorker(WORKER_URL, SECRET, target),
         calendarSync: (person) => requestCalendarSync(person, 'auto-booked'),
       },
       credentialsFor: (person) => {
@@ -399,6 +401,8 @@ if (AUTO_MODE !== 'off') {
       // 候補 1 件の予約実行(行列の中で呼ばれる)。手動と同じセッション扱いにして、reCAPTCHA v2 の /vnc も同じ仕組みで動くようにする
       // 手元の予約一覧が使えるとき、予約の前の一覧(昼間 4.5 秒)を省き、成立の後に見る(AUTO_SKIP_LIST=0 で従来どおり予約の前に見る。2026-11-19)
       skipListCheck: process.env.AUTO_SKIP_LIST !== '0',
+      // 上位の公園が空いたら予約してから下位の予約を取り消す「乗り換え」(AUTO_UPGRADE=0 で止める。2026-11-22)
+      upgrade: process.env.AUTO_UPGRADE !== '0',
       book: async (c, { beforeApply, stillVacant, skipList }) => {
         // 空き照会の面数(c.count)を vacant として渡し、高速経路の週データの再確認(5〜10 秒)を飛ばす(2026-11-01)。
         // 2026-10-25 は渡さなかった: サーバーは枠選択 Ajax でも確認画面でも空きを検証せず(送った akiNum が 1 以上なら空きでないセルでも

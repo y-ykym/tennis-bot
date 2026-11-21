@@ -71,7 +71,7 @@ import { signCancelToken, verifyCancelToken, penaltyApplies } from './cancel-tok
 import { attachWeather } from './weather.js';
 import { handleBooking, startBooking, BOOK_POSTBACK_PREFIX, MSG_BOOK, bookSlotText } from './booking.js';
 import { runMonitor } from './monitor.js';
-import { handleAuto, addExcludedSlots, buildAutoSettingsReply, handleAutoPostback, handleAutoSwitchCommand, handleNotifySwitchCommand, AUTO_COMMAND_TEXT, AUTO_ON_TEXT, AUTO_OFF_TEXT, NOTIFY_ON_TEXT, NOTIFY_OFF_TEXT, AUTO_POSTBACK_PREFIX } from './auto.js';
+import { handleAuto, parkCodeOf, addExcludedSlots, buildAutoSettingsReply, handleAutoPostback, handleAutoSwitchCommand, handleNotifySwitchCommand, AUTO_COMMAND_TEXT, AUTO_ON_TEXT, AUTO_OFF_TEXT, NOTIFY_ON_TEXT, NOTIFY_OFF_TEXT, AUTO_POSTBACK_PREFIX } from './auto.js';
 import { runPenaltyAlert, PENALTY_ALERT_CRONS, DEADLINE_CRON, endOfJstDaySec, DEFAULT_PENALTY_DAYS } from './penalty-alert.js';
 import { CARD_COMMAND_TEXT, buildCardReply, handleCardImage, MSG_CARD_FAILED } from './card.js';
 import { CONTACT_COMMAND_TEXT, buildContactReply, MSG_CONTACT_FAILED } from './contacts.js';
@@ -127,6 +127,8 @@ export default {
     // フェーズ3 自動予約の API(/auto/*。Pi と Actions から署名付きで)。src/auto.js
     // /auto/plans(Actions が空き通知を絞るのに使う A・B の予定。2026-09-27)の取得関数はここで渡す(auto.js → index.js の循環 import を避ける)
     const auto = await handleAuto(request, env, ctx, {
+      // /auto/cancel(Pi の「乗り換え」。上位の公園を予約できた後に、優先順の低い予約を 1 件取り消す。2026-11-22)
+      cancelSite: ({ person, date, start, park, id }) => cancelForAuto(env, { person, date, start, park, id }),
       fetchResults: () => fetchAllReservations(env, { budgetMs: PLANS_FETCH_BUDGET_MS, retryUntilMs: PLANS_RETRY_UNTIL_MS, requestTimeoutMs: PLANS_REQUEST_TIMEOUT_MS }),
       fetchTb: () => fetchAllTennisbear(env),
       // フェーズ11 /auto/calendar-sync(Pi が予約成立の直後に呼ぶ)。同期する人の分だけ都・テニスベアに取りに行く(slots)
@@ -531,6 +533,26 @@ async function replyAutoSettings(env, replyToken, command = AUTO_COMMAND_TEXT) {
 }
 
 // ---- フェーズ1.6 キャンセル ----
+
+// 自動予約の「乗り換え」の取消(/auto/cancel)。確認カードは無い(Pi が上位の公園を予約できた直後に頼む)。
+// 予約番号があればそれで、無ければ 日付・開始時刻・公園コード で一覧の行を探す。除外枠への登録は auto.js 側
+const AUTO_CANCEL_BUDGET_MS = 45000;
+export async function cancelForAuto(env, { person, date, start, park, id }, { cancel = cancelReservation } = {}) {
+  const p = configuredPeople(env).find((x) => x.slot === person);
+  if (!p) throw new AuthError(`${person} の利用者情報が未設定です`);
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), AUTO_CANCEL_BUDGET_MS);
+  try {
+    return await cancel(
+      { userId: p.userId, password: p.password },
+      { id, date, start, matchFacility: (facility) => parkCodeOf(facility) === park },
+      { signal: controller.signal, log: (msg) => console.log(`[cancel:auto:${p.slot}] ${msg}`), retryUntil: started + 20000 }
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const slotText = (t) => `${t.person} ${t.date} ${t.start} ${t.facility}`;
 

@@ -29,6 +29,12 @@
 //     予約一覧に「自分が自動予約した枠」が無ければ、サイトで手放したとみなして Worker に除外枠として登録する
 //     (一覧が本物の画面でなければ reserve.js が先に中止するので、ここには本物の一覧しか来ない。2026-10-10 に追加)
 //
+//   乗り換え(2026-11-22 本人指示): その日が既に上限まで埋まっていても、候補がいまの予約より優先順の高い公園(大島 → 木場 → 猿江 → 亀戸)で、
+//     時間が重ならなければ、候補を先に予約してから、優先順のいちばん低い予約を Worker(POST /auto/cancel)に頼んで取り消す。
+//     取り消す予約の選び方は lib/auto-rules.js の pickUpgradeVictim(A・B のテニスベアの予定と重なる予約は取り消さない)。
+//     対象は自動予約の対象の日だけ(利用日が今日+4 日以降 = 取消にペナルティが付かない。追加枠の予約では乗り換えない)。
+//     平日は猿江しか見ないので、実質は土日祝だけ。取消に失敗したら成立カードで知らせる(予約が 1 件多い状態)。AUTO_UPGRADE=0 で止める
+//
 //   mode: 'on'     予約まで行う(heartbeat の active=true → Actions は対象期間の枠を通知しない)
 //         'dry-run' 照会と振り分けだけ行い、予約するはずの枠をログに出す(active=false → Actions は従来どおり全部通知)
 //   LINE の「じどうおふ」/「じどうおん」: Worker の KV のスイッチを heartbeat の応答(enabled)で受け取る。OFF の間は mode='on' でも
@@ -57,7 +63,7 @@ const require = createRequire(import.meta.url);
 const { AUTO_BOOKING, PARKS } = require('../../lib/config.js');
 const { isTargetSlot } = require('../../lib/filter.js');
 const { jstTodayIso, jstEndOfDaySec, jstHHMM, daysBetween } = require('../../lib/date.js');
-const { slotKey, parkOf, planAutoBooking, classifySlot, isFreeCancelLastDay, isPenaltyPeriod, startHHMM, findPlaceConflict, maxPerDayFor } = require('../../lib/auto-rules.js');
+const { slotKey, parkOf, planAutoBooking, classifySlot, isFreeCancelLastDay, isPenaltyPeriod, startHHMM, findPlaceConflict, maxPerDayFor, pickUpgradeVictim } = require('../../lib/auto-rules.js');
 
 // 除外一覧はこれより古いものを使わない(Worker に繋がらない間は、これを過ぎたら予約しない)
 const EXCLUSIONS_MAX_AGE_MS = 30 * 60 * 1000;
@@ -182,6 +188,9 @@ export function createAutoRunner({
   // 手元の予約一覧(下の siteList)が使えるとき、予約の前にサイトで予約一覧を見るのを省く(昼間で 1 通信 4.5 秒。2026-11-19 本人決定)。
   // 代わりに成立の後で一覧を見て、同じ日に 2 件入っていたらカードで知らせる。false で従来どおり予約の前に見る(server は AUTO_SKIP_LIST=0)
   skipListCheck = true,
+  // 上位の公園への乗り換え(予約してから下位の予約を取消)。false で止める(server は AUTO_UPGRADE=0)
+  upgrade = true,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)), // 取消のやり直しの前の待ち(テストで差し替える)
   eventLog = null, // auto-events.js の { append(obj) }。枠の出現・消滅・試行の記録(照会間隔の調整用)。無ければ記録しない
 }) {
   const interval = Math.max(Number(pollMs) || AUTO_BOOKING.POLL_INTERVAL_MS, AUTO_BOOKING.MIN_POLL_INTERVAL_MS);
@@ -615,7 +624,13 @@ export function createAutoRunner({
     const allowed = !!again.allowed;
     if (allowed) log(`追加枠なので 1 日の上限・場所の判定は掛けません: ${describe(c)}`);
     const maxDay = maxPerDayFor(c.date); // 平日 1 件・土日祝 2 件(2026-11-21)
-    const remaining = allowed ? null : remainingFor(c.date);
+    // 乗り換え: 手元の予約一覧でその日が上限まで埋まっていても、候補より優先順の低い公園の予約(時間が重ならないもの)があれば、
+    // 候補を先に予約してからその予約を取り消す。victim = 取り消す予約(無ければ従来どおり上限で見送り)
+    const local = usableSiteList();
+    const mineLocal = local ? (local.byPerson[c.person] || []).filter((r) => r.date === c.date) : [];
+    let victim = !allowed && mineLocal.length >= maxDay ? await findVictim(c, mineLocal) : null;
+    if (victim) log(`乗り換えの候補: ${describe(c)} を予約できたら ${victim.start} ${parkOf(victim.park ?? victim.facility)?.name} を取り消します(手元の予約一覧で判定)`);
+    const remaining = allowed || victim ? null : remainingFor(c.date);
     if (remaining != null && remaining <= 0) {
       log(`見送り: ${describe(c)} (${c.date} は既に ${maxDay} 件あるため。ログインせず)`);
       attempt(c, 'capped', `${c.date} は既に ${maxDay} 件あるため`);
@@ -623,7 +638,7 @@ export function createAutoRunner({
       return { status: 'capped' };
     }
     // 手元の予約一覧(1 時間ごとに取り直し)でその日が上限なら、ログインせずに見送る(2026-11-19)
-    const listed = allowed ? null : listedCount(c.person, c.date);
+    const listed = allowed || victim ? null : listedCount(c.person, c.date);
     if (listed != null && listed >= maxDay) {
       log(`見送り: ${describe(c)} (${c.date} は既に ${listed} 件の予約があるため。手元の予約一覧(${Math.round((now() - siteList.at) / 60000)} 分前)で判定。ログインせず)`);
       attempt(c, 'capped', `${c.date} は既に ${listed} 件の予約があるため(手元の予約一覧)`);
@@ -647,10 +662,9 @@ export function createAutoRunner({
     }
     // 手元の予約一覧が使えるなら、予約の前にサイトで一覧を見るのを省く(skipList)。重なり・隣の時間帯の別の公園の判定も手元の一覧で先に行う
     // (上限 1 件のうちは上の件数の判定が先に当たる。追加枠は時間が重なる予約だけ見る)。成立の後に一覧を見て答え合わせをする(下の reservationsAfter)
-    const local = skipListCheck ? usableSiteList() : null;
-    const skipList = !!local;
+    const skipList = skipListCheck && !!local;
     if (skipList) {
-      const mine = (local.byPerson[c.person] || []).filter((r) => r.date === c.date);
+      const mine = mineLocal.filter((r) => r !== victim); // 乗り換えで取り消す予約とは、接していてもよい
       const conflict = findPlaceConflict(c, mine, { overlapOnly: allowed });
       if (conflict) {
         log(`見送り: ${describe(c)} (${conflict.reason}。手元の予約一覧(${Math.round((now() - local.at) / 60000)} 分前)で判定。ログインせず)`);
@@ -666,16 +680,18 @@ export function createAutoRunner({
       const sameDay = reservations.filter((r) => r.date === c.date);
       listCount = sameDay.length;
       await detectReleased(c.person, reservations, today);
-      if (!allowed && listCount >= maxDay) {
+      // 乗り換えで取り消す予約は、サイトの本物の一覧で選び直す(予約番号も付く)
+      victim = !allowed && listCount >= maxDay ? await findVictim(c, sameDay) : null;
+      if (!allowed && listCount >= maxDay && !victim) {
         return { status: 'capped', message: `${c.date} は既に ${listCount} 件の予約があるため見送りました(手動分を含む)` };
       }
       // 隣接の判定(その 2): 都の予約一覧。時間が重なる予約・隣の時間帯の別の公園の予約があれば見送る(上限が 1 件のうちは通常ここに来ないが、上限を戻したときのため)。
       // 追加枠は時間が重なる予約だけ見る
-      const conflict = findPlaceConflict(c, sameDay, { overlapOnly: allowed });
+      const conflict = findPlaceConflict(c, sameDay.filter((r) => r !== victim), { overlapOnly: allowed });
       if (conflict) return { status: 'conflict', message: conflict.reason };
       return null;
     };
-    log(`自動予約 開始: ${describe(c)} 予約者=${creds.label}(${c.person})${skipList ? ` [予約前の一覧は省く。手元の一覧 ${Math.round((now() - local.at) / 60000)} 分前]` : ''}`);
+    log(`自動予約 開始: ${describe(c)} 予約者=${creds.label}(${c.person})${victim ? ' [乗り換え]' : ''}${skipList ? ` [予約前の一覧は省く。手元の一覧 ${Math.round((now() - local.at) / 60000)} 分前]` : ''}`);
     // stillVacant: 直近の照会にこの枠がまだあるか(server.mjs が、やり直しの前に見る。消えていればやり直さず taken。2026-11-01)
     const stillVacant = () => lastTargets.some((s) => slotKey(s) === key);
     const bookOnce = async () => {
@@ -708,8 +724,11 @@ export function createAutoRunner({
       const after = result.reservationsAfter;
       const sameDay = after.filter((r) => r.date === c.date);
       listCount = Math.max(sameDay.length - 1, 0); // 今回の 1 件を除いた、予約の前の件数に当たる数
-      if (!allowed && sameDay.length > maxDay) {
-        const others = sameDay.filter((r) => !(r.start === startHHMM(c.startHour) && parkOf(r.facility)?.code === c.park));
+      // 乗り換えのときは、取り消す予約をサイトの本物の一覧の行に置き換える(予約番号が付く)。取り消す前なので 1 件多いのが正しい
+      const sameAsVictim = (r) => !!victim && r.start === victim.start && parkOf(r.facility)?.code === parkOf(victim.park ?? victim.facility)?.code;
+      if (victim) victim = sameDay.find(sameAsVictim) || victim;
+      if (!allowed && sameDay.length > maxDay + (victim ? 1 : 0)) {
+        const others = sameDay.filter((r) => !(r.start === startHHMM(c.startHour) && parkOf(r.facility)?.code === c.park) && !sameAsVictim(r));
         doubled = others.length ? others : sameDay;
         log(`⚠ 二重予約: ${c.date} に ${sameDay.length} 件の予約があります(手元の予約一覧に無かった予約: ${doubled.map((r) => `${r.start} ${r.facility}`).join(' / ')})。どちらかを取り消してください`);
         event('double_booked', { key, person: c.person, date: c.date, others: doubled.map((r) => ({ start: r.start, facility: r.facility, id: r.id })) });
@@ -746,6 +765,8 @@ export function createAutoRunner({
         (siteList.byPerson[c.person] ||= []).push({ date: c.date, start, end, park: c.park, facility: park?.name || '', addedAt: now() });
       }
       await dropAllowedSlotsAt(c.date);
+      // 乗り換え: 予約が取れたので、優先順の低い方の予約を取り消す(カレンダーの同期より先に)
+      const swap = victim ? await cancelVictim(c, victim) : null;
       // フェーズ11: その人の Google カレンダーの同期を Worker に頼む(待たない。配線が無ければ何もしない)
       if (typeof worker.calendarSync === 'function') {
         try {
@@ -775,7 +796,7 @@ export function createAutoRunner({
       // ペナルティ期間の枠(「せってい」の追加枠)の成功カードには、取消にペナルティが付く旨を添える(2026-10-15。10-25 に枠単位へ)
       const penalty = isPenaltyPeriod(c.date, today);
       const doubleBooked = doubled ? doubled.map((r) => `${r.start} ${r.facility}`).join('・') : null;
-      await notify(buildResultFlex({ slot: bookingSlot(c), ...result }, creds.label, { auto: true, cancelData, penalty, doubleBooked }), '自動予約の成立カード');
+      await notify(buildResultFlex({ slot: bookingSlot(c), ...result }, creds.label, { auto: true, cancelData, penalty, doubleBooked, ...(swap ? (swap.ok ? { swapped: swap.name } : { swapFailed: swap.name }) : {}) }), '自動予約の成立カード');
     } else if (!SILENT_STATUSES.has(result.status)) {
       await notify(buildResultFlex({ slot: bookingSlot(c), ...result, facility: result.facility || parkOf(c.park)?.name || c.facility }, creds.label, { auto: true }), '自動予約の結果カード');
     } else if (result.status === 'taken' || result.status === 'duplicate' || result.status === 'error') {
@@ -783,6 +804,61 @@ export function createAutoRunner({
     }
     state.save();
     return result;
+  }
+
+  // 乗り換えで取り消す予約を選ぶ(無ければ null)。A・B のテニスベアの予定と時間が重なる予約は取り消さない
+  // (そのコートでイベントを主催・参加している)。テニスベアの予定が取れなければ乗り換えない(安全側)
+  async function findVictim(c, sameDay) {
+    if (!upgrade || typeof worker.cancel !== 'function') return null;
+    if (!pickUpgradeVictim(c, sameDay)) return null; // テニスベアを見る前に、対象になりうる予約があるかだけ先に見る
+    const events = [];
+    for (const person of ['A', 'B']) {
+      const tb = await tennisbearPlansFor(person);
+      if (!tb) {
+        log(`乗り換えは見送り: ${describe(c)} (${person} のテニスベアの予定が取れず、取り消してよい予約か判定できないため)`);
+        return null;
+      }
+      events.push(...tb.events);
+    }
+    return pickUpgradeVictim(c, sameDay, { protectedPlans: events });
+  }
+
+  // 乗り換えの後半: 上位の公園を予約できた後、優先順の低い予約 victim を Worker に頼んで取り消す。戻り値 { ok, name }。
+  // 通信の失敗(Worker に届かない・応答が来ない)は 1 回だけやり直す(1 回目で取り消せていれば 2 回目は「一覧に無い」= 済み)。
+  // 取り消せなければ予約が 1 件多いままなので、成立カードとログで知らせる(人が「よやく」から取り消す)
+  async function cancelVictim(c, victim) {
+    const vPark = parkOf(victim.park ?? victim.facility);
+    const end = victim.end || startHHMM(Number(victim.start.slice(0, 2)) + 2);
+    const name = `${victim.start}-${end} ${vPark.name}`;
+    const vKey = slotKey({ park: vPark.code, date: victim.date, start: victim.start });
+    const fail = (why) => {
+      log(`⚠ 乗り換えの取消に失敗: ${victim.date} ${name}(${why})。予約が 1 件多い状態です。「よやく」から取り消してください`);
+      event('upgrade_cancel_failed', { key: c.key, victim: vKey, person: c.person, reason: why });
+      return { ok: false, name };
+    };
+    // 予約に時間がかかって日付が変わり、取消にペナルティが付く期間に入っていたら取り消さない
+    if (isPenaltyPeriod(victim.date, jstTodayIso(now()))) return fail('取消にペナルティが付く期間に入ったため取り消していない');
+    const target = { person: c.person, date: victim.date, start: victim.start, park: vPark.code, ...(victim.id ? { id: victim.id } : {}) };
+    let res = null;
+    for (let n = 1; n <= 2 && !res; n++) {
+      try {
+        res = await worker.cancel(target);
+      } catch (e) {
+        log(`  乗り換えの取消を Worker に頼めませんでした(${n}/2 回目): ${e.message}`);
+        if (n < 2) await sleep(5000);
+        else return fail(`Worker に頼めなかった: ${e.message}`);
+      }
+    }
+    if (res?.status !== 'success' && res?.status !== 'not_found') return fail(`結果 ${res?.status || '不明'}`);
+    // 手元の一覧・自分の予約の記録から外す。空いた枠を取り直さないよう、除外枠の写しにも足す(Worker 側は取消と同時に載せている)
+    if (siteList) siteList.byPerson[c.person] = (siteList.byPerson[c.person] || []).filter((r) => !(r.date === victim.date && r.start === victim.start && parkOf(r.park ?? r.facility)?.code === vPark.code));
+    state.removeOwn(vKey);
+    if (exclusions && !exclusions.slots.some((x) => slotKey(x) === vKey)) exclusions.slots.push({ park: vPark.code, date: victim.date, start: victim.start, end, facility: vPark.name, reason: 'cancel', at: now() });
+    const mem = dayRemaining.get(c.date);
+    if (mem) dayRemaining.set(c.date, { remaining: mem.remaining + 1, at: mem.at });
+    log(`乗り換え完了: ${victim.date} ${name} を取り消しました(${describe(c)} を予約済み)${res.status === 'not_found' ? '。予約一覧には既にありませんでした' : ''}`);
+    event('upgraded', { key: c.key, victim: vKey, person: c.person });
+    return { ok: true, name };
   }
 
   // error で終わった枠を行列の後ろへ戻す(ERROR_REQUEUE_MAX 回まで)。今の実行が終わる前に入れるので、待っている他の枠の後ろに付く

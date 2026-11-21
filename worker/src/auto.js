@@ -21,6 +21,11 @@
 //                             Pi が予約直前に呼ぶ(2026-09-24)。その人のテニスベアの今後の予定(tennisbear.js)を、公園コードを付けて返す。
 //                             隣の時間帯に別の場所の予定があれば Pi は自動予約を見送る。TB_EMAIL_*/TB_PASS_* が無い人は configured:false・events:[]。
 //                             取得に失敗したら 502(Pi は直近の結果があればそれで判定し、無ければ見送る)。イベント名は返さない・ログにも出さない
+//     POST /auto/cancel       { person: 'A'|'B', date, start, park(公園コード), id?(予約番号) } → { status, reservation? }
+//                             Pi の「乗り換え」(2026-11-22。上位の公園を予約できた後、優先順の低い予約を取り消す)。Worker が都のサイトにログインして
+//                             その 1 件を取り消し(site.js の cancelReservation。取消 POST は 1 回だけ)、成功したら除外枠に載せる(空いた枠を取り直さない)。
+//                             取消にペナルティが付く日(利用日 ≤ 今日+3 日)は取り消さず status:'penalty' を返す(Pi 側も見ているが念のため)。
+//                             status は success / not_found / mismatch / failed / unknown / penalty / auth_error。取消の関数は index.js が cancelSite で渡す
 //     GET  /auto/plans        → { plans: [{ person, label, source:'site'|'tennisbear', date, start, end, park, facility }], failed: ['太郎(都の予約)', …] }
 //                             Actions が空き通知を送る直前に呼ぶ(2026-09-27)。A・B 両方の都の予約(index.js の fetchAllReservations)と
 //                             テニスベアの予定(fetchAllTennisbear)を 1 本の配列にして返す。Actions は時間が重なる枠を通知せず、
@@ -404,7 +409,8 @@ export async function fetchAllPlans({ fetchResults, fetchTb } = {}) {
 // このモジュールが扱うパス(/auto/*)なら Response、それ以外は null
 //   fetchEvents: /auto/tennisbear のテニスベア取得(テストで差し替え)。fetchResults / fetchTb: /auto/plans の A・B の予定の取得(index.js が渡す)
 //   runSync: /auto/calendar-sync(フェーズ11。Pi が予約成立の直後に呼ぶ・手動の確認にも使う)の同期関数(index.js が渡す。{ persons, dryRun, reason } を受ける)
-export async function handleAuto(request, env, ctx, { now = Date.now(), fetchEvents, fetchResults, fetchTb, runSync } = {}) {
+//   cancelSite: /auto/cancel の取消関数(index.js が渡す。{ person, date, start, park, id } を受けて site.js の cancelReservation の結果を返す)
+export async function handleAuto(request, env, ctx, { now = Date.now(), fetchEvents, fetchResults, fetchTb, runSync, cancelSite } = {}) {
   const url = new URL(request.url);
   const p = url.pathname;
   if (!p.startsWith('/auto/')) return null;
@@ -441,6 +447,34 @@ export async function handleAuto(request, env, ctx, { now = Date.now(), fetchEve
     if (Array.isArray(json.dropAllowSlots) && json.dropAllowSlots.length) await dropAllowedSlotsAt(env, json.dropAllowSlots, now);
     const ex = await addExcludedSlots(env, Array.isArray(json.addSlots) ? json.addSlots : [], now);
     return Response.json(ex);
+  }
+  if (p === '/auto/cancel' && request.method === 'POST') {
+    if (typeof cancelSite !== 'function') return new Response('not implemented', { status: 501 });
+    const { person, date, start, park } = json;
+    const id = typeof json.id === 'string' && json.id ? json.id : undefined;
+    if ((person !== 'A' && person !== 'B') || !/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !/^\d{2}:\d{2}$/.test(start || '') || !PARK_NAMES[park]) return new Response('bad request', { status: 400 });
+    const today = jstTodayIso(now);
+    if (date < today || isPenaltyPeriod(date, today)) {
+      console.warn(`[auto] /auto/cancel: ${date} は取消にペナルティが付く期間(または過去)のため取り消しません`);
+      return Response.json({ status: 'penalty' });
+    }
+    let result;
+    try {
+      result = await cancelSite({ person, date, start, park, id });
+    } catch (e) {
+      console.error(`[auto] /auto/cancel に失敗: ${e.message}`);
+      return Response.json({ status: e.name === 'AuthError' ? 'auth_error' : 'failed' });
+    }
+    console.log(`[auto] /auto/cancel(乗り換え): ${result.status} ${person} ${date} ${start} ${PARK_NAMES[park]}`);
+    if (result.status === 'success') {
+      try {
+        await addExcludedSlots(env, [{ park, date, start, reason: 'cancel' }], now);
+      } catch (e) {
+        console.error(`[auto] 除外枠の登録に失敗(取消自体は成功): ${e.message}`);
+      }
+    }
+    const r = result.reservation;
+    return Response.json({ status: result.status, ...(r ? { reservation: { id: r.id, date: r.date, start: r.start, end: r.end, facility: r.facility } } : {}) });
   }
   if (p === '/auto/plans' && request.method === 'GET') {
     return Response.json(await fetchAllPlans({ fetchResults, fetchTb }));

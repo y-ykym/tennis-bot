@@ -80,6 +80,7 @@ function harness({ mode = 'on', slots = [], exclusions = { dates: [], slots: [] 
     now: () => t,
     eventLog: eventsFile ? createEventLog({ file: eventsFile }) : null,
     ...(skipListCheck === undefined ? {} : { skipListCheck }),
+    sleep: async () => {},
   });
   return {
     runner, state, queue, logs, notified, heartbeats, added, dropped, bookings, bookOpts, vacancyCards, workerRef,
@@ -1792,4 +1793,163 @@ test('22 日 0 時台(2026-11-22): 照会が連続で失敗しても間隔は 1 
   assert.equal(runner.consecutiveFailures(), 6);
   assert.equal(runner.backoffMs(30_000), 60_000);
   assert.ok(logs.some((m) => m.includes('先着受付の開く時間帯なので 1 分より長くは空けない')), logs.join('\n'));
+});
+
+// ---- 乗り換え(2026-11-22): 上位の公園が空いたら予約してから、優先順の低い予約を取り消す ----
+const allTexts = (node, out = []) => {
+  if (Array.isArray(node)) node.forEach((n) => allTexts(n, out));
+  else if (node && typeof node === 'object') {
+    if (typeof node.text === 'string') out.push(node.text);
+    Object.values(node).forEach((v) => allTexts(v, out));
+  }
+  return out;
+};
+// 9/27(日)17:00 に亀戸(優先順 4)の予約がある状態から始める
+function upgradeHarness({ cancel, tennisbear, skipListCheck, reservations } = {}) {
+  const cancels = [];
+  const res = reservations || { A: [{ id: 'K1', date: '2026-09-27', start: '17:00', end: '19:00', facility: '亀戸中央公園' }] };
+  const h = harness({
+    reservations: res,
+    skipListCheck,
+    workerOverride: {
+      plans: async () => ({ plans: res.A.map((r) => sitePlan('A', r.date, r.start, { 亀戸中央公園: '1050', 大島小松川公園: '1160', 猿江恩賜公園: '1040', 木場公園: '1060' }[r.facility])), failed: [] }),
+      cancel: async (target) => {
+        cancels.push(target);
+        return cancel ? cancel(target, cancels.length) : { status: 'success' };
+      },
+      ...(tennisbear ? { tennisbear } : {}),
+    },
+  });
+  return Object.assign(h, { cancels, res });
+}
+
+test('乗り換え(2026-11-22): その日が上限でも、優先順の高い公園の空き(時間が違う)は予約してから、低い方の予約を取り消す。カードは「乗り換え」', async () => {
+  const h = upgradeHarness();
+  await h.runner.tick();
+  await flush();
+  h.advance(60_000);
+  h.setSlots([slot('大島小松川公園', '2026-09-27', '09:00-11:00')]);
+  await h.runner.tick();
+  await flush();
+  assert.deepEqual(h.bookings, ['2026-09-27 1160 9 A'], h.logs.join('\n'));
+  assert.deepEqual(h.cancels, [{ person: 'A', date: '2026-09-27', start: '17:00', park: '1050', id: 'K1' }], '予約の後に、サイトの一覧の予約番号つきで取消を頼む');
+  assert.equal(h.state.attemptStatus('1160|2026-09-27|09:00'), 'success');
+  assert.deepEqual(h.runner.siteList().byPerson.A.map((r) => `${r.start} ${r.park}`), ['09:00 1160'], '手元の一覧は大島だけになる');
+  assert.ok(h.runner.exclusions().slots.some((x) => x.park === '1050' && x.start === '17:00'), '空いた亀戸は除外枠の写しに入る(取り直さない)');
+  assert.ok(!h.logs.some((l) => l.includes('二重予約')), '取り消す前の 2 件は二重予約として騒がない');
+  const card = h.notified[0].m;
+  assert.ok(card.altText.includes('上位コートへ乗り換え'));
+  assert.ok(allTexts(card.contents).some((t) => t.includes('17:00-19:00 亀戸中央公園(乗り換え)')));
+  // 空いた亀戸 17:00 が次の照会で見えても取り直さない。その日は上限のまま
+  h.advance(60_000);
+  h.setSlots([slot('亀戸中央公園', '2026-09-27', '17:00-19:00')]);
+  await h.runner.tick();
+  await flush();
+  assert.equal(h.bookings.length, 1);
+});
+
+test('乗り換え(2026-11-22): 優先順が低い・同じ公園の空き、時間が重なる空きでは乗り換えない(従来どおり上限で見送り)', async () => {
+  const h = upgradeHarness({ reservations: { A: [{ id: 'S1', date: '2026-09-27', start: '17:00', end: '19:00', facility: '猿江恩賜公園' }] } });
+  await h.runner.tick();
+  await flush();
+  h.advance(60_000);
+  // 亀戸(下位)・猿江(同じ)・大島の同じ時間(サイトが同じ時間の 2 件目を断る)
+  h.setSlots([slot('亀戸中央公園', '2026-09-27', '09:00-11:00'), slot('猿江恩賜公園', '2026-09-27', '11:00-13:00'), slot('大島小松川公園', '2026-09-27', '17:00-19:00')]);
+  await h.runner.tick();
+  await flush();
+  assert.deepEqual(h.bookings, []);
+  assert.deepEqual(h.cancels, []);
+  assert.equal(h.state.attemptStatus('1160|2026-09-27|17:00'), 'capped');
+});
+
+test('乗り換え(2026-11-22): いまの予約の時間にテニスベアの予定(A・B どちらでも)があれば取り消さない。テニスベアが取れないときも乗り換えない', async () => {
+  const tb = { A: [], B: [{ source: 'tennisbear', date: '2026-09-27', start: '17:00', end: '19:00', park: '1050', facility: '亀戸中央公園' }] };
+  let fail = false;
+  const h = upgradeHarness({
+    tennisbear: async (person) => {
+      if (fail) throw new Error('down');
+      return { configured: true, events: tb[person] };
+    },
+  });
+  await h.runner.tick();
+  await flush();
+  h.advance(60_000);
+  h.setSlots([slot('大島小松川公園', '2026-09-27', '09:00-11:00')]);
+  await h.runner.tick();
+  await flush();
+  assert.deepEqual(h.bookings, []);
+  assert.equal(h.state.attemptStatus('1160|2026-09-27|09:00'), 'capped');
+  // テニスベアが取れない(使い回しの期限も切れた)
+  fail = true;
+  h.runner.tbPlans.clear();
+  h.advance(60_000);
+  h.setSlots([slot('木場公園', '2026-09-27', '11:00-13:00')]);
+  await h.runner.tick();
+  await flush();
+  assert.deepEqual(h.bookings, []);
+  assert.deepEqual(h.cancels, []);
+  assert.ok(h.logs.some((l) => l.includes('乗り換えは見送り')), h.logs.join('\n'));
+});
+
+test('乗り換え(2026-11-22): 取消を頼む通信が 1 回失敗したらやり直す。取り消せなければ成立カードで知らせ、手元の一覧には 2 件残す', async () => {
+  const h = upgradeHarness({
+    cancel: (target, n) => {
+      if (n === 1) throw new Error('fetch failed');
+      return { status: 'success' };
+    },
+  });
+  await h.runner.tick();
+  await flush();
+  h.advance(60_000);
+  h.setSlots([slot('大島小松川公園', '2026-09-27', '09:00-11:00')]);
+  await h.runner.tick();
+  await flush();
+  assert.equal(h.cancels.length, 2);
+  assert.ok(h.notified[0].m.altText.includes('上位コートへ乗り換え'));
+
+  const h2 = upgradeHarness({ cancel: () => ({ status: 'failed' }) });
+  await h2.runner.tick();
+  await flush();
+  h2.advance(60_000);
+  h2.setSlots([slot('大島小松川公園', '2026-09-27', '09:00-11:00')]);
+  await h2.runner.tick();
+  await flush();
+  assert.equal(h2.cancels.length, 1, '取消 POST の結果が失敗のときはやり直さない');
+  assert.equal(h2.runner.siteList().byPerson.A.length, 2);
+  assert.ok(h2.notified[0].m.altText.includes('自動予約が完了'));
+  assert.ok(allTexts(h2.notified[0].m.contents).some((t) => t.includes('取り消せませんでした')));
+  assert.ok(h2.logs.some((l) => l.includes('⚠ 乗り換えの取消に失敗')));
+});
+
+test('乗り換え(2026-11-22): 予約の前にサイトの一覧を見る経路(AUTO_SKIP_LIST=0)でも、本物の一覧から取り消す予約を選ぶ。AUTO_UPGRADE=0 相当では乗り換えない', async () => {
+  const h = upgradeHarness({ skipListCheck: false });
+  await h.runner.tick();
+  await flush();
+  h.advance(60_000);
+  h.setSlots([slot('大島小松川公園', '2026-09-27', '09:00-11:00')]);
+  await h.runner.tick();
+  await flush();
+  assert.deepEqual(h.bookings, ['2026-09-27 1160 9 A'], h.logs.join('\n'));
+  assert.deepEqual(h.cancels, [{ person: 'A', date: '2026-09-27', start: '17:00', park: '1050', id: 'K1' }]);
+});
+
+test('乗り換え(2026-11-22): 土日祝の上限 2 件のとき、取り消すのは「残りの予約と場所がぶつからない」方', async () => {
+  AUTO_BOOKING.MAX_PER_DAY_HOLIDAY = 2;
+  try {
+    // 亀戸 9:00 と 亀戸 11:00 がある。大島 13:00 が出たら、11:00 を取り消す(9:00 を取り消すと 亀戸 11:00 → 大島 13:00 が接して別の公園になる)
+    const h = upgradeHarness({ reservations: { A: [
+      { id: 'K1', date: '2026-09-27', start: '09:00', end: '11:00', facility: '亀戸中央公園' },
+      { id: 'K2', date: '2026-09-27', start: '11:00', end: '13:00', facility: '亀戸中央公園' },
+    ] } });
+    await h.runner.tick();
+    await flush();
+    h.advance(60_000);
+    h.setSlots([slot('大島小松川公園', '2026-09-27', '13:00-15:00')]);
+    await h.runner.tick();
+    await flush();
+    assert.deepEqual(h.bookings, ['2026-09-27 1160 13 A'], h.logs.join('\n'));
+    assert.deepEqual(h.cancels.map((c) => c.id), ['K2']);
+  } finally {
+    AUTO_BOOKING.MAX_PER_DAY_HOLIDAY = 1;
+  }
 });

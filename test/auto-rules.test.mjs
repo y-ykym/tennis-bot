@@ -325,3 +325,23 @@ test('追加枠(2026-10-25。11-03 までは「対象に追加した枠」): all
   assert.deepEqual(pruned.allowSlots.map((s) => s.start), ['11:00']);
   assert.deepEqual(pruneExclusions({ dates: [], slots: [] }, Date.parse('2026-09-14T01:00:00Z')).allowSlots, []);
 });
+
+test('乗り換えで取り消す予約の選び方(2026-11-22): 優先順の低い公園・時間が重ならない・テニスベアと重ならない・残りと場所がぶつからない', () => {
+  const { pickUpgradeVictim } = require('../lib/auto-rules.js');
+  const D = '2026-09-27';
+  const cand = { park: '1160', date: D, startHour: 13 }; // 大島 13:00-15:00
+  const kameido17 = { date: D, start: '17:00', end: '19:00', park: '1050' };
+  const sarue9 = { date: D, start: '09:00', end: '11:00', facility: '猿江恩賜公園' };
+  assert.equal(pickUpgradeVictim(cand, [kameido17]), kameido17);
+  assert.equal(pickUpgradeVictim(cand, [sarue9, kameido17]), kameido17, '優先順のいちばん低い公園を選ぶ');
+  assert.equal(pickUpgradeVictim(cand, [{ date: D, start: '17:00', end: '19:00', park: '1160' }]), null, '同じ公園は乗り換えない');
+  assert.equal(pickUpgradeVictim({ park: '1050', date: D, startHour: 13 }, [sarue9]), null, '候補の方が下位');
+  assert.equal(pickUpgradeVictim(cand, [{ date: D, start: '13:00', end: '15:00', park: '1050' }]), null, '同じ時間は先に予約できない');
+  assert.equal(pickUpgradeVictim(cand, [{ date: '2026-09-26', start: '17:00', end: '19:00', park: '1050' }]), null, '別の日');
+  assert.equal(pickUpgradeVictim(cand, [{ date: D, start: '17:00', end: '19:00', park: null, facility: '有明テニスの森公園' }]), null, '公園が分からない予約は対象外');
+  assert.equal(pickUpgradeVictim(cand, [kameido17], { protectedPlans: [{ source: 'tennisbear', date: D, start: '18:00', end: '' }] }), null, 'テニスベアの予定と重なる予約は取り消さない');
+  assert.equal(pickUpgradeVictim(cand, [kameido17], { protectedPlans: [{ source: 'tennisbear', date: D, start: '09:00', end: '11:00' }] }), kameido17);
+  // 残りの予約(猿江 11:00-13:00)が候補(大島 13:00)に接して別の公園 → 亀戸を取り消しても成り立たないので、猿江の方を取り消す
+  const sarue11 = { date: D, start: '11:00', end: '13:00', park: '1040' };
+  assert.equal(pickUpgradeVictim(cand, [sarue11, kameido17]), sarue11);
+});

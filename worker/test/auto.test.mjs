@@ -628,3 +628,30 @@ test('API: /auto/exclusions の dropAllowSlots で、予約が取れた日の「
   const ex2 = await res2.json();
   assert.deepEqual([ex2.allowSlots, ex2.slots.map(slotKeyOf)], [[], ['1160|2026-09-20|09:00']]);
 });
+
+test('POST /auto/cancel(2026-11-22 乗り換え): 1 件取り消して除外枠に載せる。ペナルティ期間の日は取り消さない。形式不備は 400、配線なしは 501', async () => {
+  const kv = fakeKV();
+  const env = envOf(kv);
+  const calls = [];
+  const cancelSite = async (t) => {
+    calls.push(t);
+    return { status: 'success', reservation: { id: 'R9', date: t.date, start: t.start, end: '19:00', facility: '亀戸中央公園', index: 0 } };
+  };
+  const body = { person: 'A', date: '2026-09-27', start: '17:00', park: '1050' };
+  const r = await handleAuto(signed('POST', '/auto/cancel', body, NOW), env, ctx, { now: NOW, cancelSite });
+  assert.deepEqual(await r.json(), { status: 'success', reservation: { id: 'R9', date: '2026-09-27', start: '17:00', end: '19:00', facility: '亀戸中央公園' } });
+  assert.deepEqual(calls, [{ person: 'A', date: '2026-09-27', start: '17:00', park: '1050', id: undefined }]);
+  const ex = await loadExclusions(env, NOW);
+  assert.deepEqual(ex.slots.map((x) => `${x.park} ${x.date} ${x.start} ${x.reason}`), ['1050 2026-09-27 17:00 cancel']);
+  // 今日+3 日(ペナルティ期間)は取り消さない
+  const pen = await handleAuto(signed('POST', '/auto/cancel', { ...body, date: '2026-09-17' }, NOW), env, ctx, { now: NOW, cancelSite });
+  assert.deepEqual(await pen.json(), { status: 'penalty' });
+  assert.equal(calls.length, 1);
+  // 取消が例外 → failed(除外枠は増えない)
+  const ng = await handleAuto(signed('POST', '/auto/cancel', { ...body, start: '09:00' }, NOW), env, ctx, { now: NOW, cancelSite: async () => { throw new Error('timeout'); } });
+  assert.deepEqual(await ng.json(), { status: 'failed' });
+  assert.equal((await loadExclusions(env, NOW)).slots.length, 1);
+  assert.equal((await handleAuto(signed('POST', '/auto/cancel', { ...body, park: '9999' }, NOW), env, ctx, { now: NOW, cancelSite })).status, 400);
+  assert.equal((await handleAuto(signed('POST', '/auto/cancel', { ...body, person: 'C' }, NOW), env, ctx, { now: NOW, cancelSite })).status, 400);
+  assert.equal((await handleAuto(signed('POST', '/auto/cancel', body, NOW), env, ctx, { now: NOW })).status, 501);
+});
