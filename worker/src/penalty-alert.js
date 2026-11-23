@@ -34,6 +34,7 @@
 //              curl "http://localhost:8787/__scheduled?cron=35+14+*+*+*"  (23:35 ぶん)
 // ============================================================
 import { pushMessages } from './line.js';
+import { withPushLog } from './push-log.js';
 import { buildPenaltyAlertFlex } from './flex.js';
 import { penaltyApplies } from './cancel-token.js';
 import { formatDate, formatTime } from './format.js';
@@ -134,6 +135,7 @@ async function pushFlexOrText(env, flex, fallbackText, push) {
 //   attach       予約に「キャンセル」ボタンの署名付き data を付ける関数(index.js の attachCancelData)
 // 戻り値 { rows, failed, sent }(sent: 'flex' | 'text' | null)
 export async function runPenaltyAlert(env, { kind = 'morning', now = Date.now(), fetchResults, attach, push = pushMessages } = {}) {
+  push = withPushLog(env, 'penalty', push); // 送った push を KV に控える(src/push-log.js)
   const started = Date.now();
   const today = jstDayIso(now);
   const tomorrow = jstDayIso(now + DAY_MS);

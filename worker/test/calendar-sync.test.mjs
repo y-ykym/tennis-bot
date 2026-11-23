@@ -25,7 +25,7 @@ function fakeKV(initial = {}) {
   const writes = [];
   return {
     async get(k) { return store.has(k) ? store.get(k) : null; },
-    async put(k, v) { writes.push(['put', k]); store.set(k, v); },
+    async put(k, v) { if (!k.startsWith('push_log_')) writes.push(['put', k]); store.set(k, v); }, // push の送信記録は数えない
     async delete(k) { writes.push(['delete', k]); store.delete(k); },
     store,
     writes,

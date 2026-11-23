@@ -78,11 +78,13 @@ function fakeKv(initial = {}) {
   return {
     store,
     puts: 0,
+    logPuts: 0, // push の送信記録(push_log_YYYY-MM)は別に数える
     async get(k) {
       return store.has(k) ? store.get(k) : null;
     },
     async put(k, v) {
-      this.puts++;
+      if (k.startsWith('push_log_')) this.logPuts++;
+      else this.puts++;
       store.set(k, v);
     },
   };

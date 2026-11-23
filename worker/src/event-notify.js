@@ -49,6 +49,7 @@ import { normalizeEvent, EVENT_INFO_URL } from './tennisbear.js';
 export { EVENT_INFO_URL };
 import { courtByFacility, courtByTbCode } from './courts.js';
 import { pushMessages } from './line.js';
+import { withPushLog } from './push-log.js';
 import { formatTime, jstTodayIso } from './format.js';
 import { bubbleBytes, MAX_BUBBLE_BYTES, MAX_CAROUSEL_BYTES } from './flex.js';
 
@@ -633,6 +634,7 @@ async function collect(env, { today, onlyNew, state, fetchResults, fetchTb, fetc
 // Cron(月・木 20:00)から呼ばれる本体。
 // 戻り値 { seeded, candidates, sent, excluded, failed }(sent: 送ったイベント数。0 なら送っていない)
 export async function runEventNotify(env, { now = Date.now(), fetchResults, fetchTb, fetchImpl = fetch, push = pushMessages, log = (m) => console.log(`[events] ${m}`) } = {}) {
+  push = withPushLog(env, 'event', push); // 送った push を KV に控える(src/push-log.js)
   const started = Date.now();
   const today = jstTodayIso(new Date(now));
   const state = await loadState(env, today);

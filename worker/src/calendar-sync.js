@@ -28,6 +28,7 @@
 import { createGcalClient, isGcalAuthError, BOT_MARK_KEY, BOT_MARK_VALUE, BOT_ID_KEY } from './gcal.js';
 import { EVENT_INFO_URL } from './tennisbear.js';
 import { pushText } from './line.js';
+import { withPushLog } from './push-log.js';
 
 export const MAX_CALENDAR_CHANGES = 20;
 // 終了時刻が取れないときの長さ(都のコートは 2 時間単位)
@@ -205,6 +206,7 @@ export async function syncPerson(gcal, { slot, calendarId, wanted, allowDelete, 
 
 // 認証・権限の失敗が続いたら 1 回だけ知らせる。KV の書き込みは「失敗の始まり」「知らせた」「直った」の 3 回だけ
 export async function trackAuthFailure(env, failing, { now = Date.now(), push = pushText } = {}) {
+  push = withPushLog(env, 'calendar', push); // 送った push を KV に控える(src/push-log.js)
   if (!env.BOOKING_KV) return null;
   const raw = await env.BOOKING_KV.get(KV_SYNC_STATE);
   const st = raw ? JSON.parse(raw) : null;

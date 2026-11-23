@@ -21,6 +21,7 @@
 // 手元で試す: wrangler dev --test-scheduled → curl "http://localhost:8787/__scheduled?cron=0+*+*+*+*"
 // ============================================================
 import { pushText, pushMessages } from './line.js';
+import { withPushLog } from './push-log.js';
 import { buildQuotaWarnFlex, buildQuotaEndFlex, quotaWarnText, quotaEndText, quotaResumeLabel } from './quota-flex.js';
 import { autoStatus } from './auto.js';
 
@@ -146,6 +147,9 @@ const humanDuration = (ms) => {
 // 確認して状態を更新し、必要なら LINE に知らせる。
 // 戻り値: { ok, fails, notified: 'down'|'up'|null, autoNotified: 'stalled'|'scrape_failing'|'browser_failing'|'resumed'|null, quotaNotified: number|null, sent, pending, saved }
 export async function runMonitor(env, { now = Date.now(), probe = probeBookingServer, status = autoStatus, quota = fetchLineQuota, push = pushText, pushCard = pushMessages } = {}) {
+  // 送った push は種類つきで KV に控える(src/push-log.js。通数の内訳を数えるため)
+  push = withPushLog(env, 'monitor', push);
+  pushCard = withPushLog(env, 'monitor', pushCard);
   const prev = JSON.parse((await env.BOOKING_KV.get(KV_STATE_KEY)) || '{"fails":0,"alerted":false,"since":null}');
   const { ok, reason } = await probe(env);
   const carry = { autoAlerted: prev.autoAlerted || false, quotaWarnedMonth: prev.quotaWarnedMonth || null, quotaEndedMonth: prev.quotaEndedMonth || null };
