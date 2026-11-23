@@ -27,7 +27,9 @@ if [ -z "$STATUS_JSON" ]; then
   exit 1
 fi
 STATE_JSON=$(docker compose exec -T booking cat /var/lib/booking/auto-state.json 2>/dev/null)
-export STATUS_JSON STATE_JSON
+# 乗り換え(上位の公園を予約してから下位の予約を取消)の記録。試行の表に印を付けるのに使う(直近 500 行で足りる)
+SWAP_JSONL=$(docker compose exec -T booking sh -c 'tail -500 /var/lib/booking/auto-events.jsonl 2>/dev/null | grep -E "\"type\":\"(upgraded|upgrade_cancel_failed)\""' 2>/dev/null)
+export STATUS_JSON STATE_JSON SWAP_JSONL
 python3 - <<'PY'
 import json, os, time
 from datetime import datetime
@@ -77,12 +79,25 @@ else:
     if not own: print('なし')
     for o in own:
         print(f"  {o.get('date')} {o.get('start')}-{o.get('end')}  {o.get('facility')}  {o.get('person')}  予約番号 {o.get('id')}  (成立 {jst(o.get('at') or 0)})")
-    print(f"\n{C}-- 直近 2 日の試行(attempted。success=成立 taken=先を越された conflict=重なりで見送り dry_run=試運転){R}")
+    print(f"\n{C}-- 直近 2 日の試行(attempted。success=成立 taken=先を越された conflict=重なりで見送り dry_run=試運転。⇄ は乗り換え){R}")
     att = sorted((d.get('attempted') or {}).items(), key=lambda kv: kv[1].get('at') or 0)
     if not att: print('なし')
+    # 乗り換えの記録(auto-events.jsonl の upgraded / upgrade_cancel_failed)を、予約した枠の key で引けるようにする
+    swaps = {}
+    for line in (os.environ.get('SWAP_JSONL') or '').splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get('key'): swaps[e['key']] = e
     for k, v in att:
         park, date, start = (k.split('|') + ['', '', ''])[:3]
-        print(f"  {jst(v.get('at') or 0)}  {v.get('status',''):9}  {date} {start}  公園{park}")
+        mark = ''
+        sw = swaps.get(k)
+        if sw and v.get('status') == 'success':
+            vp, vd, vs = (str(sw.get('victim') or '').split('|') + ['', '', ''])[:3]
+            mark = f"  ⇄ 乗り換え({vd} {vs} 公園{vp} を取消)" if sw.get('type') == 'upgraded' else f"  ⇄ 乗り換えの取消に失敗({vd} {vs} 公園{vp} が残っている)"
+        print(f"  {jst(v.get('at') or 0)}  {v.get('status',''):9}  {date} {start}  公園{park}{mark}")
 PY
 
 hr "この 24 時間のログ(照会の定期行を除いた振り分け。長期の集計は ./auto-stats.sh)"
