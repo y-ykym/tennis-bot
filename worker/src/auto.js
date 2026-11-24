@@ -21,6 +21,7 @@
 //                             Pi が予約直前に呼ぶ(2026-09-24)。その人のテニスベアの今後の予定(tennisbear.js)を、公園コードを付けて返す。
 //                             隣の時間帯に別の場所の予定があれば Pi は自動予約を見送る。TB_EMAIL_*/TB_PASS_* が無い人は configured:false・events:[]。
 //                             取得に失敗したら 502(Pi は直近の結果があればそれで判定し、無ければ見送る)。イベント名は返さない・ログにも出さない
+//     POST /auto/cancel-line  { data }(LINE の取消「はい」の postback data)→ { status, reply }。Pi が webhook の 30 秒枠の外で取り消すのに使う(2026-11-24)
 //     POST /auto/cancel       { person: 'A'|'B', date, start, park(公園コード), id?(予約番号) } → { status, reservation? }
 //                             Pi の「乗り換え」(2026-11-22。上位の公園を予約できた後、優先順の低い予約を取り消す)。Worker が都のサイトにログインして
 //                             その 1 件を取り消し(site.js の cancelReservation。取消 POST は 1 回だけ)、成功したら除外枠に載せる(空いた枠を取り直さない)。
@@ -332,6 +333,12 @@ export async function autoStatus(env, now = Date.now(), { attempts = PROBE_ATTEM
   return { ...base, registered: true, reason: `Pi に届きません(${reason})` };
 }
 
+// ---- 署名付きリクエストの作成(Worker → Pi。Pi 側は lib/auto-client.js の verifySignedRequest で検証。2026-11-24) ----
+export async function signAutoRequest(secret, { method, path, body = '', ts = Date.now() }) {
+  const auth = b64u(await hmac(secret, `${ts}\n${method.toUpperCase()} ${path}\n${body}`));
+  return { 'x-booking-ts': String(ts), 'x-booking-auth': auth };
+}
+
 // ---- 署名付きリクエストの検証(lib/auto-client.js の signRequest と対) ----
 export async function verifyAutoRequest(secret, { method, path, body = '', ts, auth }, now = Date.now()) {
   if (!secret || !ts || !auth) return false;
@@ -410,7 +417,7 @@ export async function fetchAllPlans({ fetchResults, fetchTb } = {}) {
 //   fetchEvents: /auto/tennisbear のテニスベア取得(テストで差し替え)。fetchResults / fetchTb: /auto/plans の A・B の予定の取得(index.js が渡す)
 //   runSync: /auto/calendar-sync(フェーズ11。Pi が予約成立の直後に呼ぶ・手動の確認にも使う)の同期関数(index.js が渡す。{ persons, dryRun, reason } を受ける)
 //   cancelSite: /auto/cancel の取消関数(index.js が渡す。{ person, date, start, park, id } を受けて site.js の cancelReservation の結果を返す)
-export async function handleAuto(request, env, ctx, { now = Date.now(), fetchEvents, fetchResults, fetchTb, runSync, cancelSite } = {}) {
+export async function handleAuto(request, env, ctx, { now = Date.now(), fetchEvents, fetchResults, fetchTb, runSync, cancelSite, cancelLine } = {}) {
   const url = new URL(request.url);
   const p = url.pathname;
   if (!p.startsWith('/auto/')) return null;
@@ -447,6 +454,18 @@ export async function handleAuto(request, env, ctx, { now = Date.now(), fetchEve
     if (Array.isArray(json.dropAllowSlots) && json.dropAllowSlots.length) await dropAllowedSlotsAt(env, json.dropAllowSlots, now);
     const ex = await addExcludedSlots(env, Array.isArray(json.addSlots) ? json.addSlots : [], now);
     return Response.json(ex);
+  }
+  // LINE の取消「はい」を Pi 経由で(2026-11-24)。{ data: postback data } → { status, reply: { text, flex? } | null }。
+  // webhook の 30 秒枠の外で取り消すため、Pi が呼んで最後まで待つ(取消・除外枠の登録はここ。ログアウトとカレンダーの削除は応答の後)
+  if (p === '/auto/cancel-line' && request.method === 'POST') {
+    if (typeof cancelLine !== 'function') return new Response('not implemented', { status: 501 });
+    if (typeof json.data !== 'string' || !json.data) return new Response('bad request', { status: 400 });
+    const r = await cancelLine(json.data);
+    if (r.after?.length) {
+      const done = Promise.allSettled(r.after.map((fn) => fn()));
+      if (ctx?.waitUntil) ctx.waitUntil(done);
+    }
+    return Response.json({ status: r.status, reply: r.reply });
   }
   if (p === '/auto/cancel' && request.method === 'POST') {
     if (typeof cancelSite !== 'function') return new Response('not implemented', { status: 501 });

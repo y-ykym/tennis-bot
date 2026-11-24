@@ -69,7 +69,7 @@ import { formatReply, MSG_FETCH_FAILED, MSG_NO_RESERVATIONS, jstTodayIso } from 
 import { buildReservationFlex, buildCancelConfirmFlex, buildCancelResultFlex, cancelFailedText, isPast, jstNowHHMM } from './flex.js';
 import { signCancelToken, verifyCancelToken, penaltyApplies } from './cancel-token.js';
 import { attachWeather } from './weather.js';
-import { handleBooking, startBooking, BOOK_POSTBACK_PREFIX, MSG_BOOK, bookSlotText } from './booking.js';
+import { handleBooking, startBooking, BOOK_POSTBACK_PREFIX, MSG_BOOK, bookSlotText, relayCancelToPi } from './booking.js';
 import { runMonitor } from './monitor.js';
 import { handleAuto, parkCodeOf, addExcludedSlots, buildAutoSettingsReply, handleAutoPostback, handleAutoSwitchCommand, handleNotifySwitchCommand, AUTO_COMMAND_TEXT, AUTO_ON_TEXT, AUTO_OFF_TEXT, NOTIFY_ON_TEXT, NOTIFY_OFF_TEXT, AUTO_POSTBACK_PREFIX } from './auto.js';
 import { runPenaltyAlert, PENALTY_ALERT_CRONS, DEADLINE_CRON, endOfJstDaySec, DEFAULT_PENALTY_DAYS } from './penalty-alert.js';
@@ -78,7 +78,7 @@ import { CONTACT_COMMAND_TEXT, buildContactReply, MSG_CONTACT_FAILED } from './c
 import { HELP_COMMAND_TEXT, buildHelpReply, MSG_HELP_FAILED } from './help.js';
 import { EVENT_COMMAND_TEXT, EVENT_NOTIFY_CRON, buildEventReply, runEventNotify, MSG_EVENT_FAILED } from './event-notify.js';
 import { runCalendarSync, removeCalendarEvent, siteKey } from './calendar-sync.js';
-import { MSG_CANCEL_EXPIRED, MSG_CANCEL_NOT_FOUND, MSG_CANCEL_MISMATCH, MSG_CANCEL_DECLINED, MSG_CANCEL_DISABLED, MSG_AUTO_UNAVAILABLE } from './messages.js';
+import { MSG_CANCEL_EXPIRED, MSG_CANCEL_NOT_FOUND, MSG_CANCEL_MISMATCH, MSG_CANCEL_DECLINED, MSG_CANCEL_DISABLED, MSG_CANCEL_PENDING, MSG_CANCEL_RELAY_LOST, MSG_AUTO_UNAVAILABLE } from './messages.js';
 
 // 予約サイトからの取得全体の上限(waitUntil の30秒枠に返信の時間を残す)
 const FETCH_BUDGET_MS = 25000;
@@ -129,6 +129,8 @@ export default {
     const auto = await handleAuto(request, env, ctx, {
       // /auto/cancel(Pi の「乗り換え」。上位の公園を予約できた後に、優先順の低い予約を 1 件取り消す。2026-11-22)
       cancelSite: ({ person, date, start, park, id }) => cancelForAuto(env, { person, date, start, park, id }),
+      // /auto/cancel-line(LINE の取消「はい」を Pi 経由で。30 秒枠の外で最後まで見届ける。2026-11-24)
+      cancelLine: (data) => cancelForLine(env, data),
       fetchResults: () => fetchAllReservations(env, { budgetMs: PLANS_FETCH_BUDGET_MS, retryUntilMs: PLANS_RETRY_UNTIL_MS, requestTimeoutMs: PLANS_REQUEST_TIMEOUT_MS }),
       fetchTb: () => fetchAllTennisbear(env),
       // フェーズ11 /auto/calendar-sync(Pi が予約成立の直後に呼ぶ)。同期する人の分だけ都・テニスベアに取りに行く(slots)
@@ -581,7 +583,7 @@ async function handlePostback(env, replyToken, data, params) {
 
 // postback data から返信内容を決める。戻り値: { text } | { flex, text } | null(無視)
 //   params: LINE の postback.params(日付ピッカーで選んだ日 { date })。cancel: 取消の実行関数(テストで差し替える)
-export async function buildPostbackReply(env, data, { deferLogout, now = Date.now(), budgetMs = FETCH_BUDGET_MS, params = null, cancel = cancelReservation, fetchResults = null } = {}) {
+export async function buildPostbackReply(env, data, { deferLogout, now = Date.now(), budgetMs = FETCH_BUDGET_MS, params = null, cancel = cancelReservation, fetchResults = null, cancelViaPi = relayCancelToPi } = {}) {
   if (data === POSTBACK_NO) return { text: MSG_CANCEL_DECLINED };
   // フェーズ3 「せってい」カードのボタン(除外日の追加・解除、除外枠の解除)
   if (data.startsWith(AUTO_POSTBACK_PREFIX)) {
@@ -637,7 +639,27 @@ export async function buildPostbackReply(env, data, { deferLogout, now = Date.no
     };
   }
 
-  // 2段階目: 取消を実行
+  // 2段階目: 取消を実行。
+  // 自宅の Pi が動いていれば Pi に任せる(2026-11-24)。ここ(LINE の webhook)は waitUntil の 30 秒で打ち切られるため、都サイトが混む夜は
+  // 取消を送る前に時間切れになったり、送った直後に打ち切られて成否がわからなくなったりした。Pi は Worker の /auto/cancel-line
+  // (普通のリクエストなので 30 秒の上限が無い)を呼んで最後まで見届け、20 秒で終わらなければ結果を LINE に push する
+  if (cancelViaPi && env.CANCEL_VIA_PI !== '0' && env.BOOKING_KV) {
+    const relayStarted = Date.now();
+    const relayed = await cancelViaPi(env, data);
+    console.log(`[cancel] Pi に依頼: ${relayed.status}: ${slotText(token)} (${Date.now() - relayStarted}ms)`);
+    if (relayed.status === 'done' && relayed.reply?.text) return relayed.reply;
+    if (relayed.status === 'pending') return { text: MSG_CANCEL_PENDING };
+    if (relayed.status === 'lost') return { text: MSG_CANCEL_RELAY_LOST };
+    // offline(Pi が止まっている・繋がらない)は、ここで取り消す(残り時間で)
+    budgetMs = Math.max(1000, budgetMs - (Date.now() - relayStarted));
+  }
+  const reply = await executeCancel(env, token, person, reservation, { budgetMs, retryUntilMs: RETRY_UNTIL_MS, deferLogout, now, cancel });
+  return reply;
+}
+
+// 取消を 1 件実行して、返信の中身({ status, text, flex?, calendarRemove? })を返す。
+// LINE の「はい」(上の buildPostbackReply。30 秒枠)と、Pi 経由の /auto/cancel-line(時間の上限なし)で共用
+async function executeCancel(env, token, person, reservation, { budgetMs, retryUntilMs, deferLogout, now = Date.now(), cancel = cancelReservation }) {
   const started = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), budgetMs);
@@ -646,7 +668,7 @@ export async function buildPostbackReply(env, data, { deferLogout, now = Date.no
     result = await cancel(
       { userId: person.userId, password: person.password },
       reservation,
-      { signal: controller.signal, log: (msg) => console.log(`[cancel:${person.slot}] ${msg}`), retryUntil: started + RETRY_UNTIL_MS, deferLogout }
+      { signal: controller.signal, log: (msg) => console.log(`[cancel:${person.slot}] ${msg}`), retryUntil: started + retryUntilMs, deferLogout }
     );
   } catch (e) {
     const kind = e instanceof AuthError ? '認証エラー' : controller.signal.aborted ? 'タイムアウト' : 'エラー';
@@ -658,8 +680,8 @@ export async function buildPostbackReply(env, data, { deferLogout, now = Date.no
   }
   console.log(`[cancel] 結果 ${result.status}: ${slotText(token)} (${Date.now() - started}ms)`);
 
-  if (result.status === 'not_found') return { text: MSG_CANCEL_NOT_FOUND };
-  if (result.status === 'mismatch') return { text: MSG_CANCEL_MISMATCH };
+  if (result.status === 'not_found') return { status: result.status, text: MSG_CANCEL_NOT_FOUND };
+  if (result.status === 'mismatch') return { status: result.status, text: MSG_CANCEL_MISMATCH };
   const ok = result.status === 'success';
   // フェーズ3: 人が意図して手放した枠は、空きとして再出現しても自動予約しない(除外枠)。Pi の次の照会(1 分)より先に KV へ載せるため、返信の前に書く
   if (ok && env.BOOKING_KV) {
@@ -670,6 +692,7 @@ export async function buildPostbackReply(env, data, { deferLogout, now = Date.no
     }
   }
   return {
+    status: result.status,
     flex: buildCancelResultFlex({ ok, status: result.status, label: person.label, reservation }),
     text: ok
       ? `キャンセルしました: ${person.label} ${token.date} ${token.start}-${token.end} ${token.facility}`
@@ -677,4 +700,31 @@ export async function buildPostbackReply(env, data, { deferLogout, now = Date.no
     // フェーズ11: 返信のあとにカレンダーから消す 1 件(handlePostback が使う)
     ...(ok && token.id ? { calendarRemove: { slot: person.slot, key: siteKey(token.id) } } : {}),
   };
+}
+
+// Pi 経由の取消(POST /auto/cancel-line { data: 「はい」の postback data })。時間の上限が無いので、混む夜でも最後まで見届ける。
+// 戻り値 { status, reply: { text, flex? } | null }。reply が null のときは何も送らない(署名不正)。カレンダーの削除とログアウトは after で返す
+const PI_CANCEL_BUDGET_MS = 100000;
+const PI_CANCEL_RETRY_UNTIL_MS = 60000;
+export async function cancelForLine(env, data, { now = Date.now(), cancel = cancelReservation } = {}) {
+  if (!cancelEnabled(env)) return { status: 'disabled', reply: { text: MSG_CANCEL_DISABLED }, after: [] };
+  const token = await verifyCancelToken(env.BOOKING_SIGNING_SECRET, String(data || ''), now);
+  if (!token || token.kind !== 'y') {
+    console.warn('[cancel] /auto/cancel-line: 署名不正のため無視しました');
+    return { status: 'invalid', reply: null, after: [] };
+  }
+  if (token.expired) return { status: 'expired', reply: { text: MSG_CANCEL_EXPIRED }, after: [] };
+  const person = configuredPeople(env).find((p) => p.slot === token.person);
+  if (!person) return { status: 'disabled', reply: { text: MSG_CANCEL_DISABLED }, after: [] };
+  const reservation = { id: token.id, date: token.date, start: token.start, end: token.end, facility: token.facility };
+  const after = [];
+  const r = await executeCancel(env, token, person, reservation, {
+    budgetMs: PI_CANCEL_BUDGET_MS,
+    retryUntilMs: PI_CANCEL_RETRY_UNTIL_MS,
+    deferLogout: (fn) => after.push(fn),
+    now,
+    cancel,
+  });
+  if (r.calendarRemove) after.push(() => removeCalendarEvent(env, r.calendarRemove.slot, r.calendarRemove.key));
+  return { status: r.status, reply: { text: r.text, ...(r.flex ? { flex: r.flex } : {}) }, after };
 }

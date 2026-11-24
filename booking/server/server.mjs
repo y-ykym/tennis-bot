@@ -72,10 +72,11 @@ import { createEventLog } from '../src/auto-events.js';
 import { codeHash, configSnapshot } from '../src/boot-info.js';
 import { createAutoRunner, createScraper } from '../src/auto-runner.js';
 import { createCalendarSyncRequester } from '../src/calendar-sync-request.js';
+import { createCancelRelay } from '../src/cancel-relay.js';
 
 const require = createRequire(import.meta.url);
 const { jstTodayIso } = require('../../lib/date.js');
-const { sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlansOrThrow, triggerCalendarSync, cancelReservationViaWorker } = require('../../lib/auto-client.js');
+const { sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlansOrThrow, triggerCalendarSync, cancelReservationViaWorker, cancelLineViaWorker, verifySignedRequest } = require('../../lib/auto-client.js');
 const { AUTO_BOOKING } = require('../../lib/config.js');
 const { slotKey } = require('../../lib/auto-rules.js');
 // 従来の空き通知カード(予約ボタン付き)。予約直前に対象外になった枠を Pi から通知するのに使う。
@@ -554,6 +555,49 @@ function tokenOf(url) {
   return { token, payload: verify(token, SECRET) };
 }
 
+// ---- LINE の取消「はい」を引き受ける(2026-11-24) ----
+// Worker(webhook。30 秒で打ち切られる)から POST /cancel { data, waitMs }。Worker の /auto/cancel-line を呼んで最後まで待ち、
+// waitMs までに終われば結果を返す(Worker が返信する)。終わらなければ pending を返し、終わったら結果カードを LINE に push する
+const cancelRelay = createCancelRelay({
+  runCancel: (data) => cancelLineViaWorker(WORKER_URL, SECRET, data),
+  push: (messages, what) => lineQueue.send(messages, what),
+  log: (m) => log(`[取消] ${m}`),
+});
+const CANCEL_WAIT_MAX_MS = 25000;
+function handleCancelRelay(req, res) {
+  const chunks = [];
+  let size = 0;
+  req.on('data', (c) => {
+    size += c.length;
+    if (size <= 16384) chunks.push(c);
+  });
+  req.on('end', async () => {
+    const json = (status, body) => send(res, status, JSON.stringify(body), 'application/json');
+    const body = Buffer.concat(chunks).toString('utf8');
+    const ok = size <= 16384 && verifySignedRequest(SECRET, { method: 'POST', path: '/cancel', body, ts: req.headers['x-booking-ts'], auth: req.headers['x-booking-auth'] });
+    if (!ok) {
+      log('[取消] 署名が合わない依頼を断りました');
+      return json(401, { status: 'unauthorized' });
+    }
+    if (!WORKER_URL) return json(503, { status: 'no_worker' });
+    let parsed;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      return json(400, { status: 'bad_request' });
+    }
+    if (typeof parsed.data !== 'string' || !parsed.data) return json(400, { status: 'bad_request' });
+    const waitMs = Math.min(Math.max(Number(parsed.waitMs) || 0, 0), CANCEL_WAIT_MAX_MS);
+    // 返事を受け取ってもらえなかった(Worker 側が先に切った)ときは、結果を push に切り替える
+    res.on('close', () => {
+      if (!res.writableFinished) cancelRelay.wantPush(parsed.data);
+    });
+    const r = await cancelRelay.request(parsed.data, waitMs);
+    log(`[取消] Worker に返答: ${r.status}`);
+    json(200, r);
+  });
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const p = url.pathname;
@@ -603,6 +647,9 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=86400' });
     return fs.createReadStream(NOVNC_BUNDLE).pipe(res);
   }
+
+  // LINE の取消「はい」(Worker から署名付きで。2026-11-24)。Worker の 30 秒枠の外で最後まで取り消す(src/cancel-relay.js)
+  if (p === '/cancel' && req.method === 'POST') return handleCancelRelay(req, res);
 
   if (!['/book', '/status', '/vnc', '/abort', '/result'].includes(p)) return send(res, 404, 'not found', 'text/plain');
 

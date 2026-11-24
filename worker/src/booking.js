@@ -26,6 +26,7 @@
 // ============================================================
 
 import { PARK_NAMES } from './courts.js';
+import { signAutoRequest } from './auto.js';
 
 const KV_KEY = 'booking_url';
 // PC(トンネル)へ中継するパス。これ以外(/webhook など)は触らない。/book は中継しない(下の handleBooking で 410 を返す)
@@ -257,4 +258,43 @@ export function bookSlotText(p) {
   const [y, m, d] = String(p.date).split('-').map(Number);
   const dow = '日月火水木金土'[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
   return `${m}/${d}(${dow}) ${p.startHour}:00-${Number(p.startHour) + 2}:00 ${PARK_NAMES[p.park] || p.park}`;
+}
+
+// ---- LINE の取消「はい」を Pi に頼む(2026-11-24) ----
+// webhook は waitUntil の 30 秒で打ち切られ、都サイトが混む夜は取消が終わらない。Pi(時間の上限なし)に POST /cancel で頼み、
+// Pi は waitMs まで待って { status: 'done', reply } か { status: 'pending' }(続けて、終わったら Pi が結果カードを push)を返す。
+// 戻り値: { status: 'done', reply } | { status: 'pending' } | { status: 'lost' }(頼んだが返事が無い。Pi が受け取ったか不明)
+//        | { status: 'offline' }(Pi に届いていない。呼び出し側がその場で取り消す)
+// Pi は同じ data の依頼をまとめる(「はい」の連打や、ここでのやり直しで二重に取り消さない)
+export const PI_CANCEL_WAIT_MS = 20000;
+export async function relayCancelToPi(env, data, { waitMs = PI_CANCEL_WAIT_MS, fetchFn = fetch } = {}) {
+  const registered = await env.BOOKING_KV.get(KV_KEY);
+  if (!registered || !env.BOOKING_SIGNING_SECRET) return { status: 'offline' };
+  const body = JSON.stringify({ data, waitMs });
+  const started = Date.now();
+  for (let n = 1; n <= 3; n++) {
+    let res;
+    try {
+      const headers = { ...(await signAutoRequest(env.BOOKING_SIGNING_SECRET, { method: 'POST', path: '/cancel', body })), 'content-type': 'application/json' };
+      res = await fetchFn(`${registered}/cancel`, { method: 'POST', headers, body, signal: AbortSignal.timeout(waitMs + 4000) });
+    } catch (e) {
+      // 待ちきれなかった = Pi には届いていた可能性が高い(その場で取り消すと二重になる)
+      if (e.name === 'TimeoutError' || e.name === 'AbortError') return { status: 'lost' };
+      res = null;
+    }
+    if (res && ![502, 503, 504, 530].includes(res.status)) {
+      if (!res.ok) {
+        console.warn(`[cancel] Pi が HTTP ${res.status} を返した(古い版で /cancel が無い等)。その場で取り消します`);
+        return { status: 'offline' };
+      }
+      const json = await res.json().catch(() => ({}));
+      if (json.status === 'done' && json.reply) return { status: 'done', reply: json.reply };
+      if (json.status === 'pending') return { status: 'pending' };
+      return { status: 'lost' };
+    }
+    // トンネルの一時エラー(Pi に届いていない)。時間が残っていればやり直す
+    if (Date.now() - started > 4000) break;
+    await new Promise((r) => setTimeout(r, PROXY_RETRY_MS));
+  }
+  return { status: 'offline' };
 }

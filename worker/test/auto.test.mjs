@@ -6,8 +6,10 @@ import {
   buildAutoSettingsReply, handleAutoPostback, slotKeyOf, ALIVE_WITHIN_MS, MSG_AUTO_EXPIRED, MSG_AUTO_BAD_DATE, AUTO_COMMAND_TEXT,
   MSG_AUTO_BAD_SLOT, START_HOURS, hoursRangeText, addAllowedSlot, addExcludedDate, dropAllowedSlotsAt,
 } from '../src/auto.js';
-import { buildPostbackReply } from '../src/index.js';
-import { MSG_AUTO_UNAVAILABLE } from '../src/messages.js';
+import { buildPostbackReply, cancelForLine } from '../src/index.js';
+import { relayCancelToPi } from '../src/booking.js';
+import { signAutoRequest } from '../src/auto.js';
+import { MSG_AUTO_UNAVAILABLE, MSG_CANCEL_PENDING, MSG_CANCEL_RELAY_LOST } from '../src/messages.js';
 import { handleAutoSwitchCommand, loadAutoSwitch, AUTO_ON_TEXT, AUTO_OFF_TEXT, handleNotifySwitchCommand, loadNotifySwitch } from '../src/auto.js';
 import { signCancelToken } from '../src/cancel-token.js';
 import { runMonitor, AUTO_STALL_MS, PROBE_ATTEMPTS as MONITOR_PROBE_ATTEMPTS } from '../src/monitor.js';
@@ -15,7 +17,7 @@ import { pickTextCommandEvents } from '../src/line.js';
 
 const require = createRequire(import.meta.url);
 // Actions / Pi 側の署名実装(Node crypto)。Worker(Web Crypto)と相互に検証できることを確かめる
-const { signRequest } = require('../../lib/auto-client.js');
+const { signRequest, verifySignedRequest } = require('../../lib/auto-client.js');
 const { slotKey, pruneExclusions: libPrune } = require('../../lib/auto-rules.js');
 
 const SECRET = 'test-signing-secret';
@@ -654,4 +656,100 @@ test('POST /auto/cancel(2026-11-22 乗り換え): 1 件取り消して除外枠�
   assert.equal((await handleAuto(signed('POST', '/auto/cancel', { ...body, park: '9999' }, NOW), env, ctx, { now: NOW, cancelSite })).status, 400);
   assert.equal((await handleAuto(signed('POST', '/auto/cancel', { ...body, person: 'C' }, NOW), env, ctx, { now: NOW, cancelSite })).status, 400);
   assert.equal((await handleAuto(signed('POST', '/auto/cancel', body, NOW), env, ctx, { now: NOW })).status, 501);
+});
+
+// ---- 取消の「はい」を Pi に任せる(2026-11-24) ----
+const yesTokenOf = (over = {}) => {
+  const future = new Date(NOW + 10 * 86400000).toISOString().slice(0, 10);
+  return signCancelToken(SECRET, { kind: 'y', person: 'A', id: '2026000123', date: future, start: '17:00', end: '19:00', facility: '大島小松川公園', penaltyDay: 3, exp: Math.floor(NOW / 1000) + 600, ...over });
+};
+
+test('取消「はい」: Pi が 20 秒以内に終えたら、その結果をそのまま返信する(Worker では取り消さない)', async () => {
+  const env = { ...envOf(), CANCEL_ENABLED: '1' };
+  const yes = await yesTokenOf();
+  let direct = 0;
+  const reply = await buildPostbackReply(env, yes, {
+    now: NOW,
+    cancel: async () => { direct++; return { status: 'success' }; },
+    cancelViaPi: async (_env, data) => { assert.equal(data, yes); return { status: 'done', reply: { text: 'キャンセルしました: X', flex: { type: 'flex' } } }; },
+  });
+  assert.equal(reply.text, 'キャンセルしました: X');
+  assert.deepEqual(reply.flex, { type: 'flex' });
+  assert.equal(direct, 0);
+});
+
+test('取消「はい」: Pi が続けている(pending)/返事が無い(lost)ときは案内だけ返し、Worker では取り消さない', async () => {
+  const env = { ...envOf(), CANCEL_ENABLED: '1' };
+  const yes = await yesTokenOf();
+  let direct = 0;
+  const cancel = async () => { direct++; return { status: 'success' }; };
+  assert.equal((await buildPostbackReply(env, yes, { now: NOW, cancel, cancelViaPi: async () => ({ status: 'pending' }) })).text, MSG_CANCEL_PENDING);
+  assert.equal((await buildPostbackReply(env, yes, { now: NOW, cancel, cancelViaPi: async () => ({ status: 'lost' }) })).text, MSG_CANCEL_RELAY_LOST);
+  assert.equal(direct, 0);
+});
+
+test('取消「はい」: Pi に届かない(offline)・CANCEL_VIA_PI=0 のときは、従来どおり Worker がその場で取り消す', async () => {
+  const env = { ...envOf(), CANCEL_ENABLED: '1' };
+  const yes = await yesTokenOf();
+  let direct = 0;
+  const cancel = async () => { direct++; return { status: 'success', reservation: { id: '2026000123' } }; };
+  const r1 = await buildPostbackReply(env, yes, { now: NOW, cancel, cancelViaPi: async () => ({ status: 'offline' }) });
+  assert.match(r1.text, /^キャンセルしました/);
+  let asked = 0;
+  await buildPostbackReply({ ...env, CANCEL_VIA_PI: '0' }, yes, { now: NOW, cancel, cancelViaPi: async () => { asked++; return { status: 'done' }; } });
+  assert.equal(asked, 0);
+  assert.equal(direct, 2);
+});
+
+test('relayCancelToPi: 署名付きで Pi の /cancel に頼む。トンネルの一時エラーはやり直し、待ちきれなければ lost、登録が無い・404 は offline', async () => {
+  const kv = fakeKV({ booking_url: 'https://pi.example' });
+  const env = envOf(kv);
+  const seen = [];
+  const piOk = async (url, init) => {
+    seen.push(url);
+    // Pi 側の検証(lib/auto-client.js)で通る署名か
+    const ok = verifySignedRequest(SECRET, { method: 'POST', path: '/cancel', body: init.body, ts: init.headers['x-booking-ts'], auth: init.headers['x-booking-auth'] });
+    assert.equal(ok, true);
+    assert.deepEqual(JSON.parse(init.body), { data: 'Y', waitMs: 20000 });
+    return seen.length === 1 ? new Response('x', { status: 530 }) : Response.json({ status: 'done', reply: { text: 'ok' } });
+  };
+  assert.deepEqual(await relayCancelToPi(env, 'Y', { fetchFn: piOk }), { status: 'done', reply: { text: 'ok' } });
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0], 'https://pi.example/cancel');
+  assert.deepEqual(await relayCancelToPi(env, 'Y', { fetchFn: async () => Response.json({ status: 'pending' }) }), { status: 'pending' });
+  const timeout = async () => { const e = new Error('t'); e.name = 'TimeoutError'; throw e; };
+  assert.deepEqual(await relayCancelToPi(env, 'Y', { fetchFn: timeout }), { status: 'lost' });
+  assert.deepEqual(await relayCancelToPi(env, 'Y', { fetchFn: async () => new Response('not found', { status: 404 }) }), { status: 'offline' });
+  assert.deepEqual(await relayCancelToPi(envOf(), 'Y', { fetchFn: piOk }), { status: 'offline' });
+});
+
+test('/auto/cancel-line: 「はい」の data で取り消し、結果カードを返す。除外枠にも載る。署名不正の data は reply なし', async () => {
+  const env = { ...envOf(), CANCEL_ENABLED: '1' };
+  const yes = await yesTokenOf();
+  const r = await cancelForLine(env, yes, { now: NOW, cancel: async () => ({ status: 'success', reservation: { id: '2026000123' } }) });
+  assert.equal(r.status, 'success');
+  assert.match(r.reply.text, /^キャンセルしました/);
+  assert.equal(r.reply.flex.type, 'flex');
+  assert.equal((await loadExclusions(env, NOW)).slots.length, 1);
+  assert.ok(r.after.length >= 1, 'カレンダーの削除を応答の後に回す');
+
+  const bad = await cancelForLine(env, 'x' + yes, { now: NOW });
+  assert.deepEqual([bad.status, bad.reply], ['invalid', null]);
+  const confirm = await cancelForLine(env, await yesTokenOf({ kind: 'c' }), { now: NOW });
+  assert.equal(confirm.status, 'invalid', '確認カード用(c)の data では取り消さない');
+
+  // 入口(署名付き)。cancelLine は index.js が渡す
+  const res = await handleAuto(signed('POST', '/auto/cancel-line', { data: yes }), env, ctx, { cancelLine: async (d) => ({ status: 'success', reply: { text: d.slice(0, 2) }, after: [] }) });
+  assert.deepEqual(await res.json(), { status: 'success', reply: { text: yes.slice(0, 2) } });
+  const unsigned = await handleAuto(new Request('https://w.example/auto/cancel-line', { method: 'POST', body: JSON.stringify({ data: yes }) }), env, ctx, { cancelLine: async () => assert.fail() });
+  assert.equal(unsigned.status, 401);
+});
+
+test('署名: Worker の signAutoRequest を Pi(lib/auto-client.js の verifySignedRequest)で検証できる', async () => {
+  const ts = Date.now();
+  const h = await signAutoRequest(SECRET, { method: 'POST', path: '/cancel', body: '{"a":1}', ts });
+  assert.equal(verifySignedRequest(SECRET, { method: 'POST', path: '/cancel', body: '{"a":1}', ts: h['x-booking-ts'], auth: h['x-booking-auth'] }), true);
+  assert.equal(verifySignedRequest(SECRET, { method: 'POST', path: '/cancel', body: '{"a":2}', ts: h['x-booking-ts'], auth: h['x-booking-auth'] }), false);
+  assert.equal(verifySignedRequest('other', { method: 'POST', path: '/cancel', body: '{"a":1}', ts: h['x-booking-ts'], auth: h['x-booking-auth'] }), false);
+  assert.equal(verifySignedRequest(SECRET, { method: 'POST', path: '/cancel', body: '{"a":1}', ts: String(ts - 10 * 60000), auth: (await signAutoRequest(SECRET, { method: 'POST', path: '/cancel', body: '{"a":1}', ts: ts - 10 * 60000 }))['x-booking-auth'] }), false);
 });

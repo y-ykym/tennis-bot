@@ -16,6 +16,10 @@ export const MSG_CANCEL_EXPIRED = '時間切れです。「よやく」からや
 export const MSG_CANCEL_NOT_FOUND = 'この予約は見つかりませんでした(既にキャンセル済みの可能性があります)。「よやく」で確認してください';
 export const MSG_CANCEL_MISMATCH = '予約の内容が一覧と一致しないため中止しました。「よやく」で確認してください';
 export const MSG_CANCEL_DECLINED = 'キャンセルしませんでした';
+// Pi に取消を任せたが 20 秒で終わらなかった(Pi が続けて、終わったら結果カードを push する。2026-11-24)
+export const MSG_CANCEL_PENDING = '⏳ 予約サイトが混んでいて時間がかかっています。取消は続けています。結果はこのグループにカードで届きます(「はい」をもう一度押す必要はありません)';
+// Pi に頼んだが返事が来なかった(Pi が受け取ったかどうかわからない)
+export const MSG_CANCEL_RELAY_LOST = '取消を自宅のサーバーに頼みましたが、返事がありませんでした。結果のカードが届かなければ、少し待って「よやく」で確かめてください';
 export const MSG_CANCEL_DISABLED = 'キャンセル機能は現在停止しています。予約サイトから操作してください';
 
 // ---- フェーズ3 自動予約(「せってい」) ----
