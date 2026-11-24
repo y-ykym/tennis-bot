@@ -2,7 +2,7 @@
 // 高速経路(ブラウザ内版): サイトのトップページを開いたブラウザの「中」で、fetch を使って
 // ログイン → 空き検索 → 週データ → 枠の選択 まで進める。UI 操作(クリック・入力・描画待ち)を省いて速くする。
 //
-//   page.evaluate(inPageFlow, { slot, credentials, withList, prefetched }) → { ok: true, applyFields, facility, vacant, skippedWeek, skippedLoginPage, skippedSearch, listHtml? }
+//   page.evaluate(inPageFlow, { slot, credentials, withList, prefetched }) → { ok: true, applyFields, facility, vacant, skippedWeek, skippedLoginPage, skippedSearch, listHtml?, steps: 通信ごとの所要 ms }
 //                                                                          | { ok: false, status: 'auth_error'|'taken'|'error', message }
 //   prefetched(省略可): 先に起こしてあるブラウザで prefetchInPage() が取っておいたもの
 //     { loginFields, loginRecaptcha, search: { park, instCd, facility, fields }, searches: { [park]: 同 } }。
@@ -36,6 +36,17 @@ export async function inPageFlow({ slot, credentials, withList = false, prefetch
   const ymd = slot.date.replace(/-/g, '');
   const startTime = Number(slot.startHour) * 100;
   const fail = (status, message) => ({ ok: false, status, message });
+  // 通信ごとの所要(ms)。どの通信が遅いかを後から見るため(2026-11-24。通信は増やさない・時間を書き残すだけ)。
+  // キー: loginPage(ログイン画面)・login(ログイン)・search(検索)・week(週データ)・select(枠の選択)・list(予約一覧)。飛ばした通信は入らない
+  const steps = {};
+  const timed = async (name, run) => {
+    const t = Date.now();
+    try {
+      return await run();
+    } finally {
+      steps[name] = Date.now() - t;
+    }
+  };
 
   async function req(path, form) {
     const res = await fetch(path, {
@@ -73,7 +84,7 @@ export async function inPageFlow({ slot, credentials, withList = false, prefetch
       loginFields = prefetched.loginFields;
       loginRecaptcha = !!prefetched.loginRecaptcha;
     } else {
-      const loginPage = await req('/web/rsvWTransUserLoginAction.do', { displayNo: 'pawab2000', displayNoFrm: 'pawab2000' });
+      const loginPage = await timed('loginPage', () => req('/web/rsvWTransUserLoginAction.do', { displayNo: 'pawab2000', displayNoFrm: 'pawab2000' }));
       if (loginPage.status !== 200 || pageId(loginPage.body) !== 'pawab2100.jsp' || !hiddenValue(loginPage.body, 'loginJKey')) {
         return fail('error', `ログイン画面が想定外です (HTTP ${loginPage.status}, ${pageId(loginPage.body) || '不明'})`);
       }
@@ -87,7 +98,7 @@ export async function inPageFlow({ slot, credentials, withList = false, prefetch
     form.set('userId', credentials.userId);
     form.set('password', credentials.password);
     for (const ch of credentials.password) form.append('loginCharPass', ch);
-    const home = await req('/web/rsvWUserAttestationLoginAction.do', form);
+    const home = await timed('login', () => req('/web/rsvWUserAttestationLoginAction.do', form));
     if (home.type === 'opaqueredirect' || home.status === 0 || (home.status >= 300 && home.status < 400)) {
       return fail('auth_error', 'ログインが受け付けられませんでした(利用者番号の形式・パスワードを確認)');
     }
@@ -114,19 +125,21 @@ export async function inPageFlow({ slot, credentials, withList = false, prefetch
       facility = preSearch.facility || slot.park;
       weekFields = preSearch.fields;
     } else {
-      const week = await req('/web/rsvWOpeInstSrchVacantAction.do', {
-        displayNo: 'pawab2000',
-        daystarthome: slot.date,
-        daystart: slot.date,
-        selectPpsClPpscd: '1000_1030',
-        selectPpsClsCd: '1000',
-        selectPpsCd: '1030',
-        selectAreaBcd: slot.park,
-        selectBldCd: '',
-        selectIcd: '0',
-        dayofweekClearFlg: '1',
-        timezoneClearFlg: '1',
-      });
+      const week = await timed('search', () =>
+        req('/web/rsvWOpeInstSrchVacantAction.do', {
+          displayNo: 'pawab2000',
+          daystarthome: slot.date,
+          daystart: slot.date,
+          selectPpsClPpscd: '1000_1030',
+          selectPpsClsCd: '1000',
+          selectPpsCd: '1030',
+          selectAreaBcd: slot.park,
+          selectBldCd: '',
+          selectIcd: '0',
+          dayofweekClearFlg: '1',
+          timezoneClearFlg: '1',
+        })
+      );
       instCd = hiddenValue(week.body, 'selectInstCd');
       if (pageId(week.body) !== 'prwrc2000.jsp' || hiddenValue(week.body, 'selectBldCd') !== slot.park || !instCd) {
         return fail('error', `検索結果画面が想定外です (${pageId(week.body) || '不明'}, 公園=${hiddenValue(week.body, 'selectBldCd')})`);
@@ -147,7 +160,7 @@ export async function inPageFlow({ slot, credentials, withList = false, prefetch
       let json;
       try {
         json = JSON.parse(
-          (await req('/web/rsvWOpeInstSrchVacantAjaxAction.do', { displayNo: 'prwrc2000', useDay: ymd, bldCd: slot.park, instCd, transVacantMode: '0', clearFlag: '0' })).body
+          (await timed('week', () => req('/web/rsvWOpeInstSrchVacantAjaxAction.do', { displayNo: 'prwrc2000', useDay: ymd, bldCd: slot.park, instCd, transVacantMode: '0', clearFlag: '0' }))).body
         );
       } catch {
         json = {};
@@ -170,17 +183,19 @@ export async function inPageFlow({ slot, credentials, withList = false, prefetch
     try {
       sel = JSON.parse(
         (
-          await req('/web/rsvWOpeInstReservAjaxAction.do', {
-            displayNo: 'prwrc2000',
-            bldCd: slot.park,
-            instCd,
-            useDay: ymd,
-            startTime: String(cell.startTime),
-            endTime: String(cell.endTime),
-            tzoneNo: String(tzoneNo),
-            akiNum: String(cell.rsvNum),
-            selectNum: String(cell.selectNum ?? 0),
-          })
+          await timed('select', () =>
+            req('/web/rsvWOpeInstReservAjaxAction.do', {
+              displayNo: 'prwrc2000',
+              bldCd: slot.park,
+              instCd,
+              useDay: ymd,
+              startTime: String(cell.startTime),
+              endTime: String(cell.endTime),
+              tzoneNo: String(tzoneNo),
+              akiNum: String(cell.rsvNum),
+              selectNum: String(cell.selectNum ?? 0),
+            })
+          )
         ).body
       );
     } catch {
@@ -198,7 +213,7 @@ export async function inPageFlow({ slot, credentials, withList = false, prefetch
     let listHtml = null;
     if (withList) {
       const displayNo = hiddenValue(home.body, 'displayNo') || 'pawab2000';
-      const list = await req('/web/rsvWGetCancelRsvDataAction.do', { displayNo, displayNoFrm: displayNo });
+      const list = await timed('list', () => req('/web/rsvWGetCancelRsvDataAction.do', { displayNo, displayNoFrm: displayNo }));
       if (pageId(list.body) !== 'prwha1000.jsp' && !list.body.includes('id="rsvacceptlist"')) {
         return fail('error', `予約一覧画面が想定外です (${pageId(list.body) || '不明'})`);
       }
@@ -207,7 +222,7 @@ export async function inPageFlow({ slot, credentials, withList = false, prefetch
 
     // 予約内容確認画面へ進む POST の値(checkSelect() が送るもの: 週表示画面の hidden 一式 + applyFlg=1)
     const applyFields = { ...weekFields, daystart: slot.date, applyFlg: '1', selectSize: String(sel.selectState ?? 1) };
-    return { ok: true, applyFields, facility, vacant: Number(cell.rsvNum), skippedWeek, skippedLoginPage, skippedSearch, listHtml };
+    return { ok: true, applyFields, facility, vacant: Number(cell.rsvNum), skippedWeek, skippedLoginPage, skippedSearch, listHtml, steps };
   } catch (e) {
     return fail('error', `ブラウザ内 fetch でエラー: ${e && e.message ? e.message : String(e)}`);
   }

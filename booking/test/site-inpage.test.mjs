@@ -63,6 +63,9 @@ test('面数と時間帯番号が分かっていれば週データを取らず�
   assert.equal(r.applyFields.applyFlg, '1');
   assert.equal(r.applyFields.selectSize, '1');
   assert.equal(r.applyFields.selectInstCd, '10500030');
+  // 通信ごとの所要は、実際に行った通信の分だけ入る(週データは飛ばしたので無い)
+  assert.deepEqual(Object.keys(r.steps), ['loginPage', 'login', 'search', 'select', 'list']);
+  for (const v of Object.values(r.steps)) assert.ok(Number.isFinite(v) && v >= 0);
 });
 
 test('枠選択が断られたら(空きでないセルの応答)taken。予約一覧は取らない', async () => {

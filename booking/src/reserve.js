@@ -461,7 +461,9 @@ export async function reserve(slot, credentials, options = {}) {
       diag.topSkipped = !!topFresh;
       diag.skipped = skipped;
       diag.selectedAtMs = Date.now() - started;
+      if (r.steps) diag.steps = r.steps; // 通信ごとの所要(ms)。記録(auto-events.jsonl)の diag にも残る
       log(`高速経路(ブラウザ内): 枠選択まで完了 空き${r.vacant}面${skipped.length ? `(先取りで省略: ${skipped.join('・')})` : ''} (${Date.now() - started}ms)`);
+      if (r.steps && Object.keys(r.steps).length) log(`高速経路(ブラウザ内): 通信ごとの所要 ${Object.entries(r.steps).map(([k, v]) => `${k}=${v}ms`).join(' ')}`);
       if (r.listHtml) await inspectList(r.listHtml);
       setPhase('confirm'); // ここからはサイトの JS と reCAPTCHA が要る(CSS とバーコード用 JS は止めたまま)
       await Promise.all([page.waitForNavigation({ waitUntil: 'domcontentloaded' }), page.evaluate(submitApplyForm, r.applyFields)]);
