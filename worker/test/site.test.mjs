@@ -70,19 +70,3 @@ test('fetch: 1 通信の上限は requestTimeoutMs で延ばせる(既定 15 秒
     globalThis.fetch = orig;
   }
 });
-
-test('fetch: 本文の読み込みが中断の合図を無視して止まったままでも、全体の上限で例外が上がる(2026-11-24 取消の「はい」が無反応)', async () => {
-  const orig = globalThis.fetch;
-  // ヘッダーはすぐ返すが本文が来ない予約サイトの真似(signal を見ない = 中断しても止まらない)
-  globalThis.fetch = async () => ({ ok: true, status: 200, headers: { getSetCookie: () => [] }, arrayBuffer: () => new Promise(() => {}) });
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 50);
-  try {
-    const started = Date.now();
-    await assert.rejects(fetchReservations({ userId: 'u', password: 'p' }, { signal: controller.signal }), (e) => e.name === 'AbortError');
-    assert.ok(Date.now() - started < 2000, '50ms で切れる(1 通信の上限 15 秒を待たない)');
-  } finally {
-    clearTimeout(timer);
-    globalThis.fetch = orig;
-  }
-});

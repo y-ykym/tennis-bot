@@ -53,25 +53,6 @@ export class AuthError extends Error {
 
 // Cookie(JSESSIONID)を持ち回る簡易セッション。応答は Shift_JIS をデコードした文字列。
 // log には「メソッド パス ステータス 所要時間」だけを出す(Cookie や送信内容は出さない)
-// promise を待つが、signal が中断されたらその時点で必ず reject する(理由は signal.reason = fetch の中断と同じ形)。
-//   2026-11-24 9:15: 取消の「はい」で都サイトが 1 通信 7〜10 秒と遅く、全体の上限(25 秒)を過ぎても中断の例外が上がらず、
-//   「できませんでした」の返信を出せないまま waitUntil の 30 秒で Worker ごと打ち切られた(LINE は無反応。同日 12:52・12:56 の「よやく」も同じ)。
-//   中断が効かなかった箇所は未特定(応答ヘッダーの後の本文の読み込みは fetch の signal で止まらない、が有力)なので、
-//   どこで止まっていても上限の時刻に例外が上がるよう、ここで競わせる
-function untilAbort(promise, signal) {
-  if (!signal) return promise;
-  const reason = () => signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
-  if (signal.aborted) {
-    promise.catch(() => {});
-    return Promise.reject(reason());
-  }
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(reason());
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
-  });
-}
-
 function createSession(signal, log, requestTimeoutMs = REQUEST_TIMEOUT_MS) {
   const cookies = new Map();
   async function request(pathname, form, useSignal = signal) {
@@ -82,27 +63,19 @@ function createSession(signal, log, requestTimeoutMs = REQUEST_TIMEOUT_MS) {
       headers.cookie = [...cookies].map(([k, v]) => `${k}=${v}`).join('; ');
     }
     const timeout = AbortSignal.timeout(requestTimeoutMs);
-    const combined = useSignal && typeof AbortSignal.any === 'function' ? AbortSignal.any([useSignal, timeout]) : useSignal || timeout;
-    // 通信と本文の読み込みを、打ち切りの合図と競わせる(untilAbort)。fetch に signal を渡すだけでは足りない
-    const { res, buf } = await untilAbort(
-      (async () => {
-        const res = await fetch(BASE_URL + pathname, {
-          method: form ? 'POST' : 'GET',
-          headers,
-          body: form ? form.toString() : undefined,
-          redirect: 'manual',
-          signal: combined,
-        });
-        for (const sc of res.headers.getSetCookie()) {
-          const pair = sc.split(';')[0];
-          const eq = pair.indexOf('=');
-          if (eq > 0) cookies.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
-        }
-        return { res, buf: await res.arrayBuffer() };
-      })(),
-      combined
-    );
-    const body = new TextDecoder('shift_jis').decode(buf);
+    const res = await fetch(BASE_URL + pathname, {
+      method: form ? 'POST' : 'GET',
+      headers,
+      body: form ? form.toString() : undefined,
+      redirect: 'manual',
+      signal: useSignal && typeof AbortSignal.any === 'function' ? AbortSignal.any([useSignal, timeout]) : useSignal || timeout,
+    });
+    for (const sc of res.headers.getSetCookie()) {
+      const pair = sc.split(';')[0];
+      const eq = pair.indexOf('=');
+      if (eq > 0) cookies.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+    }
+    const body = new TextDecoder('shift_jis').decode(await res.arrayBuffer());
     log(`${form ? 'POST' : 'GET'} ${pathname.replace('/web/', '')} ${res.status} ${Date.now() - started}ms`);
     if (!res.ok) throw new Error(`HTTP ${res.status}: ${pathname}`);
     return body;
