@@ -13,8 +13,16 @@
 //     result      予約の実行の結果       { key, status, person, message, elapsedMs?, diag? }(success / taken / capped / conflict / skipped_* / error …)
 //                 diag(2026-10-25 から): { path: 'fast'|'ui', warm: 先に起こしたブラウザを使ったか, elapsedMs, topSkipped, skipped: ['ログイン画面','検索'],
 //                   selectedAtMs, confirmAtMs, steps?(2026-11-24 から。枠選択までの通信ごとの所要 ms: loginPage・login・search・week・select・list), firstError?: 高速経路が error でやり直したときの理由, firstMs? }
+//                 diag(2026-11-24 から追加): warmAgeSec(先に起こしてから使うまでの秒)・sessionSearchedPark(そのブラウザ自身がその公園を検索済みだったか)・
+//                   topAtMs・failedAtMs(枠選択までに失敗した時点)・filledAtMs(確認画面で人数を入れ終えた)・recaptchaReadyAtMs・applyAtMs(「予約」を押した)・
+//                   respondedAtMs(その応答が返った)・listAfterMs(成立後の一覧確認)・logoutMs・totalMs(ブラウザを閉じるまでの全体)。どれも開始からの ms か所要 ms
+//                 t(2026-11-24 から): { seenAt: 見つけた照会の開始, pollMs: その照会の所要, queuedAt: 行列へ, runAt: 行列から出た, bookAt: 予約の実行開始,
+//                   endAt: 結果, sitePollMs: 結果の時点の直近の照会の所要(都サイトの速さの目安) }
+//     notified    成立カードを送り終えた { key, ms(結果からの所要。乗り換えの取消などの後片付け込み), swapped? }(2026-11-24 から)
 //     poll_failed 空き照会の失敗         { consecutive, message }
-//   量の目安: 1 日 10〜60 行(照会の成功は記録しない)
+//     poll_stats  照会の 1 時間ぶんのまとめ { hourAt, n, ok, failed, partial, medMs, p90Ms, maxMs, intervalSec }(2026-11-24 から。src/poll-stats.js)
+//     boot        起動                   { code: コードの印, config: 動きを切り替える設定, poll: 照会間隔の表 }(2026-11-24 から。src/boot-info.js。版の境目)
+//   量の目安: 1 日 40〜90 行(照会は 1 時間ごとのまとめだけ)
 // ============================================================
 import fs from 'node:fs';
 import path from 'node:path';

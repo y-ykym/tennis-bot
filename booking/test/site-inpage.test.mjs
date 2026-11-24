@@ -71,6 +71,7 @@ test('面数と時間帯番号が分かっていれば週データを取らず�
 test('枠選択が断られたら(空きでないセルの応答)taken。予約一覧は取らない', async () => {
   const calls = fakeFetch(defaultRespond({ '/web/rsvWOpeInstReservAjaxAction.do': () => JSON.stringify({ divFldFg: 3, selectNum: 0, selectState: 0, akiNum: 0 }) }));
   const r = await inPageFlow({ slot: { ...slot, vacant: 2, tzoneNo: '20' }, credentials: creds, withList: true });
+  assert.deepEqual(Object.keys(r.steps || {}), ['loginPage', 'login', 'search', 'select'], '失敗でも、そこまでの通信の所要を返す');
   assert.equal(r.ok, false);
   assert.equal(r.status, 'taken');
   assert.ok(!paths(calls).includes('rsvWGetCancelRsvDataAction'));

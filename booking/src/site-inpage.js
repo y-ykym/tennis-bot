@@ -3,7 +3,7 @@
 // ログイン → 空き検索 → 週データ → 枠の選択 まで進める。UI 操作(クリック・入力・描画待ち)を省いて速くする。
 //
 //   page.evaluate(inPageFlow, { slot, credentials, withList, prefetched }) → { ok: true, applyFields, facility, vacant, skippedWeek, skippedLoginPage, skippedSearch, listHtml?, steps: 通信ごとの所要 ms }
-//                                                                          | { ok: false, status: 'auth_error'|'taken'|'error', message }
+//                                                                          | { ok: false, status: 'auth_error'|'taken'|'error', message, steps }
 //   prefetched(省略可): 先に起こしてあるブラウザで prefetchInPage() が取っておいたもの
 //     { loginFields, loginRecaptcha, search: { park, instCd, facility, fields }, searches: { [park]: 同 } }。
 //     loginFields があればログイン画面(1 往復 3〜4.5 秒)を飛ばしていきなりログインを送る(鍵 loginJKey は 9 分後も有効。2026-10-25 実測)。
@@ -35,10 +35,10 @@ export async function inPageFlow({ slot, credentials, withList = false, prefetch
   const dec = new TextDecoder('shift_jis');
   const ymd = slot.date.replace(/-/g, '');
   const startTime = Number(slot.startHour) * 100;
-  const fail = (status, message) => ({ ok: false, status, message });
   // 通信ごとの所要(ms)。どの通信が遅いかを後から見るため(2026-11-24。通信は増やさない・時間を書き残すだけ)。
   // キー: loginPage(ログイン画面)・login(ログイン)・search(検索)・week(週データ)・select(枠の選択)・list(予約一覧)。飛ばした通信は入らない
   const steps = {};
+  const fail = (status, message) => ({ ok: false, status, message, steps }); // 失敗でも、そこまでの通信の所要を返す
   const timed = async (name, run) => {
     const t = Date.now();
     try {

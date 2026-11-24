@@ -100,6 +100,51 @@ fh = defaultdict(int)
 for e in fails: fh[jst(e['at']).hour] += 1
 print('  ' + '  '.join(f'{h}時:{fh[h]}' for h in sorted(fh)) if fh else '  なし')
 
+# ---- 所要(2026-11-24 追加): 照会 → 予約の各段階にどれだけかかっているかを週ごとに。改修の効果や都サイトの速さの変化を見る
+def med(xs):
+    xs = sorted(x for x in xs if x is not None)
+    if not xs: return None
+    m = len(xs) // 2
+    return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
+def sec(ms): return '   -' if ms is None else f'{ms / 1000:4.0f}'
+def week_of(ms):
+    d = jst(ms).date(); return d - timedelta(days=d.weekday())
+weeks = defaultdict(lambda: dict(poll=[], pollp90=[], res=[]))
+for e in ev:
+    if e['type'] == 'poll_stats' and e.get('medMs') is not None and 9 <= jst(e['hourAt']).hour < 24:
+        weeks[week_of(e['hourAt'])]['poll'].append(e['medMs']); weeks[week_of(e['hourAt'])]['pollp90'].append(e.get('p90Ms'))
+    if e['type'] == 'result' and e.get('status') in ('success', 'taken', 'error'):
+        weeks[week_of(e['at'])]['res'].append(e)
+hr('所要(週ごと・秒・中央値): 照会は 9〜24 時(poll_stats。11/24 より前は記録なし)/ 予約は成立した回の各段階')
+print('  週の月曜   照会 遅1割 | 成立 先越 error 成立率 | 発見→開始 枠選択 確認画面 押すまで 応答 =成立まで 後片付け | ログイン 枠選択の通信')
+for w in sorted(weeks):
+    x = weeks[w]; ok = [e for e in x['res'] if e['status'] == 'success']
+    n = len(x['res']); rate = f"{100 * len(ok) / n:3.0f}%" if n else '  - '
+    def dg(e, k): return (e.get('diag') or {}).get(k)
+    wait = [e['t']['bookAt'] - e['t']['seenAt'] for e in ok if (e.get('t') or {}).get('bookAt') and e['t'].get('seenAt')]
+    sel = [dg(e, 'selectedAtMs') for e in ok]
+    conf = [dg(e, 'confirmAtMs') - dg(e, 'selectedAtMs') for e in ok if dg(e, 'confirmAtMs') is not None and dg(e, 'selectedAtMs') is not None]
+    press = [dg(e, 'applyAtMs') - dg(e, 'confirmAtMs') for e in ok if dg(e, 'applyAtMs') is not None and dg(e, 'confirmAtMs') is not None]
+    resp = [e['elapsedMs'] - dg(e, 'applyAtMs') for e in ok if e.get('elapsedMs') is not None and dg(e, 'applyAtMs') is not None]
+    after = [dg(e, 'totalMs') - e['elapsedMs'] for e in ok if dg(e, 'totalMs') is not None and e.get('elapsedMs') is not None]
+    st = lambda k: [(dg(e, 'steps') or {}).get(k) for e in ok]
+    print(f"  {w.strftime('%m/%d')}     {sec(med(x['poll']))} {sec(med(x['pollp90']))}  | {len(ok):4d} {sum(1 for e in x['res'] if e['status'] == 'taken'):4d} {sum(1 for e in x['res'] if e['status'] == 'error'):5d}  {rate}  |"
+          f"     {sec(med(wait))}   {sec(med(sel))}     {sec(med(conf))}     {sec(med(press))} {sec(med(resp))}      {sec(med([e.get('elapsedMs') for e in ok]))}     {sec(med(after))} |     {sec(med(st('login')))}         {sec(med(st('select')))}")
+print('  (発見→開始 = 枠を見つけた照会の開始から予約の実行開始まで。照会の所要を含む。後片付け = 成立後の一覧確認・ログアウト。取り合いには無関係)')
+
+boots = [e for e in ev if e['type'] == 'boot']
+if boots:
+    hr('起動の記録(コードの印 code が変わった所が、新しい版を反映した境目)')
+    prev = None
+    for b in boots:
+        changed = prev is None or b.get('code') != prev.get('code')
+        cfg = ''
+        if prev is not None and b.get('config') != prev.get('config'):
+            ks = sorted(set(b.get('config') or {}) | set(prev.get('config') or {}))
+            cfg = '  設定の変更: ' + ', '.join(f"{k}={(prev.get('config') or {}).get(k, '-')}→{(b.get('config') or {}).get(k, '-')}" for k in ks if (prev.get('config') or {}).get(k) != (b.get('config') or {}).get(k))
+        print(f"  {jst(b['at']).strftime('%m/%d %H:%M')}  code={b.get('code')}{'  ← 新しい版' if changed and prev is not None else ''}{cfg}")
+        prev = b
+
 if want_list:
     hr('取れなかった枠(成立以外)の一覧: 出現 → 消滅(経過) 枠 / 結果')
     for a in appear:

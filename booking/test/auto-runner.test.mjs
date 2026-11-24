@@ -920,6 +920,37 @@ test('記録(auto-events): 出現・行列へ・結果・消滅・照会失敗�
   assert.equal(ev.at(-1).consecutive, 1);
 });
 
+test('記録(auto-events): 結果に時刻の内訳(t)が付き、成立カードの送信(notified)と 1 時間ごとの照会のまとめ(poll_stats)が残る', async () => {
+  const eventsFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ev-')), 'auto-events.jsonl');
+  const h = harness({ eventsFile });
+  await h.runner.tick(); // 初回(既知の登録)
+  h.advance(60_000);
+  h.setSlots([slot('猿江恩賜公園', '2026-09-25', '19:00-21:00')]);
+  await h.runner.tick();
+  await flush();
+  let ev = readEvents(eventsFile);
+  const result = ev.find((e) => e.type === 'result');
+  assert.equal(result.status, 'success');
+  // 見つけた照会の開始 = 行列へ = 実行開始 = 結果(テストの時計は止まっているので全部同じ時刻)。pollMs / sitePollMs は照会の所要
+  assert.deepEqual(result.t, { seenAt: T0 + 60_000, pollMs: 0, queuedAt: T0 + 60_000, runAt: T0 + 60_000, bookAt: T0 + 60_000, endAt: T0 + 60_000, sitePollMs: 0 });
+  const notified = ev.find((e) => e.type === 'notified');
+  assert.equal(notified.key, '1040|2026-09-25|19:00');
+  assert.equal(notified.ms, 0);
+  assert.ok(!ev.some((e) => e.type === 'poll_stats'), '同じ 1 時間のうちはまとめを書かない');
+  // 次の 1 時間に入った最初の照会で、前の 1 時間ぶんが 1 行になる
+  h.advance(3_600_000);
+  h.setSlots(new Error('fetch failed'));
+  await h.runner.tick();
+  ev = readEvents(eventsFile);
+  const stats = ev.filter((e) => e.type === 'poll_stats');
+  assert.equal(stats.length, 1);
+  assert.deepEqual({ hourAt: stats[0].hourAt, n: stats[0].n, ok: stats[0].ok, failed: stats[0].failed, medMs: stats[0].medMs, intervalSec: stats[0].intervalSec }, { hourAt: Math.floor(T0 / 3_600_000) * 3_600_000, n: 2, ok: 2, failed: 0, medMs: 0, intervalSec: [60] });
+  // 止めるときに、途中の 1 時間ぶん(失敗 1 回)も書き出す
+  h.runner.stop();
+  const last = readEvents(eventsFile).filter((e) => e.type === 'poll_stats').at(-1);
+  assert.deepEqual({ n: last.n, ok: last.ok, failed: last.failed, medMs: last.medMs }, { n: 1, ok: 0, failed: 1, medMs: null });
+});
+
 test('記録(auto-events): 記録ファイルが無くても動く。見送りは kind 付きで残る', async () => {
   const eventsFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ev-')), 'auto-events.jsonl');
   const h = harness({ eventsFile, exclusions: { dates: ['2026-09-30'], slots: [] } });

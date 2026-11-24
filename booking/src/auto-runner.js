@@ -58,6 +58,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import { signCancelToken } from './cancel-token.js';
 import { buildResultFlex } from './result-flex.js';
+import { createPollStats } from './poll-stats.js';
 
 const require = createRequire(import.meta.url);
 const { AUTO_BOOKING, PARKS } = require('../../lib/config.js');
@@ -345,6 +346,8 @@ export function createAutoRunner({
       /* 記録の失敗で予約を止めない */
     }
   };
+  // 照会の所要を 1 時間ごとにまとめて記録する(poll_stats。1 日 24 行。src/poll-stats.js)
+  const pollStats = createPollStats({ emit: (o) => event('poll_stats', o) });
   // 試行状態の更新と記録(running は記録しない)
   const attempt = (c, status, message, extra = {}) => {
     state.markAttempt(c.key, status);
@@ -442,6 +445,7 @@ export function createAutoRunner({
         const capped = Number.isFinite(opts.max);
         log(`空き照会に失敗(今回はスキップ。連続 ${consecutiveFailures} 回): ${e.message}${backoff ? `。次の照会まで ${Math.round(backoff / 60000)} 分空けます${capped ? '(先着受付の開く時間帯なので 1 分より長くは空けない)' : e.siteNotice ? '(都サイトの「お知らせ」が続いているため。短い不調が多いので 3 分より長くは空けない)' : '(メンテナンスか長い障害の可能性)'}` : ''}`);
         lastCycle = { at: started, ms: now() - started, error: e.message, newSlots: 0 };
+        pollStats.add({ at: started, ms: lastCycle.ms, ok: false, intervalMs: pollIntervalAt(started, interval) });
         event('poll_failed', { consecutive: consecutiveFailures, message: e.message, ...(e.siteNotice ? { siteNotice: true } : {}) });
         await hb;
         return { skipped: 'scrape_failed', consecutiveFailures };
@@ -500,6 +504,7 @@ export function createAutoRunner({
       state.setSeen(targets.map((s) => ({ key: slotKey(s), at: started, facility: s.facility, date: s.date, time: s.time, baseline })));
       state.prune(today);
       lastCycle = { at: started, ms: now() - started, error: null, newSlots: newSlots.length };
+      pollStats.add({ at: started, ms: lastCycle.ms, ok: true, partial: !!slots.failures?.length, intervalMs: pollIntervalAt(started, interval) });
       state.save();
       // 手元の予約一覧の取り直し(待たない)。予約の実行中は、同じ人のログインが重ならないよう次の照会に回す
       if (bookingEnabled() && now() >= siteListNextAt && !queue.isBusy()) refreshSiteList();
@@ -565,6 +570,10 @@ export function createAutoRunner({
             event('dry_run', { key: c.key, person });
             continue;
           }
+          // 記録用: この枠を見つけた照会の開始時刻と所要、行列に入れた時刻(result の t に載せる。見つけてから予約開始までの待ちを測る)
+          c.seenAt = started;
+          c.pollMs = lastCycle.ms;
+          c.queuedAt = now();
           const r = queue.submit({ id: c.key, kind: 'auto', meta: c, run: () => runCandidate(c, creds) });
           if (r.status === 'duplicate') {
             log(`  見送り: ${describe(c)} (行列に既にある)`);
@@ -589,6 +598,11 @@ export function createAutoRunner({
   // 行列の中で実行される 1 候補分
   async function runCandidate(c, creds) {
     const key = c.key;
+    // 記録用の時刻(result の t)。seenAt = 見つけた照会の開始、pollMs = その照会の所要、queuedAt = 行列へ、runAt = 行列から出た、
+    // bookAt = 予約の実行を始めた、endAt = 結果が出た、sitePollMs = 結果が出た時点の直近の照会の所要(その時の都サイトの速さの目安)
+    const runAt = now();
+    let bookAt = null;
+    const timing = () => ({ t: { seenAt: c.seenAt ?? null, pollMs: c.pollMs ?? null, queuedAt: c.queuedAt ?? null, runAt, bookAt, endAt: now(), sitePollMs: lastCycle.ms ?? null } });
     // 行列で待っている間に「じどうおふ」が来ていたら予約しない(カードも送らない。Actions が従来どおり通知する)
     if (!bookingEnabled()) {
       log(`見送り(実行直前): ${describe(c)} (LINE で自動予約が停止中)`);
@@ -701,6 +715,7 @@ export function createAutoRunner({
         return { status: 'error', message: e.message };
       }
     };
+    bookAt = now();
     let result = await bookOnce();
     // 一時エラー(error)なら、直近の照会でまだ空いているうちに待たずにもう一度(ERROR_RETRY_NOW_MAX 回。2026-11-08)。
     // 5 分後の再挑戦(tick 側)は、これでも error だったときのために残す
@@ -744,14 +759,15 @@ export function createAutoRunner({
       authFailedAt.set(c.person, now());
       log(`予約者 ${c.person} のログインが拒否されたため、${Math.round(AUTH_PAUSE_MS / 3600000)} 時間は ${c.person} の自動予約を止めます`);
       if (!first) {
-        attempt(c, result.status, result.message, resultExtra(result));
+        attempt(c, result.status, result.message, { ...resultExtra(result), ...timing() });
         state.save();
         return result;
       }
     } else if (ok) {
       authFailedAt.delete(c.person);
     }
-    attempt(c, result.status, result.message, resultExtra(result));
+    attempt(c, result.status, result.message, { ...resultExtra(result), ...timing() });
+    const resultAt = now();
     log(`自動予約 結果: ${result.status} ${describe(c)} ${result.message || ''}`.trim());
     if (result.status === 'error') requeueAfterError(c, creds, stillVacant);
 
@@ -797,6 +813,8 @@ export function createAutoRunner({
       const penalty = isPenaltyPeriod(c.date, today);
       const doubleBooked = doubled ? doubled.map((r) => `${r.start} ${r.facility}`).join('・') : null;
       await notify(buildResultFlex({ slot: bookingSlot(c), ...result }, creds.label, { auto: true, cancelData, penalty, doubleBooked, ...(swap ? (swap.ok ? { swapped: swap.name } : { swapFailed: swap.name }) : {}) }), '自動予約の成立カード');
+      // 記録: 結果が出てから成立カードを送り終えるまで(乗り換えの取消・署名などの後片付け込み)
+      event('notified', { key, ms: now() - resultAt, ...(swap ? { swapped: !!swap.ok } : {}) });
     } else if (!SILENT_STATUSES.has(result.status)) {
       await notify(buildResultFlex({ slot: bookingSlot(c), ...result, facility: result.facility || parkOf(c.park)?.name || c.facility }, creds.label, { auto: true }), '自動予約の結果カード');
     } else if (result.status === 'taken' || result.status === 'duplicate' || result.status === 'error') {
@@ -964,6 +982,7 @@ export function createAutoRunner({
     return api;
   }
   function stop() {
+    pollStats.flush(); // 途中の 1 時間ぶんも書き出す
     clearTimeout(timer);
     timer = null;
   }

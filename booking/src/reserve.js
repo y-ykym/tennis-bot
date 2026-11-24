@@ -308,7 +308,9 @@ export async function reserve(slot, credentials, options = {}) {
   // 診断(結果に diag として付ける。server.mjs が経路・先起こしの有無を足し、auto-runner が記録に残す)
   const diag = {};
   // message は記録(auto-events.jsonl)・ログ・LINE の結果カードに出るので、利用者番号・氏名を必ず伏せる(redactPersonal)
-  const done = (status, message, extra = {}) => ({ status, message: redactPersonal(message, credentials), elapsedMs: Date.now() - started, diag: { ...diag }, ...(reservationsBefore ? { reservationsBefore } : {}), ...extra });
+  // lastDone: 最後に作った結果。finally のログアウトの所要(logoutMs)と全体の所要(totalMs)を、後からその diag に足すために控える
+  let lastDone = null;
+  const done = (status, message, extra = {}) => (lastDone = { status, message: redactPersonal(message, credentials), elapsedMs: Date.now() - started, diag: { ...diag }, ...(reservationsBefore ? { reservationsBefore } : {}), ...extra });
   // 予約一覧 HTML を解析して控え、beforeApply に見せる。中止の指示があれば ReserveError で抜ける(予約は送らない)
   // 本物の一覧画面でなければ(障害時のお知らせページ・セッション切れのホーム等)件数も手放し判定も信用できないので、ここで中止する
   // (2026-10-08 08:03 に「0 件」を信じて自動予約した 4 枠を除外枠に誤登録した)
@@ -358,6 +360,7 @@ export async function reserve(slot, credentials, options = {}) {
   if (warm) {
     log(`ブラウザ: 先に起こしてあったものを使用(トップページ ${warm.topLoadedAt ? `${Math.round((Date.now() - warm.topLoadedAt) / 1000)} 秒前に読み込み済み` : '未読み込み'})`);
     if (warm.blocked) for (const k of Object.keys(warm.blocked)) warm.blocked[k] = 0; // 待機中(読み直し)に止めた分は数えない
+    diag.warmAgeSec = warm.topLoadedAt ? Math.round((Date.now() - warm.topLoadedAt) / 1000) : null; // 先に起こしてから何秒たって使ったか
   }
   setPhase(fastInPage ? 'top' : 'ui');
 
@@ -408,7 +411,9 @@ export async function reserve(slot, credentials, options = {}) {
   // 完了画面に到達しなかったときの成功判定(一覧で確認できたら success)
   const successByList = async (hit) => {
     log(`予約完了(一覧で確認) 予約番号=${hit.id} (${Date.now() - started}ms)`);
+    const afterStarted = Date.now();
     const after = options.listAfter ? await listAfterSuccess(page, log) : null; // 画面はもう一覧なので読み直すだけ
+    if (options.listAfter) diag.listAfterMs = Date.now() - afterStarted;
     return done('success', `予約が完了しました(一覧で確認): ${facility} ${hit.date} ${hit.start}-${hit.end} ${hit.fee || ''}`.trim(), {
       reservationNo: hit.id,
       fee: hit.fee || '',
@@ -425,6 +430,7 @@ export async function reserve(slot, credentials, options = {}) {
       // 先に起こしてあるブラウザでトップページが新しければ(都サイトのセッションは放置 10 分で切れる)読み込みを省く
       const topFresh = warm?.topLoadedAt && Date.now() - warm.topLoadedAt < 9 * 60 * 1000;
       const topRes = topFresh ? null : await page.goto(`${BASE_URL}/web/index.jsp`, { waitUntil: 'domcontentloaded' });
+      diag.topAtMs = Date.now() - started;
       log(`トップページ${topFresh ? '(先に読み込み済み)' : ''} (${Date.now() - started}ms, 止めた読み込み JS/CSS ${bundle.blocked?.pageFiles ?? '-'} 件)`);
       if (!(await page.$('[onclick*="gRsvWTransUserLoginAction"]'))) {
         // 何を受け取ったかを残す(サイトの 502・メンテナンス・IP による応答差の切り分け用)
@@ -446,6 +452,8 @@ export async function reserve(slot, credentials, options = {}) {
       // 週データ JSON(空きの再確認。LINE の「よやく」ボタンなど、面数を渡されない予約で取る)は、そのセッションが一度も検索していないと
       // 「システム異常が発生しました」になる(どの公園の検索でもよい。2026-11-21 匿名で確認)。なので外で取った検索結果を使うのは、
       // 週データを取らない予約(自動予約)か、このブラウザが先取りで 1 回は検索しているときだけにする。それ以外は従来どおりその場で検索する
+      // 記録用: このブラウザのセッション自身が、この公園を先取りで検索していたか(外で取った検索結果だけで進む回との比較用)
+      const sessionSearchedPark = !!(prefetched?.searches?.[slot.park] || (prefetched?.search && prefetched.search.park === slot.park));
       const weekSkippable = Number.isFinite(vacant) && vacant >= 1 && !!tz;
       if (weekSkippable || sessionHasSearched(prefetched)) prefetched = mergeSearches(prefetched, options.searches, jstTodayIso());
       const r = await page.evaluate(inPageFlow, {
@@ -454,14 +462,18 @@ export async function reserve(slot, credentials, options = {}) {
         withList: reservationList,
         prefetched,
       });
-      if (!r.ok) throw new ReserveError(r.status, r.message);
+      if (r.steps) diag.steps = r.steps; // 通信ごとの所要(ms)。失敗した回でも、そこまでの分が記録(auto-events.jsonl)の diag に残る
+      diag.sessionSearchedPark = sessionSearchedPark;
+      if (!r.ok) {
+        diag.failedAtMs = Date.now() - started;
+        throw new ReserveError(r.status, r.message);
+      }
       loggedIn = true;
       facility = r.facility || slot.park;
       const skipped = [r.skippedLoginPage && 'ログイン画面', r.skippedSearch && '検索', r.skippedWeek && '週データ'].filter(Boolean);
       diag.topSkipped = !!topFresh;
       diag.skipped = skipped;
       diag.selectedAtMs = Date.now() - started;
-      if (r.steps) diag.steps = r.steps; // 通信ごとの所要(ms)。記録(auto-events.jsonl)の diag にも残る
       log(`高速経路(ブラウザ内): 枠選択まで完了 空き${r.vacant}面${skipped.length ? `(先取りで省略: ${skipped.join('・')})` : ''} (${Date.now() - started}ms)`);
       if (r.steps && Object.keys(r.steps).length) log(`高速経路(ブラウザ内): 通信ごとの所要 ${Object.entries(r.steps).map(([k, v]) => `${k}=${v}ms`).join(' ')}`);
       if (r.listHtml) await inspectList(r.listHtml);
@@ -607,6 +619,7 @@ export async function reserve(slot, credentials, options = {}) {
     }
     if (!(await page.$eval('#purpose0', (e) => e.value).catch(() => ''))) await page.selectOption('#purpose0', PURPOSE_VALUE);
     await humanType('#peoples0', people);
+    diag.filledAtMs = Date.now() - started; // 確認画面で人数を入れ終えた
     log(`予約内容確認画面: ${heading} 人数${people} (${Date.now() - started}ms)`);
 
     if (dryRun) {
@@ -641,6 +654,7 @@ export async function reserve(slot, credentials, options = {}) {
       } catch {
         throw new ReserveError('error', 'reCAPTCHA のスクリプトが読み込まれなかったため、予約を送信しませんでした');
       }
+      diag.recaptchaReadyAtMs = Date.now() - started; // reCAPTCHA の JS が読み込まれた(ここまでの待ちがあれば filledAtMs との差に出る)
       alerts.length = 0; // ここまでの alert(トップページの Ajax 失敗など)は結果判定に混ぜない
       await pause();
       applySent = true; // ここから先は、途中で失敗しても予約が入っている可能性がある(一覧で確かめる)
@@ -650,6 +664,7 @@ export async function reserve(slot, credentials, options = {}) {
     }
     // 送信後の画面を判定する(成功 / 失敗の種類)。onChallenge があり v2 チェックボックスが出た場合は人間に渡してから再判定
     const classify = async (afterHuman) => {
+      if (diag.respondedAtMs == null) diag.respondedAtMs = Date.now() - started; // 「予約」の応答(次の画面)が返った。applyAtMs との差がサイトの処理時間
       const resultId = await pageId(page);
       if (resultId === 'prwec1000.jsp') {
         const t = await parseResultTable(page);
@@ -657,6 +672,7 @@ export async function reserve(slot, credentials, options = {}) {
         log(`予約完了 予約番号=${t['予約番号']} (${Date.now() - started}ms)`);
         const elapsedMs = Date.now() - started; // 成立までの所要(下の予約後の一覧は含めない)
         const after = options.listAfter ? await listAfterSuccess(page, log) : null;
+        if (options.listAfter) diag.listAfterMs = Date.now() - started - elapsedMs; // 成立後の一覧確認の所要(取り合いには関係しない)
         return {
           ...done('success', `予約が完了しました: ${title} ${dateLabel} ${t['時間'] || ''} ${t['利用料金'] || ''}`, {
             reservationNo: t['予約番号'] || '',
@@ -729,11 +745,13 @@ export async function reserve(slot, credentials, options = {}) {
           }),
         ]);
         log(`ログアウト (${Date.now() - logoutStarted}ms)`);
+        if (lastDone) lastDone.diag.logoutMs = Date.now() - logoutStarted;
       } catch (e) {
         log(`ログアウト失敗(無視): ${e.message.split('\n')[0]}`);
       }
     }
     await bundle.close();
+    if (lastDone) lastDone.diag.totalMs = Date.now() - started; // ログアウトとブラウザを閉じるまでを含む全体(次の候補が待つ時間)
   }
 }
 

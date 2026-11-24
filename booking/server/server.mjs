@@ -26,6 +26,7 @@
 //   FAST_PATH=0             高速経路(ページ内 fetch でログイン〜枠選択)を使わず UI 操作で進める(既定は高速経路)
 //   BROWSER_WARM=0          ブラウザを先に起こしてトップページを開いておく(src/browser-warmer.js。既定 on)のをやめる
 //   LOG_DIR                 サーバーのログを日付ごとに残す場所(例 /var/lib/booking/logs。無ければ docker logs だけ)
+//   LOG_KEEP_DAYS           そのログを残す日数(既定 30。2026-11-24 に 7 → 30。1 日 約 300 KB)
 //   NIGHT_HOLD=0            夜間(0:00〜8:00)の自動予約の成立カードを 8:00 にまとめて送る(src/morning-digest.js。既定 on)のをやめる
 //   AUTO_UPGRADE            '0' で、上位の公園への「乗り換え」(予約してから下位の予約を取消)を止める(既定は行う。2026-11-22)
 //   AUTO_SKIP_LIST          '0' で、自動予約が予約の前に必ずサイトの予約一覧を見る従来の動きに戻す(既定は、手元の予約一覧が使えれば省いて成立後に見る)
@@ -68,6 +69,7 @@ import { verify, sign, slotExpiry } from '../src/token.js';
 import { createBookingQueue } from '../src/booking-queue.js';
 import { createAutoState } from '../src/auto-state.js';
 import { createEventLog } from '../src/auto-events.js';
+import { codeHash, configSnapshot } from '../src/boot-info.js';
 import { createAutoRunner, createScraper } from '../src/auto-runner.js';
 import { createCalendarSyncRequester } from '../src/calendar-sync-request.js';
 
@@ -122,7 +124,7 @@ const LINE = { token: process.env.LINE_CHANNEL_ACCESS_TOKEN || '', to: process.e
 const PUBLIC_BASE = (process.env.BOOKING_PUBLIC_URL || process.env.WORKER_URL || '').replace(/\/$/, '');
 
 // ログは画面(docker logs)と、LOG_DIR があれば日付ごとのファイル(src/file-log.js。コンテナを作り直しても残る。7 日で消す)の両方へ
-const fileLog = createFileLog({ dir: process.env.LOG_DIR || '', log: (m) => console.log(`[${new Date().toISOString()}] ${m}`) });
+const fileLog = createFileLog({ dir: process.env.LOG_DIR || '', keepDays: Number(process.env.LOG_KEEP_DAYS) || 30, log: (m) => console.log(`[${new Date().toISOString()}] ${m}`) });
 const log = (msg) => {
   const line = `[${new Date().toISOString()}] ${msg}`;
   console.log(line);
@@ -379,9 +381,16 @@ if (AUTO_MODE !== 'off') {
     const state = createAutoState({ file: stateFile });
     // 枠の出現・消滅・試行の記録(照会間隔の調整用。pc/auto-stats.sh で集計。'' で記録しない)
     const eventsFile = process.env.AUTO_EVENTS_FILE ?? '/var/lib/booking/auto-events.jsonl';
+    const eventLog = eventsFile ? createEventLog({ file: eventsFile, log }) : null;
+    // 起動の記録: どの版のコード(code)が・どの設定(config)で動き始めたか。記録を改修の前後で比べるときの境目になる(src/boot-info.js)
+    try {
+      eventLog?.append({ at: Date.now(), type: 'boot', code: codeHash(), config: configSnapshot(), poll: (AUTO_BOOKING.POLL_SCHEDULE || []).map((w) => ({ from: w.FROM, to: w.TO, sec: Math.round(w.POLL_INTERVAL_MS / 1000), ...(w.DAY != null ? { day: w.DAY } : {}) })) });
+    } catch (e) {
+      log(`起動の記録に失敗(動作には影響しません): ${e.message}`);
+    }
     autoRunner = createAutoRunner({
       mode: AUTO_MODE,
-      eventLog: eventsFile ? createEventLog({ file: eventsFile, log }) : null,
+      eventLog,
       scrape: createScraper({ log }),
       queue,
       state,
