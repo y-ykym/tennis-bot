@@ -39,7 +39,7 @@
 // フッターのリンク(予約サイトを開く・一覧を更新)は 2026-11-10 に外した(本人決定。「よやく」はクイックリプライから送れる)。
 // ============================================================
 import Holidays from 'japanese-holidays';
-import { formatTime, jstTodayIso, sortReservations, mergedRows, isTennisbear, MSG_TB_FAILED } from './format.js';
+import { formatTime, jstTodayIso, mergedRows, isTennisbear, MSG_TB_FAILED } from './format.js';
 import { POP_ALERT } from './weather.js';
 import { EVENT_INFO_URL, tbStatusLabel, isCallOffStatus } from './tennisbear.js';
 

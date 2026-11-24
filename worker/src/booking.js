@@ -167,12 +167,12 @@ export async function handleBooking(request, env, ctx) {
 
   if (!registered) return html('予約サーバーに繋がりません', `自宅の予約サーバー(PC)が起動していないようです。<br><a class="btn" href="${SITE_URL}">予約サイトを開く</a>`, 503);
 
-  return proxyToServer(request, `${registered}${p}${url.search}`, env);
+  return proxyToServer(request, `${registered}${p}${url.search}`);
 }
 
 // PC(トンネル越し)へ中継する。Cloudflare Tunnel の一時エラー(1033 = HTTP 530 など)は少し待ってやり直す。
 // WebSocket(noVNC)は Upgrade をそのまま渡し、返ってきた 101 応答を返せば双方向に流れる
-async function proxyToServer(request, target, env) {
+async function proxyToServer(request, target) {
   const headers = new Headers(request.headers);
   headers.delete('host');
   headers.delete('cf-connecting-ip');
