@@ -60,7 +60,7 @@ services:
       AUTO_STATE_FILE: /var/lib/booking/auto-state.json
       # 枠の出現・消滅・試行の記録(JSONL。コンテナを作り直しても残る。./auto-stats.sh で集計。2026-10-11)
       AUTO_EVENTS_FILE: /var/lib/booking/auto-events.jsonl
-      # サーバーのログを日付ごとに残す(コンテナを作り直しても消えない。7 日で削除。2026-10-25)
+      # サーバーのログを日付ごとに残す(コンテナを作り直しても消えない。下の LOG_KEEP_DAYS 日で削除。2026-10-25)
       LOG_DIR: /var/lib/booking/logs
       LOG_KEEP_DAYS: '30' # ログを残す日数(2026-11-24 に 7 → 30。後から所要を調べられるように。1 日 約 300 KB)
       # 夜間(0:00〜8:00)に成立した自動予約のカードの置き場(8:00 にまとめて送る。2026-10-26)。NIGHT_HOLD=0 でやめる

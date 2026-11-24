@@ -2,8 +2,8 @@
 // サーバーのログを日付ごとのファイルにも残す(2026-10-25)
 //
 // docker のログ(json-file)はコンテナを作り直すと消え、予約の試行の原因が追えなかった(10/25 に 2 回)。
-// ここで /var/lib/booking/logs/server-YYYY-MM-DD.log(JST の日付。volume なので作り直しても残る)に追記し、7 日より古いものは消す。
-// 量の目安: 照会 1 行/分 + 予約の行 ≈ 2,000 行・300 KB/日
+// ここで /var/lib/booking/logs/server-YYYY-MM-DD.log(JST の日付。volume なので作り直しても残る)に追記し、keepDays 日より古いものは消す(server.mjs は LOG_KEEP_DAYS = 既定 30 日を渡す。2026-11-24 に 7 → 30)。
+// 量の目安: 照会 1 行/分 + 予約の行 ≈ 2,000 行・300 KB/日(30 日で 約 9 MB)
 //
 //   const fileLog = createFileLog({ dir, keepDays = 7, now, log })
 //   fileLog.write(line)   1 行追記(改行は付ける)。書けなくても例外は出さない(最初の 1 回だけ log に知らせる)

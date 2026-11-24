@@ -208,12 +208,13 @@ docker compose ps                                                      # 3 サ�
 - **電源を切るときの注意**: `sudo shutdown -h now` → 緑の ACT ランプが消えてから電源を抜く。
   作業は**毎時 00 分の直後**に始める(Worker の生存確認がその時刻。10 分を超えると LINE に ⚠️ が出る)
 - **夜間の成立カード**: 0:00〜8:00 に自動予約が成立したときの LINE カードは、その場では送らず 8:00 にまとめて送る(本人依頼 2026-10-26。`NIGHT_HOLD=0` でやめる。溜まり分は `/var/lib/booking/pending-morning.json`、`auto-check.sh` に件数が出る)。手動の「よやく」の結果・reCAPTCHA の確認依頼・失敗のカードはその場で送る
-- **ログ**: `docker compose logs` はコンテナを作り直すと消える。サーバーのログは `/var/lib/booking/logs/server-YYYY-MM-DD.log`(volume。7 日分)にも残る(2026-10-25)。
+- **ログ**: `docker compose logs` はコンテナを作り直すと消える。サーバーのログは `/var/lib/booking/logs/server-YYYY-MM-DD.log`(volume。30 日分。`LOG_KEEP_DAYS`。2026-11-24 に 7 → 30)にも残る(2026-10-25)。
   予約の試行の内訳(経路・所要・やり直しの理由)は `./auto-stats.sh 7 --list` の各行末〔…〕にも出る
 - **更新**: `cd ~/tennis-court-monitor/booking/pc && git pull && docker compose up -d --build`
   予約の実行中(Chromium が開いている最中)に作り直すと、プロファイルに Chromium の「使用中」の印(SingletonLock)が残って以後ブラウザが起動できなくなるが、
   起動スクリプト(docker-entrypoint.sh)が始める前に消すので手当は不要(2026-10-25 15:56 の反映で発生し、同日に組み込み)。
   中断された予約は状態ファイルで「実行中」のまま残らない(起動時に消して、同じ枠が空いていればまた試す)
+- **所要(どこに何秒かかっているか)**: `./auto-stats.sh 60` の「所要(週ごと)」に、照会の所要(9〜24 時の中央値・遅いほうの 1 割)、成立率、予約の各段階(発見→開始・枠選択・確認画面・押すまで・応答・後片付け)、ログインと枠選択の通信の所要が週ごとに出る。「起動の記録」は新しい版を反映した境目(コードの印 `code` が変わった所)。改修の前後を比べるときはこの 2 つを見る(2026-11-24〜。それより前の週は照会と一部の段階が空欄)
 - **照会間隔の調整の材料**: `./auto-stats.sh 30 --list`(直近 30 日。枠がいつ出て・何分で消えて・取れたか/先を越されたかを時台別・間隔別に集計。記録は `/var/lib/booking/auto-events.jsonl`、中身の説明は `booking/src/auto-events.js`。2026-10-11〜)
 - **OS の更新(方針 2026-09-13。予約中断のリスクは受け入れる判断)**: **毎朝 4:00(±10 分)に OS・カーネル・Docker をすべて自動更新**し、
   再起動が必要なら **4:30 に自動再起動**する(`unattended-upgrades`。設定は `apt/` と `systemd/apt-daily-upgrade-override.conf`、pi-init.sh §7 が置く)。
