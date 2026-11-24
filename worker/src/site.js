@@ -82,6 +82,8 @@ function createSession(signal, log, requestTimeoutMs = REQUEST_TIMEOUT_MS) {
   }
   // タイムアウト用 signal に縛られない版(返信後のログアウトに使う)
   request.withoutSignal = (pathname, form) => request(pathname, form, null);
+  // 全体の上限(呼び出し側の AbortController)でもう打ち切られたか
+  request.aborted = () => !!signal?.aborted;
   return request;
 }
 
@@ -182,7 +184,8 @@ export function parseReservations(html) {
 
 // 新セッションでログインし、予約の確認・取消画面(一覧)を開くところまで(fetch と cancel で共通)。
 // 戻り値: { list(一覧HTML), logout(関数) }
-async function openReservationList(request, log) {
+//   deferLogout: 渡すと、全体の上限で打ち切られたときのログアウトを待たずに関数として渡す(下の catch)
+async function openReservationList(request, log, { deferLogout } = {}) {
   // 1. トップ(メンテナンス中は検索画面が無い)
   const top = await request('/web/index.jsp');
   if (!top.includes('rsvWTransUserLoginAction')) {
@@ -242,7 +245,12 @@ async function openReservationList(request, log) {
     }
     return { list, logout };
   } catch (e) {
-    await logout();
+    // 全体の上限で打ち切られたときは、ログアウトを待たずに例外を返す(ログアウトは返信の後に回す)。
+    //   2026-11-24 9:15 の取消の「はい」と 12:52・12:56・13:06 の「よやく」が無反応だった原因:
+    //   都サイトが 1 通信 5〜10 秒と遅く、ログイン後に 25 秒の上限で打ち切られ、ここでログアウト(signal に縛られない)を待つうちに
+    //   waitUntil の 30 秒で Worker ごと打ち切られて「できませんでした」も返せなかった
+    if (deferLogout && request.aborted()) deferLogout(logout);
+    else await logout();
     throw e;
   }
 }
@@ -256,7 +264,7 @@ function sessionFor(credentials, signal, log, requestTimeoutMs) {
 // 1回分の試行: 新セッションでログイン → 一覧取得 → ログアウト。
 // deferLogout が渡された場合、ログアウトは待たずに関数として渡す(返信を先に送るため)
 async function attempt(credentials, { signal, log, deferLogout, requestTimeoutMs }) {
-  const { list, logout } = await openReservationList(sessionFor(credentials, signal, log, requestTimeoutMs), log);
+  const { list, logout } = await openReservationList(sessionFor(credentials, signal, log, requestTimeoutMs), log, { deferLogout });
   try {
     return parseReservations(list);
   } finally {
@@ -356,7 +364,7 @@ export async function cancelReservation(credentials, target, { signal, log = () 
   const { request, list, logout } = await withRetry(
     async () => {
       const request = sessionFor(credentials, signal, log);
-      const opened = await openReservationList(request, log);
+      const opened = await openReservationList(request, log, { deferLogout });
       return { request, ...opened };
     },
     { signal, log, retryUntil, what: '一覧取得' }

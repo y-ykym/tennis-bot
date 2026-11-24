@@ -70,3 +70,37 @@ test('fetch: 1 通信の上限は requestTimeoutMs で延ばせる(既定 15 秒
     globalThis.fetch = orig;
   }
 });
+
+test('fetch: ログイン後に全体の上限で打ち切られたら、ログアウトを待たずに例外を返す(2026-11-24 取消の「はい」・「よやく」が無反応)', async () => {
+  const orig = globalThis.fetch;
+  const page = (s) => ({ ok: true, status: 200, headers: { getSetCookie: () => [] }, arrayBuffer: async () => new TextEncoder().encode(s).buffer });
+  const calls = [];
+  // 一覧の取得は応答が来ない(中断されるまで待つ)。ログアウトは 2 秒かかる遅いサイトの真似
+  globalThis.fetch = (url, { signal }) => {
+    const path = String(url).split('/web/')[1];
+    calls.push(path);
+    if (path === 'index.jsp') return Promise.resolve(page('rsvWTransUserLoginAction'));
+    if (path === 'rsvWTransUserLoginAction.do') return Promise.resolve(page('<!-- pawab2100.jsp --><input type="hidden" name="loginJKey" value="k">'));
+    if (path === 'rsvWUserAttestationLoginAction.do') return Promise.resolve(page('<!-- pawab2000.jsp --> gRsvWTransUserAttestationEndAction);'));
+    if (path === 'rsvWGetCancelRsvDataAction.do') return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    return new Promise((resolve) => setTimeout(() => resolve(page('')), 2000));
+  };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 50);
+  const logouts = [];
+  try {
+    const started = Date.now();
+    await assert.rejects(
+      fetchReservations({ userId: 'u', password: 'p' }, { signal: controller.signal, deferLogout: (fn) => logouts.push(fn) }),
+      (e) => e.name === 'AbortError'
+    );
+    assert.ok(Date.now() - started < 1000, 'ログアウト(2 秒)を待たずに返る');
+    assert.equal(logouts.length, 1, 'ログアウトは後回しの関数として渡される');
+    assert.equal(calls.includes('rsvWTransUserAttestationEndAction.do'), false, 'まだログアウトしていない');
+    await logouts[0]();
+    assert.equal(calls.at(-1), 'rsvWTransUserAttestationEndAction.do', '後から実行するとログアウトする');
+  } finally {
+    clearTimeout(timer);
+    globalThis.fetch = orig;
+  }
+});
