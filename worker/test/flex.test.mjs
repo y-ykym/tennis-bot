@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildReservationFlex, buildCancelConfirmFlex, buildCancelResultFlex, buildPenaltyAlertFlex, jstNowHHMM, bubbleBytes, MAX_BUBBLE_BYTES, MAX_CAROUSEL_BYTES } from '../src/flex.js';
+import { buildReservationFlex, buildCancelConfirmFlex, buildCancelResultFlex, cancelFailedText, buildPenaltyAlertFlex, jstNowHHMM, bubbleBytes, MAX_BUBBLE_BYTES, MAX_CAROUSEL_BYTES } from '../src/flex.js';
 
 const A = [
   { id: '2026000001', date: '2026-09-13', start: '11:00', end: '13:00', facility: '亀戸中央公園', status: '支払前' },
@@ -198,6 +198,13 @@ test('flex: 結果カード(成功=緑・打ち消し線 / 失敗=グレー・�
   assert.ok(t2.some((s) => s.includes('予約サイトで状態を確認')));
   assert.equal(ng.contents.header.backgroundColor, '#6B7280');
   assert.equal(ng.contents.footer, undefined);
+  // 取消を送っていない(ログイン途中で時間切れ)と、送ったが結果不明を分けて伝える(2026-11-24)
+  const notSent = texts(buildCancelResultFlex({ ok: false, status: 'not_sent', label: '太郎', reservation: r }).contents);
+  assert.ok(notSent.some((s) => s.includes('取消はされていません')));
+  const unknown = texts(buildCancelResultFlex({ ok: false, status: 'unknown', label: '太郎', reservation: r }).contents);
+  assert.ok(unknown.some((s) => s.includes('取消されている可能性があります')));
+  assert.match(cancelFailedText('not_sent'), /^キャンセルできませんでした。.*取消はされていません/);
+  assert.match(cancelFailedText('failed'), /予約サイトで状態を確認/);
 });
 
 // ---- フェーズ4 ペナルティ予告アラートのカード ----

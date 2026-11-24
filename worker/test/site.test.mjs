@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseReservations, buildCancelForm, isCancelDone, fetchReservations } from '../src/site.js';
+import { parseReservations, buildCancelForm, isCancelDone, fetchReservations, cancelReservation } from '../src/site.js';
 
 // 実機の「予約の確認・取消画面」(2026-09-02)を、氏名・利用者番号・予約番号をダミーに置換して保存したもの
 const html = readFileSync(new URL('./fixtures/reservation-list.html', import.meta.url), 'utf8');
@@ -103,4 +103,95 @@ test('fetch: ログイン後に全体の上限で打ち切られたら、ログ�
     clearTimeout(timer);
     globalThis.fetch = orig;
   }
+});
+
+
+// テスト用の Shift_JIS 変換(site.js は応答を Shift_JIS として読むため)。TextDecoder の逆引き表を作る
+let sjisTable = null;
+function toSjis(str) {
+  if (!sjisTable) {
+    sjisTable = new Map();
+    const dec = new TextDecoder('shift_jis');
+    for (let hi = 0x81; hi <= 0xfc; hi++) {
+      if (hi > 0x9f && hi < 0xe0) continue;
+      for (let lo = 0x40; lo <= 0xfc; lo++) {
+        const ch = dec.decode(new Uint8Array([hi, lo]));
+        if (ch.length === 1 && ch !== '\ufffd' && !sjisTable.has(ch)) sjisTable.set(ch, [hi, lo]);
+      }
+    }
+  }
+  const out = [];
+  for (const ch of str) {
+    const c = ch.codePointAt(0);
+    if (c < 0x80) out.push(c);
+    else out.push(...(sjisTable.get(ch) ?? [0x3f]));
+  }
+  return new Uint8Array(out).buffer;
+}
+
+// 取消 POST の後の一覧の開き直し(2026-11-24 23:42 に成否不明で「できませんでした」と返したが、実際は取消されていた件)
+async function runCancel({ cancelPost, listAfter, abortAfterMs }) {
+  const orig = globalThis.fetch;
+  const page = (str) => ({ ok: true, status: 200, headers: { getSetCookie: () => [] }, arrayBuffer: async () => toSjis(str) });
+  const calls = [];
+  let lists = 0;
+  globalThis.fetch = (url, { signal } = {}) => {
+    const path = String(url).split('/web/')[1];
+    calls.push(path);
+    if (path === 'index.jsp') return Promise.resolve(page('rsvWTransUserLoginAction'));
+    if (path === 'rsvWTransUserLoginAction.do') return Promise.resolve(page('<!-- pawab2100.jsp --><input type="hidden" name="loginJKey" value="k">'));
+    if (path === 'rsvWUserAttestationLoginAction.do') return Promise.resolve(page('<!-- pawab2000.jsp --> gRsvWTransUserAttestationEndAction);'));
+    if (path === 'rsvWGetCancelRsvDataAction.do') return Promise.resolve(page(lists++ === 0 ? html : listAfter));
+    if (path === 'rsvWCancelRsvAction.do') return cancelPost(signal);
+    return Promise.resolve(page(''));
+  };
+  const controller = new AbortController();
+  const timer = abortAfterMs ? setTimeout(() => controller.abort(), abortAfterMs) : null;
+  const logs = [];
+  try {
+    const result = await cancelReservation(
+      { userId: 'u', password: 'p' },
+      { id: '2026000002', date: '2026-09-24', start: '09:00', facility: '大島小松川公園' },
+      { signal: controller.signal, log: (m) => logs.push(m) }
+    );
+    return { result, calls, logs };
+  } finally {
+    if (timer) clearTimeout(timer);
+    globalThis.fetch = orig;
+  }
+}
+const pageOf = (str) => ({ ok: true, status: 200, headers: { getSetCookie: () => [] }, arrayBuffer: async () => toSjis(str) });
+const withoutRow2 = html.replace(/2026000002/g, '2026009999');
+
+test('cancel: 返事が完了画面でなくても、一覧を開き直して予約が消えていれば success', async () => {
+  const { result, calls } = await runCancel({ cancelPost: () => Promise.resolve(pageOf('<!-- pawab2000.jsp --><html></html>')), listAfter: withoutRow2 });
+  assert.equal(result.status, 'success');
+  assert.equal(result.verifiedByList, true);
+  assert.equal(calls.filter((c) => c === 'rsvWCancelRsvAction.do').length, 1, '取消 POST は 1 回だけ');
+  assert.equal(calls.filter((c) => c === 'rsvWGetCancelRsvDataAction.do').length, 2, '一覧を 1 回開き直す');
+});
+
+test('cancel: 一覧を開き直して予約が残っていれば failed のまま', async () => {
+  const { result } = await runCancel({ cancelPost: () => Promise.resolve(pageOf('<!-- pawab2000.jsp --><html></html>')), listAfter: html });
+  assert.equal(result.status, 'failed');
+});
+
+test('cancel: 取消 POST が通信エラーでも、時間が残っていれば一覧で確かめる', async () => {
+  const { result } = await runCancel({ cancelPost: () => Promise.reject(new Error('network')), listAfter: withoutRow2 });
+  assert.equal(result.status, 'success');
+});
+
+test('cancel: 一覧の開き直しが想定外の画面なら取消済みとは言わない(unknown のまま)', async () => {
+  const { result } = await runCancel({ cancelPost: () => Promise.reject(new Error('network')), listAfter: '<!-- pawab2000.jsp --><html></html>' });
+  assert.equal(result.status, 'unknown');
+});
+
+test('cancel: 全体の上限で取消 POST が打ち切られたら、開き直さず unknown', async () => {
+  const { result, calls } = await runCancel({
+    cancelPost: (signal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
+    listAfter: withoutRow2,
+    abortAfterMs: 50,
+  });
+  assert.equal(result.status, 'unknown');
+  assert.equal(calls.filter((c) => c === 'rsvWGetCancelRsvDataAction.do').length, 1, '打ち切り後は一覧を開き直さない');
 });

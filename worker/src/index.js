@@ -66,7 +66,7 @@ import { verifySignature, pickCommandEvents, pickTextCommandEvents, pickPostback
 import { fetchReservations, cancelReservation, AuthError } from './site.js';
 import { fetchTennisbearEvents, TennisbearAuthError } from './tennisbear.js';
 import { formatReply, MSG_FETCH_FAILED, MSG_NO_RESERVATIONS, jstTodayIso } from './format.js';
-import { buildReservationFlex, buildCancelConfirmFlex, buildCancelResultFlex, isPast, jstNowHHMM } from './flex.js';
+import { buildReservationFlex, buildCancelConfirmFlex, buildCancelResultFlex, cancelFailedText, isPast, jstNowHHMM } from './flex.js';
 import { signCancelToken, verifyCancelToken, penaltyApplies } from './cancel-token.js';
 import { attachWeather } from './weather.js';
 import { handleBooking, startBooking, BOOK_POSTBACK_PREFIX, MSG_BOOK, bookSlotText } from './booking.js';
@@ -651,7 +651,8 @@ export async function buildPostbackReply(env, data, { deferLogout, now = Date.no
   } catch (e) {
     const kind = e instanceof AuthError ? '認証エラー' : controller.signal.aborted ? 'タイムアウト' : 'エラー';
     console.error(`[cancel] 取消に失敗(${kind}): ${e.message}`);
-    result = { status: 'failed' };
+    // 例外になるのはログイン〜一覧の段階だけ(取消 POST の失敗は unknown で返る)= 取消は送っていない
+    result = { status: 'not_sent' };
   } finally {
     clearTimeout(timer);
   }
@@ -669,10 +670,10 @@ export async function buildPostbackReply(env, data, { deferLogout, now = Date.no
     }
   }
   return {
-    flex: buildCancelResultFlex({ ok, label: person.label, reservation }),
+    flex: buildCancelResultFlex({ ok, status: result.status, label: person.label, reservation }),
     text: ok
       ? `キャンセルしました: ${person.label} ${token.date} ${token.start}-${token.end} ${token.facility}`
-      : 'キャンセルできませんでした。予約サイトで状態を確認してください',
+      : cancelFailedText(result.status),
     // フェーズ11: 返信のあとにカレンダーから消す 1 件(handlePostback が使う)
     ...(ok && token.id ? { calendarRemove: { slot: person.slot, key: siteKey(token.id) } } : {}),
   };

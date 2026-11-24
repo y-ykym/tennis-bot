@@ -238,10 +238,9 @@ async function openReservationList(request, log, { deferLogout } = {}) {
       '/web/rsvWGetCancelRsvDataAction.do',
       new URLSearchParams({ displayNo, displayNoFrm: displayNo })
     );
-    const listId = pageId(list);
-    if (listId !== 'prwha1000.jsp' && !list.includes('id="rsvacceptlist"')) {
+    if (!isReservationListPage(list)) {
       // セッション未認識でホームが返る等
-      throw new Error(`予約確認画面が想定外です (${listId ?? '不明'})`);
+      throw new Error(`予約確認画面が想定外です (${pageId(list) ?? '不明'})`);
     }
     return { list, logout };
   } catch (e) {
@@ -253,6 +252,11 @@ async function openReservationList(request, log, { deferLogout } = {}) {
     else await logout();
     throw e;
   }
+}
+
+// 予約の確認・取消画面(一覧)か
+function isReservationListPage(html) {
+  return pageId(html) === 'prwha1000.jsp' || html.includes('id="rsvacceptlist"');
 }
 
 function sessionFor(credentials, signal, log, requestTimeoutMs) {
@@ -347,6 +351,27 @@ export function isCancelDone(html) {
   return pageId(html) === 'prwga4000.jsp' || html.includes('予約の取消が完了しました');
 }
 
+// 取消の成否がわからないとき、同じセッションで一覧を開き直し、その予約が消えていれば true。
+// 確かめられなかった(打ち切り済み・通信失敗・想定外の画面)ときは false(= 取消済みとは言わない)。
+// 2026-11-24 23:42 に取消 POST が 25 秒の上限で打ち切られ「できませんでした」と返したが、実際は取消されていた件の対策
+async function goneFromList(request, found, from, log) {
+  if (request.aborted()) return false;
+  try {
+    const displayNo = (from && hiddenValue(from, 'displayNo')) || 'pawab2000';
+    const page = await request('/web/rsvWGetCancelRsvDataAction.do', new URLSearchParams({ displayNo, displayNoFrm: displayNo }));
+    if (!isReservationListPage(page)) {
+      log(`一覧の開き直しで想定外の画面 (${pageId(page) ?? '不明'})。取消の成否は確かめられませんでした`);
+      return false;
+    }
+    const still = parseReservations(page).some((r) => (found.id ? r.id === found.id : r.date === found.date && r.start === found.start && r.facility === found.facility));
+    log(still ? '一覧を開き直したところ、予約はまだ残っています' : `一覧を開き直したところ、予約が消えていました(取消済み): ${found.date} ${found.start} ${found.facility}`);
+    return !still;
+  } catch (e) {
+    log(`一覧の開き直しに失敗(取消の成否は不明のまま): ${e.message}`);
+    return false;
+  }
+}
+
 // 予約を1件キャンセルする。target = { id(予約番号), date, start, facility } は LINE のトークン由来。
 // (自動予約の「乗り換え」/auto/cancel からは { id?, date, start, matchFacility }。id が無ければ 日付・開始時刻・公園 で探す)
 // 手順: ログイン → 一覧 → 予約番号で行を探し、日付・時刻・公園も一致することを確認 → 取消 POST(1回だけ)→ 完了判定。
@@ -397,6 +422,8 @@ export async function cancelReservation(credentials, target, { signal, log = () 
       result = await request('/web/rsvWCancelRsvAction.do', form);
     } catch (e) {
       log(`取消 POST に失敗(成否不明): ${e.message}`);
+      // 時間が残っていれば一覧を開き直して確かめる(打ち切りで失敗したときは時間が無いので確かめない)
+      if (await goneFromList(request, found, null, log)) return { status: 'success', reservation: found, verifiedByList: true };
       return { status: 'unknown', reservation: found };
     }
     if (isCancelDone(result)) {
@@ -405,6 +432,7 @@ export async function cancelReservation(credentials, target, { signal, log = () 
     }
     const page = pageId(result) ?? '不明';
     log(`取消 POST の応答が完了画面ではありません (${page})`);
+    if (await goneFromList(request, found, result, log)) return { status: 'success', reservation: found, verifiedByList: true };
     return { status: 'failed', reservation: found, page };
   } finally {
     await finish();

@@ -480,13 +480,26 @@ export function buildCancelConfirmFlex({ label, reservation: r, penalty = false,
 
 // 結果カード。ok=true: 緑「✅ キャンセルしました」+ 取り消した予約の表(日時と公園に打ち消し線)。ok=false: 灰「キャンセルできませんでした」
 //   nowText は使わなくなった(届いた時刻は LINE が表示する。2026-11-10)
-export function buildCancelResultFlex({ ok, label, reservation: r }) {
+// 取消できなかったときの説明(status は site.js の cancelReservation の戻り値。not_sent は index.js が付ける)。
+//   not_sent: ログイン〜一覧の途中で失敗 = 取消は送っていない
+//   unknown : 取消を送ったが返事が来なかった(一覧で確かめる時間も無かった)= 取消されている可能性がある
+//   failed  : 返事が完了画面ではなく、一覧でも消えたと確かめられなかった
+// 2026-11-24 23:41〜23:44 に 5 回とも同じ文言を返し、送っていない回と成否不明の回の区別がつかなかった反省
+const CANCEL_FAILED_LINES = {
+  not_sent: ['予約サイトが混んでいて、取消を送る前に時間切れになりました。', '取消はされていません。少し待って、もう一度「はい」を押してください。'],
+  unknown: ['取消を送りましたが、予約サイトの返事が遅く、結果がわかりません。', '取消されている可能性があります。少し待って「よやく」で確かめてください。'],
+};
+const CANCEL_FAILED_DEFAULT = ['予約サイトで状態を確認してください。', '既にキャンセル済みの場合は一覧に表示されません。'];
+
+export function cancelFailedText(status) {
+  return `キャンセルできませんでした。${(CANCEL_FAILED_LINES[status] ?? CANCEL_FAILED_DEFAULT).join('')}`;
+}
+
+export function buildCancelResultFlex({ ok, status, label, reservation: r }) {
+  const lines = CANCEL_FAILED_LINES[status] ?? CANCEL_FAILED_DEFAULT;
   const contents = ok
     ? reservationRows(label, r, { gone: true, first: true })
-    : [
-        text('予約サイトで状態を確認してください。', { size: 'sm', color: COLOR_TEXT, margin: 'lg', wrap: true }),
-        text('既にキャンセル済みの場合は一覧に表示されません。', { size: 'sm', color: COLOR_TEXT, wrap: true }),
-      ];
+    : lines.map((l, i) => text(l, { size: 'sm', color: COLOR_TEXT, wrap: true, ...(i === 0 ? { margin: 'lg' } : {}) }));
   return {
     type: 'flex',
     altText: (ok ? `キャンセルしました: ${reservationText(label, r)}` : `キャンセルできませんでした: ${reservationText(label, r)}`).slice(0, 400),
