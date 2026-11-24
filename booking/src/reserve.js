@@ -301,7 +301,7 @@ export function mergeSearches(prefetched, searches, today) {
 }
 
 export async function reserve(slot, credentials, options = {}) {
-  const { headless = true, dryRun = false, log = () => {}, debugDir = null, onConfirm = null, fastInPage = false, reservationList = false, beforeApply = null } = options;
+  const { dryRun = false, log = () => {}, debugDir = null, onConfirm = null, fastInPage = false, reservationList = false, beforeApply = null } = options;
   const started = Date.now();
   // (フェーズ3)ログイン直後に取った予約一覧。結果に付けて返す(呼び出し側が手放した枠の検出に使う)
   let reservationsBefore = null;
@@ -356,7 +356,7 @@ export async function reserve(slot, credentials, options = {}) {
   const warm = options.warm && options.warm.page && !options.warm.page.isClosed() ? options.warm : null;
   if (options.warm && !warm) await discardWarm(); // ページが閉じられていた束は、新しく起動する前に閉じ切る(同じプロファイルで 2 つ開かない)
   const bundle = warm || (await launchBrowserForReserve(options, log));
-  const { browser, context, page, setPhase } = bundle;
+  const { page, setPhase } = bundle;
   if (warm) {
     log(`ブラウザ: 先に起こしてあったものを使用(トップページ ${warm.topLoadedAt ? `${Math.round((Date.now() - warm.topLoadedAt) / 1000)} 秒前に読み込み済み` : '未読み込み'})`);
     if (warm.blocked) for (const k of Object.keys(warm.blocked)) warm.blocked[k] = 0; // 待機中(読み直し)に止めた分は数えない
@@ -780,9 +780,4 @@ export function siteErrorMessage(html) {
     .replace(/&lt;BR\s*\/?&gt;|<BR\s*\/?>/gi, ' ')
     .replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/\s+/g, ' ').trim();
-}
-
-export function slotLabel(slot) {
-  const [, m, d] = slot.date.split('-').map(Number);
-  return `${m}/${d} ${slot.startHour}-${Number(slot.startHour) + 2}時`;
 }

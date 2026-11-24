@@ -539,7 +539,7 @@ export function createAutoRunner({
       }
 
       let planned = 0;
-      for (const [date, cands] of byDate) {
+      for (const [, cands] of byDate) {
         const person = cands[0].person;
         const creds = credentialsFor(person);
         if (!creds) {
