@@ -29,6 +29,7 @@
 //   LOG_KEEP_DAYS           そのログを残す日数(既定 30。2026-11-24 に 7 → 30。1 日 約 300 KB)
 //   NIGHT_HOLD=0            夜間(0:00〜8:00)の自動予約の成立カードを 8:00 にまとめて送る(src/morning-digest.js。既定 on)のをやめる
 //   AUTO_UPGRADE            '0' で、上位の公園への「乗り換え」(予約してから下位の予約を取消)を止める(既定は行う。2026-11-22)
+//   AUTO_UPGRADE_CROSS      '0' で、同じ時間の枠をもう一人の名義で取ってから元の予約を取り消す乗り換えを止める(既定は行う。2026-11-26)
 //   AUTO_SKIP_LIST          '0' で、自動予約が予約の前に必ずサイトの予約一覧を見る従来の動きに戻す(既定は、手元の予約一覧が使えれば省いて成立後に見る)
 //   DEBUG_DIR               失敗時のスクリーンショットと HTML の置き場(既定 /tmp/debug-out。volume に置くと作り直しても残る。7 日で削除)
 //   WARM_PRESEARCH_PARK     先に起こしたブラウザで検索しておく公園コード。カンマ区切りで複数可(例 1160,1050,1040。2026-11-01 から)。
@@ -413,6 +414,8 @@ if (AUTO_MODE !== 'off') {
       skipListCheck: process.env.AUTO_SKIP_LIST !== '0',
       // 上位の公園が空いたら予約してから下位の予約を取り消す「乗り換え」(AUTO_UPGRADE=0 で止める。2026-11-22)
       upgrade: process.env.AUTO_UPGRADE !== '0',
+      // 同じ時間の枠は、もう一人の名義で取ってから元の予約を取り消す「名義を替えた乗り換え」(AUTO_UPGRADE_CROSS=0 で止める。2026-11-26)
+      crossUpgrade: process.env.AUTO_UPGRADE_CROSS !== '0',
       book: async (c, { beforeApply, stillVacant, skipList }) => {
         // 空き照会の面数(c.count)を vacant として渡し、高速経路の週データの再確認(5〜10 秒)を飛ばす(2026-11-01)。
         // 2026-10-25 は渡さなかった: サーバーは枠選択 Ajax でも確認画面でも空きを検証せず(送った akiNum が 1 以上なら空きでないセルでも
