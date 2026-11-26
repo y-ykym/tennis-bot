@@ -340,6 +340,11 @@ export function createAutoRunner({
         siteList = { at: startedAt, byPerson };
         applyCancels(); // 取りに行っている間に LINE で取り消された分
         compareSiteList(before, startedAt);
+        // 自動予約の控え(state.own)のうち、サイトに無くなった枠を外して除外枠へ(LINE やサイトで取り消した分。2026-11-26)。
+        //   それまでは次の自動予約の成立で一覧を見るまで控えに残っていた。取り直しを始めた後に成立した分は、一覧に無くても外さない
+        for (const person of new Set(state.own().map((o) => o.person).filter(Boolean))) {
+          await detectReleased(person, byPerson[person] || [], jstTodayIso(now()), { bookedBefore: startedAt });
+        }
         log(`手元の予約一覧を更新: ${Object.keys(byPerson).sort().map((k) => `${k} ${byPerson[k].length} 件`).join('・') || '予約なし'}(次は ${Math.round(SITE_LIST_REFRESH_MS / 60000)} 分後。既に予約のある日はログインせずに見送る)`);
         return true;
       } catch (e) {
@@ -1031,8 +1036,9 @@ export function createAutoRunner({
   }
 
   // 自分が自動予約した枠が、その人の予約一覧から消えていたら「サイトで手放した」とみなして除外枠に登録する
-  async function detectReleased(person, reservations, today) {
-    const mine = state.own().filter((o) => o.person === person && o.date >= today);
+  //   bookedBefore: この時刻より前に成立した分だけ見る(一覧の取り直しから呼ぶとき。取り直し中に成立した分はまだ一覧に無いことがある)
+  async function detectReleased(person, reservations, today, { bookedBefore = null } = {}) {
+    const mine = state.own().filter((o) => o.person === person && o.date >= today && (bookedBefore == null || (o.at ?? 0) < bookedBefore));
     if (mine.length === 0) return;
     const inList = new Set(reservations.map(slotKey));
     const released = mine.filter((o) => !inList.has(o.key));

@@ -1421,6 +1421,33 @@ test('手元の予約一覧(2026-11-19): 一覧にその日の予約があれば
   assert.equal(calls, 2);
 });
 
+test('手元の予約一覧(2026-11-26): 取り直した一覧に無い自動予約(LINE・サイトで取消)は、控えから外して除外枠に登録する', async () => {
+  let plans = [];
+  const h = harness({ workerOverride: { plans: async () => ({ plans, failed: [] }) } });
+  await h.runner.tick();
+  await flush();
+  h.advance(60_000);
+  h.setSlots([slot('猿江恩賜公園', '2026-09-26', '13:00-15:00')]);
+  await h.runner.tick();
+  await flush();
+  assert.equal(h.state.attemptStatus('1040|2026-09-26|13:00'), 'success');
+  assert.equal(h.state.own().length, 1);
+  // 1 時間後の取り直し: まだサイトにある → 控えに残る
+  plans = [sitePlan('A', '2026-09-26', '13:00', '1040')];
+  h.advance(SITE_LIST_REFRESH_MS);
+  await h.runner.tick();
+  await flush();
+  assert.equal(h.state.own().length, 1);
+  assert.equal(h.added.length, 0);
+  // 本人が LINE で取り消した → 次の取り直しで控えから外れ、除外枠に載る
+  plans = [];
+  h.advance(SITE_LIST_REFRESH_MS);
+  await h.runner.tick();
+  await flush();
+  assert.equal(h.state.own().length, 0);
+  assert.deepEqual(h.added.map((s) => `${s.park} ${s.date} ${s.start} ${s.reason}`), ['1040 2026-09-26 13:00 released']);
+});
+
 test('手元の予約一覧(2026-11-19): 自動予約が成立したらその場で一覧に足す。取りに行っている間に成立した分は、取り直しの結果に無くても残す', async () => {
   let release = null;
   let calls = 0;
@@ -1452,6 +1479,8 @@ test('手元の予約一覧(2026-11-19): 自動予約が成立したらその場
   await flush();
   const list = h.runner.siteList();
   assert.deepEqual(list.byPerson.A.map((r) => `${r.date} ${r.start}`).sort(), ['2026-09-26 13:00', '2026-09-27 09:00'], '取り直しを始めた後に成立した 2 件は、Worker の一覧(成立前のもの。空)に無くても残る');
+  assert.equal(h.state.own().length, 2, '取り直しを始めた後に成立した分は、自動予約の控えからも外さない');
+  assert.equal(h.added.length, 0);
   // 「その日は上限」の記憶(60 分)が切れた後でも、手元の一覧で 9/26 はログインせずに見送る
   h.advance(DAY_REMAINING_TTL_MS - 5 * 60_000);
   h.runner.dayRemaining.clear();
