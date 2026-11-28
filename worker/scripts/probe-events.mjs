@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ============================================================
-// フェーズ10 新着イベント通知の「取り込み」を、Worker と同じコード(src/event-notify.js)でローカルから試すスクリプト。
+// フェーズ10 新着イベント通知の「取り込み」を、Worker と同じコード(src/event-notify.ts)でローカルから試すスクリプト。
 // テニスベアの検索・詳細(認証不要)だけを叩き、LINE には送らない。KV も使わない(控えは無い前提 = 全件が新着扱い)。
 //
 // 使い方:
@@ -9,9 +9,9 @@
 //   LINE_CHANNEL_ACCESS_TOKEN=... node scripts/probe-events.mjs --validate
 //                                              LINE の検証 API(送らずに形式だけ確かめる)にカードを通す
 // ============================================================
-import { searchEvents, inScope, sortEvents, fetchPrices, buildEventMessages, eventText, EVENT_PLACES } from '../src/event-notify.js';
-import { jstTodayIso } from '../src/format.js';
-import { bubbleBytes } from '../src/flex.js';
+import { searchEvents, inScope, sortEvents, fetchPrices, buildEventMessages, eventText, EVENT_PLACES } from '../src/event-notify.ts';
+import { jstTodayIso } from '../src/format.ts';
+import { bubbleBytes } from '../src/flex.ts';
 
 const today = jstTodayIso();
 const started = Date.now();

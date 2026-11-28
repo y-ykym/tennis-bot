@@ -11,7 +11,7 @@
 //     start:    string,         // "HH:MM"(0 埋め。都の予約と桁を揃えないと日付順がずれる)
 //     end:      string,         // "HH:MM"(終了時刻は datetimeForDisplay からしか取れない。取れなければ '')
 //     facility: string,         // コート名(place.name)。行の 2 段目
-//     placeCode: string,        // テニスベアの施設 ID(place.code)。都の予約と同じ枠かの突き合わせに使う(courts.js)
+//     placeCode: string,        // テニスベアの施設 ID(place.code)。都の予約と同じ枠かの突き合わせに使う(courts.ts)
 //     lat, lng: number|null,    // コートの緯度経度(place.lat/lng)。台帳に無いコート(都営以外)の天気に使う
 //     organizer: boolean,       // 主催かどうか(myInfo.isOrganizer)。表示には使わないが保持
 //     organizerName: string,    // 主催者の名前(organizer.name。無ければ '')。フェーズ11 のカレンダーの説明欄に使う(2026-10-08 追加)
@@ -37,31 +37,48 @@
 //   - ログにメールアドレス・パスワード・トークン・イベント名を出さない(件数と所要時間だけ)
 // ============================================================
 
+import { isObject, isUnknownArray, prop, str } from './guard.ts';
+import type { Log, TbEvent } from './types.ts';
+
+// 参加状態を持つ行(テニスベアの行、または同じ枠のイベントを添えた都の行)
+interface HasTbStatus {
+  tbStatus?: string;
+  tbStatusType?: string;
+}
+
+interface RequestOptions {
+  method?: string;
+  body?: Record<string, unknown>;
+  token?: string;
+  signal?: AbortSignal | undefined;
+  log: Log;
+}
+
 const BASE_URL = 'https://www.tennisbear.net';
 const LOGIN_PATH = '/api/v3/auth/login/email';
 const FUTURE_PATH = '/api/v3/events/me/future';
-// イベント詳細ページの URL。「よやく」の行タップ(flex.js)と「いべんと」の行タップ(event-notify.js)で同じものを使う
-export const EVENT_INFO_URL = (id) => `${BASE_URL}/event/${encodeURIComponent(id)}/info`;
+// イベント詳細ページの URL。「よやく」の行タップ(flex.ts)と「いべんと」の行タップ(event-notify.ts)で同じものを使う
+export const EVENT_INFO_URL = (id: string): string => `${BASE_URL}/event/${encodeURIComponent(id)}/info`;
 // 1 リクエストの上限(呼び出し側の全体予算とは別)
 const REQUEST_TIMEOUT_MS = 10000;
 
 export class TennisbearAuthError extends Error {
-  constructor(message) {
+  constructor(message: string) {
     super(message);
     this.name = 'TennisbearAuthError';
   }
 }
 
-async function requestJson(pathname, { method = 'GET', body, token, signal, log }) {
+async function requestJson(pathname: string, { method = 'GET', body, token, signal, log }: RequestOptions): Promise<unknown> {
   const started = Date.now();
-  const headers = { accept: 'application/json' };
+  const headers: Record<string, string> = { accept: 'application/json' };
   if (body) headers['content-type'] = 'application/json';
   if (token) headers.authorization = `Bearer ${token}`;
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const res = await fetch(BASE_URL + pathname, {
     method,
     headers,
-    body: body ? JSON.stringify(body) : undefined,
+    ...(body ? { body: JSON.stringify(body) } : {}),
     signal: signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : signal || timeout,
   });
   log(`${method} ${pathname.replace('/api/v3/', '')} ${res.status} ${Date.now() - started}ms`);
@@ -71,8 +88,8 @@ async function requestJson(pathname, { method = 'GET', body, token, signal, log 
 }
 
 // "9:00" / "19:00" → "09:00" / "19:00"。数字と ':' 以外(全角コロンなど)も揃える。読めなければ ''
-export function normalizeTime(s) {
-  const m = String(s ?? '')
+export function normalizeTime(s: unknown): string {
+  const m = str(s ?? '')
     .replace(/[：]/g, ':')
     .match(/(\d{1,2}):(\d{2})/);
   if (!m) return '';
@@ -83,8 +100,8 @@ export function normalizeTime(s) {
 }
 
 // "9/22(火祝) 19:00-21:00" → { start: '19:00', end: '21:00' }。片方しか無ければ end は ''
-export function parseDisplayRange(display) {
-  const m = String(display ?? '')
+export function parseDisplayRange(display: unknown): { start: string; end: string } {
+  const m = str(display ?? '')
     .replace(/[：]/g, ':')
     .replace(/[〜～]/g, '-')
     .match(/(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})/);
@@ -95,8 +112,16 @@ export function parseDisplayRange(display) {
 // API の 1 件を都の予約と同じ形に。必須(日付)が取れない・形が違うものは null
 //   startDatetimeString は "2026-09-22T19:00:00.000+09:00"(末尾 +09:00 なので先頭 10 文字が JST の日付、11〜16 文字目が開始時刻)。
 //   万一 Z や別のオフセットで来たら Date で JST に直す
-export function normalizeEvent(ev) {
-  if (!ev || typeof ev !== 'object') return null;
+export function normalizeEvent(ev: unknown): TbEvent | null {
+  if (!isObject(ev)) return null;
+  const place = ev.place;
+  const lat = prop(place, 'lat');
+  const lng = prop(place, 'lng');
+  const placeName = prop(place, 'name');
+  const placeCode = prop(place, 'code');
+  const organizerName = prop(ev.organizer, 'name');
+  const overText = prop(ev.overCard, 'text');
+  const overColor = prop(ev.overCard, 'colorType');
   const iso = typeof ev.startDatetimeString === 'string' ? ev.startDatetimeString : '';
   let date = '';
   let start = '';
@@ -115,47 +140,49 @@ export function normalizeEvent(ev) {
   if (!date) return null;
   return {
     source: 'tennisbear',
-    id: ev.id != null ? String(ev.id) : '',
+    id: ev.id != null ? str(ev.id) : '',
     title: typeof ev.eventTitle === 'string' && ev.eventTitle.trim() ? ev.eventTitle.trim() : 'イベント',
     date,
     start: start || range.start,
     end: range.end,
-    facility: typeof ev.place?.name === 'string' ? ev.place.name.trim() : '',
-    placeCode: ev.place?.code != null ? String(ev.place.code) : '',
-    lat: Number.isFinite(ev.place?.lat) ? ev.place.lat : null,
-    lng: Number.isFinite(ev.place?.lng) ? ev.place.lng : null,
-    organizer: ev.myInfo?.isOrganizer === true,
+    facility: typeof placeName === 'string' ? placeName.trim() : '',
+    placeCode: placeCode != null ? str(placeCode) : '',
+    lat: typeof lat === 'number' && Number.isFinite(lat) ? lat : null,
+    lng: typeof lng === 'number' && Number.isFinite(lng) ? lng : null,
+    organizer: prop(ev.myInfo, 'isOrganizer') === true,
     // 主催者の名前(organizer.name。検索 API では全件に入る。me/future に無ければ '')。フェーズ11 のカレンダーの説明欄に使う
-    organizerName: typeof ev.organizer?.name === 'string' ? ev.organizer.name.trim() : '',
-    tbStatus: typeof ev.overCard?.text === 'string' ? ev.overCard.text.trim() : '',
-    tbStatusType: typeof ev.overCard?.colorType === 'string' ? ev.overCard.colorType : '',
+    organizerName: typeof organizerName === 'string' ? organizerName.trim() : '',
+    tbStatus: typeof overText === 'string' ? overText.trim() : '',
+    tbStatusType: typeof overColor === 'string' ? overColor : '',
   };
 }
 
 // 「中止」の状態か(主催者がイベントを中止にしたとき。API の実測: { text: "中止", colorType: "tagDarkGray" })。
 // カードではオレンジ(= まだ参加できるか決まっていない)ではなくグレーで出す(2026-10-02 本人決定)。色種別か文言のどちらかで判定
-export const isCallOffStatus = (r) => r?.tbStatusType === 'tagDarkGray' || r?.tbStatus === '中止';
+export const isCallOffStatus = (r: HasTbStatus | null | undefined): boolean => r?.tbStatusType === 'tagDarkGray' || r?.tbStatus === '中止';
 
 // 「よやく」の行に出す参加状態の文言。overCard の文言があればそのまま(普通に参加・主催している予定は null で来るので何も出ない)。
 // 当初は色種別(colorType)で出す・出さないを分けたが、実測でキャンセル待ちが tagGreen だったため線引きをやめた(2026-10-02)
-export function tbStatusLabel(r) {
+export function tbStatusLabel(r: HasTbStatus | null | undefined): string {
   const s = r?.tbStatus;
   return typeof s === 'string' ? s : '';
 }
 
 // 配列 → 正規化済みの配列(形が崩れた件は飛ばす)。API が配列以外を返したら例外
-export function normalizeEvents(payload) {
-  const list = Array.isArray(payload) ? payload : Array.isArray(payload?.events) ? payload.events : Array.isArray(payload?.data) ? payload.data : null;
+export function normalizeEvents(payload: unknown): TbEvent[] {
+  const events = prop(payload, 'events');
+  const data = prop(payload, 'data');
+  const list = isUnknownArray(payload) ? payload : isUnknownArray(events) ? events : isUnknownArray(data) ? data : null;
   if (!list) throw new Error('テニスベアの応答が配列ではありません');
-  return list.map(normalizeEvent).filter(Boolean);
+  return list.map(normalizeEvent).filter((e) => e !== null);
 }
 
-export async function fetchTennisbearEvents({ email, password }, { signal, log = () => {} } = {}) {
+export async function fetchTennisbearEvents({ email, password }: { email: string; password: string }, { signal, log = () => {} }: { signal?: AbortSignal | undefined; log?: Log } = {}): Promise<TbEvent[]> {
   const login = await requestJson(LOGIN_PATH, { method: 'POST', body: { email, password }, signal, log });
-  const token = login?.token?.accessToken;
+  const token = prop(prop(login, 'token'), 'accessToken');
   if (typeof token !== 'string' || !token) throw new TennisbearAuthError('テニスベアのログイン応答にトークンがありません');
   const payload = await requestJson(FUTURE_PATH, { token, signal, log });
   const events = normalizeEvents(payload);
-  log(`今後の予定 ${events.length}件(元データ ${Array.isArray(payload) ? payload.length : '?'}件)`);
+  log(`今後の予定 ${events.length}件(元データ ${isUnknownArray(payload) ? payload.length : '?'}件)`);
   return events;
 }

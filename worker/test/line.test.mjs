@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeSignature, verifySignature, pickCommandEvents, pickPostbackEvents } from '../src/line.js';
+import { computeSignature, verifySignature, pickCommandEvents, pickPostbackEvents } from '../src/line.ts';
 
 const SECRET = 'test-channel-secret';
 const GROUP = 'C1234567890abcdef1234567890abcdef';

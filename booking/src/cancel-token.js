@@ -1,7 +1,7 @@
 // ============================================================
 // フェーズ1.6 の「キャンセル」ボタンに載せる署名付き postback data を、Pi 側(Node)で作る。
 //
-// 形式は worker/src/cancel-token.js と完全に同じ(Worker が検証するため):
+// 形式は worker/src/cancel-token.ts と完全に同じ(Worker が検証するため):
 //   c|A|2026000123|20260918|1700|1900|大島小松川公園|3|1757200000.<署名22文字>
 //   署名 = base64url( HMAC-SHA256(secret, 本文) の先頭 16 バイト )
 // Worker は Web Crypto、こちらは node:crypto で計算する。一致は booking/test/cancel-token.test.mjs で確かめる。

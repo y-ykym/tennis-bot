@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { verifyBookingToken, registerAuth, handleBooking } from '../src/booking.js';
+import { verifyBookingToken, registerAuth, handleBooking } from '../src/booking.ts';
 // 署名側(通知側)の実装と相互に検証できることを確認する
 import { sign, slotExpiry } from '../../booking/src/token.js';
 
@@ -120,7 +120,7 @@ test('扱わないパスは null(既存の /webhook を邪魔しない)', async 
 });
 
 test('startBooking: 未登録なら offline、202 なら started、200 already なら already、409 なら busy、400/403 なら invalid、署名不正なら invalid', async () => {
-  const { startBooking } = await import('../src/booking.js');
+  const { startBooking } = await import('../src/booking.ts');
   const token = sign({ ...payload, person: 'A' }, SECRET);
   const env = { BOOKING_SIGNING_SECRET: SECRET, BOOKING_KV: fakeKV() };
   assert.equal((await startBooking(env, token)).status, 'offline');

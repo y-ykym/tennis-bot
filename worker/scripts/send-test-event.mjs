@@ -10,14 +10,14 @@
 //   node scripts/send-test-event.mjs --url https://xxx.workers.dev/webhook   デプロイ先に送る
 //   node scripts/send-test-event.mjs --postback n                          postback(「いいえ」)を送る
 //   node scripts/send-test-event.mjs --postback 'c|A|...'                  一覧カードのボタンと同じ data を送る(署名は wrangler tail のログでは見えないので、
-//                                                                          `node -e` で cancel-token.js の signCancelToken を使って作る)
+//                                                                          `node -e` で cancel-token.ts の signCancelToken を使って作る)
 //
 // LINE_CHANNEL_SECRET / LINE_GROUP_ID は環境変数、無ければ worker/.dev.vars から読む。
 // ============================================================
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { computeSignature } from '../src/line.js';
+import { computeSignature } from '../src/line.ts';
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);

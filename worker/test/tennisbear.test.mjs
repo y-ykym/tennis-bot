@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeEvent, normalizeEvents, normalizeTime, parseDisplayRange, fetchTennisbearEvents, TennisbearAuthError, tbStatusLabel, isCallOffStatus } from '../src/tennisbear.js';
+import { normalizeEvent, normalizeEvents, normalizeTime, parseDisplayRange, fetchTennisbearEvents, TennisbearAuthError, tbStatusLabel, isCallOffStatus } from '../src/tennisbear.ts';
 
 // 2026-09-17 に実機で見た 1 件の形(要件定義書 §15.3)
 const RAW = {
@@ -34,7 +34,7 @@ test('tennisbear: 1 件を都の予約と同じ形に(0 埋めの HH:MM・終了
   assert.equal(morning.start, '09:00');
   assert.equal(morning.end, '11:00');
   assert.equal(morning.organizer, true);
-  // place が無い件でも落ちず、placeCode は空文字(courts.js の突き合わせはコート名に落ちる)
+  // place が無い件でも落ちず、placeCode は空文字(courts.ts の突き合わせはコート名に落ちる)
   const noPlace = normalizeEvent({ ...RAW, place: null });
   assert.equal(noPlace.placeCode, '');
   assert.deepEqual([noPlace.lat, noPlace.lng], [null, null], '座標が無い施設でも落とさない(天気は出さない)');

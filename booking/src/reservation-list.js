@@ -5,7 +5,7 @@
 // その場合でも予約は成立していた(2026-09-13 21:32 に実際に起きた。回線が不安定なときに出る)。
 // 画面遷移だけで成否を決めず、一覧を見て確かめるために使う(src/reserve.js の verifyByList)。
 //
-// 解析は worker/src/site.js の parseReservations と同じ(Docker イメージには booking/ しか入らないため写している)。
+// 解析は worker/src/site.ts の parseReservations と同じ(Docker イメージには booking/ しか入らないため写している)。
 // ============================================================
 
 function decodeEntities(s) {

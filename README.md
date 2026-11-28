@@ -97,31 +97,34 @@ booking/                     フェーズ2 予約支援 + フェーズ3 自動�
   test/                      node --test(トークン署名・カード・持ち越し・一覧の解析・行列・自動予約の振り分けと実行)
 
 worker/                      フェーズ1.5 予約確認ボット + 1.6 予約キャンセル + フェーズ3 の状態置き場 + フェーズ4 予告アラート + フェーズ5 テニスベア合流(Cloudflare Workers。lib/ とは独立)
-  src/index.js               Webhook受け口(署名検証→「よやく」判定→A・B並行取得(都+テニスベア)→reply。postback→確認カード/取消実行)。Cron の振り分けもここ
-  src/messages.js            LINE に返す固定メッセージ(キャンセル・自動予約)。index.js から export できないのでここに分けてある(下記)
-  src/line.js                LINE署名検証・イベント抽出(テキスト・postback)・reply送信・push送信
-  src/site.js                予約サイトへログインして「予約の確認」一覧を取得。cancelReservation で取消 POST(1回だけ)
-  src/tennisbear.js          フェーズ5: テニスベアにログインして今後の予定(JSON API)を取り、都の予約と同じ形に正規化(表示のみ)
-  src/cancel-token.js        「キャンセル」「はい」ボタンに載せる署名付き postback data(HMAC、期限付き)とペナルティ判定
-  src/format.js              テキスト整形(0件・失敗時の文言)。都とテニスベアの行を日付順に混ぜる mergedRows もここ
-  src/flex.js                予約一覧(人ごとのカルーセル。🐻 テニスベアの行も)・キャンセル確認・結果・フェーズ4 予告アラートのFlex Message。30KB/50KB制限に収まるよう行数を自動調整
-  src/booking.js             フェーズ2 予約支援の玄関(予約ボタンの postback → 自宅サーバーの /book を叩く。noVNC の中継、URL 登録)
-  src/monitor.js             Cron: 毎時の Pi 生存監視(LINE に ⚠️/✅)。自動予約が働いているか(照会ループ・空き照会の連続失敗・ブラウザ)と LINE の通数も見る(上限は LINE に聞く。40 通手前で ⚠️・10 通手前で「今月の通知はここまで」のカード。src/quota-flex.js)
-  src/auto.js                フェーズ3: 除外日・除外枠・追加枠を KV に持つ。/auto/state /auto/heartbeat /auto/exclusions /auto/tennisbear /auto/plans(署名付き API)、
+  src/index.ts               Webhook受け口(署名検証→「よやく」判定→A・B並行取得(都+テニスベア)→reply。postback→確認カード/取消実行)。Cron の振り分けもここ
+  src/messages.ts            LINE に返す固定メッセージ(キャンセル・自動予約)。index.ts から export できないのでここに分けてある(下記)
+  src/line.ts                LINE署名検証・イベント抽出(テキスト・postback)・reply送信・push送信
+  src/site.ts                予約サイトへログインして「予約の確認」一覧を取得。cancelReservation で取消 POST(1回だけ)
+  src/tennisbear.ts          フェーズ5: テニスベアにログインして今後の予定(JSON API)を取り、都の予約と同じ形に正規化(表示のみ)
+  src/cancel-token.ts        「キャンセル」「はい」ボタンに載せる署名付き postback data(HMAC、期限付き)とペナルティ判定
+  src/format.ts              テキスト整形(0件・失敗時の文言)。都とテニスベアの行を日付順に混ぜる mergedRows もここ
+  src/flex.ts                予約一覧(人ごとのカルーセル。🐻 テニスベアの行も)・キャンセル確認・結果・フェーズ4 予告アラートのFlex Message。30KB/50KB制限に収まるよう行数を自動調整
+  src/booking.ts             フェーズ2 予約支援の玄関(予約ボタンの postback → 自宅サーバーの /book を叩く。noVNC の中継、URL 登録)
+  src/monitor.ts             Cron: 毎時の Pi 生存監視(LINE に ⚠️/✅)。自動予約が働いているか(照会ループ・空き照会の連続失敗・ブラウザ)と LINE の通数も見る(上限は LINE に聞く。40 通手前で ⚠️・10 通手前で「今月の通知はここまで」のカード。src/quota-flex.ts)
+  src/auto.ts                フェーズ3: 除外日・除外枠・追加枠を KV に持つ。/auto/state /auto/heartbeat /auto/exclusions /auto/tennisbear /auto/plans(署名付き API)、
                              「せってい」コマンドと「解除」「日を追加」の postback、キャンセル成功時の除外枠の記録。/auto/plans は Actions の空き通知の絞り込み用(2026-09-27)
-  src/auto-flex.js           「せってい」への返信カード(設定メニュー。2026-09-25 に「じどう」から改名・ON/OFF ボタンを追加)
-  src/penalty-alert.js       フェーズ4: Cron(9:00 / 23:35)で「今日 23:59 までにキャンセルすれば無料」の予約を抽出し、
+  src/auto-flex.ts           「せってい」への返信カード(設定メニュー。2026-09-25 に「じどう」から改名・ON/OFF ボタンを追加)
+  src/penalty-alert.ts       フェーズ4: Cron(9:00 / 23:35)で「今日 23:59 までにキャンセルすれば無料」の予約を抽出し、
                              キャンセルボタン付きカードを LINE に push(対象 0 件なら送らない)
-  src/weather.js             フェーズ6: Open-Meteo から枠の時間帯の天気を取る(Cache API に 30 分。失敗しても一覧は出す)
-  src/courts.js              都の公園名・テニスベアのコード・緯度経度・サービスセンターの電話番号の台帳(フェーズ5/6/8 で共用)
-  src/card.js                フェーズ7: 「うけつけ」への返信(カード画像を人数分)と、画像の口 GET /card/<A|B>.png(署名付き)。
+  src/weather.ts             フェーズ6: Open-Meteo から枠の時間帯の天気を取る(Cache API に 30 分。失敗しても一覧は出す)
+  src/courts.ts              都の公園名・テニスベアのコード・緯度経度・サービスセンターの電話番号の台帳(フェーズ5/6/8 で共用)
+  src/card.ts                フェーズ7: 「うけつけ」への返信(カード画像を人数分)と、画像の口 GET /card/<A|B>.png(署名付き)。
                              KV に入れたカード画像を返し、無ければその場でバーコードだけ作る。予約サイトには行かない
-  src/contacts.js            フェーズ8: 「きゃんせる」への返信(監視対象 4 公園の公園名と電話番号のカード。行をタップで電話)。
-                             番号は courts.js の台帳(phone)。予約サイト・KV には行かない
-  src/help.js                フェーズ9: 「へるぷ」への返信(合言葉の一覧カード。行をタップでその合言葉を送る)。
+  src/contacts.ts            フェーズ8: 「きゃんせる」への返信(監視対象 4 公園の公園名と電話番号のカード。行をタップで電話)。
+                             番号は courts.ts の台帳(phone)。予約サイト・KV には行かない
+  src/help.ts                フェーズ9: 「へるぷ」への返信(合言葉の一覧カード。行をタップでその合言葉を送る)。
                              合言葉は各モジュールの定数を import して出す。予約サイト・KV には行かない
-  src/commands.js            合言葉の台帳(ひらがなの合言葉・ボタン表示)とクイックリプライ(フェーズ12)。各モジュールの
-                             COMMAND_TEXT 類はここから re-export。line.js が reply/push の最後のメッセージにボタン列を付ける
+  src/commands.ts            合言葉の台帳(ひらがなの合言葉・ボタン表示)とクイックリプライ(フェーズ12)。各モジュールの
+                             COMMAND_TEXT 類はここから re-export。line.ts が reply/push の最後のメッセージにボタン列を付ける
+  src/guard.ts               外から来た値(webhook・KV・他サービスの応答)の中身を確かめる関数(lib/guard.ts と同じ考え方)
+  src/types.ts               Worker 全体で使う型(設定 Env・予約・テニスベアの予定・LINE のメッセージなど)
+  tsconfig.json              Worker 用の型チェックの設定(直下の tsconfig.json を引き継ぎ、Workers の型を読む)
   scripts/probe-site.mjs     ローカルからログイン確認(パスワード変更後の疎通確認にも)
   scripts/probe-tennisbear.mjs テニスベアのログイン確認(フェーズ5。Secrets 登録前・パスワード変更後に)
   scripts/send-test-event.mjs 署名付きの模擬Webhookを wrangler dev に送る
@@ -130,13 +133,13 @@ worker/                      フェーズ1.5 予約確認ボット + 1.6 予約�
   .dev.vars.example          ローカル用環境変数のキー名一覧(値は書かない)
 ```
 
-### lib/ と check.ts は TypeScript(2026-11-28)
+### lib/・check.ts・worker/ は TypeScript(2026-11-28)
 
-`lib/` の共通部品と `check.ts` は TypeScript(`.ts`)です。AI や人が直すときに、書き間違いを実行前に見つけるためです。
+`lib/` の共通部品・`check.ts`・`worker/`(LINE ボット)は TypeScript(`.ts`)です。AI や人が直すときに、書き間違いを実行前に見つけるためです。
 
 - **ビルドは不要**: Node(22.18 以降。Actions は 22、Pi のイメージは 24)が型を消してそのまま動かします。読み込む側は `import { PARKS } from './lib/config.ts'` のように **拡張子 `.ts` まで書きます**(`package.json` の `"type": "module"` で、リポジトリ直下と `lib/` は ESM)
-- **まとめて確認**: `npm run verify`(型チェック → 検査 → テスト)。直したら必ず回します
-- **型チェック**: `npm run typecheck`(`tsc --noEmit`。設定は `tsconfig.json`)。`strict` に加えて `noUncheckedIndexedAccess`(配列から取った値は「無いかもしれない」)なども有効です
+- **まとめて確認**: `npm run verify`(型チェック → 検査 → テスト。`lib/`・`check.ts`・`worker/` が対象)。直したら必ず回します
+- **型チェック**: `npm run typecheck`(`tsc --noEmit`。設定は `tsconfig.json` と、Worker 用の `worker/tsconfig.json`)。`strict` に加えて `noUncheckedIndexedAccess`(配列から取った値は「無いかもしれない」)なども有効です
 - **検査**: `npm run lint`(oxlint。設定は `.oxlintrc.json`)。次の書き方を止めます
   - **`any`**: 書いた `any` と、`JSON.parse` などから紛れ込む `any` の両方
   - **型の言い張り**: `as 型` と `!`。型は「確かめた結果」として付けます
@@ -144,7 +147,12 @@ worker/                      フェーズ1.5 予約確認ボット + 1.6 予約�
 - **push のたびに自動で確認**: `.github/workflows/ci.yml` が 型チェック → 検査 → テスト(lib・booking・worker)を回します。失敗すると GitHub からメールが届きます。Node 22(空き通知が動く版)と 24(Pi の版)の両方で見ます。空き通知(`monitor.yml`)とは別に動きます
 - **書き方の決まり**: 型を消すだけで動く書き方に限ります(`enum`・`namespace` は使えない)。共通の型は `lib/types.ts`
 - **LINE のメッセージの型は公式のものを使う**: Flex Message・クイックリプライの型は LINE 公式の SDK(`@line/bot-sdk`)から `import type` で借ります。部品の名前や値の書き間違い(`layout: 'horizonal'` など)が型チェックで見つかります。借りるのは型だけなので、実行時には読み込みません(開発用の依存。Pi のイメージには入らない)
-- `booking/`・`worker/` と `test/` はまだ JavaScript です(`lib/` は `import` で読みます)。`lib/notify.ts` だけは `booking/src/token.js` を `require` で読みます(読めない環境でも通知を止めないため)
+- **Worker も同じ決まり**(2026-11-28): `worker/src/` は全部 `.ts` です。決まり(`any`・`as 型`・`!` の禁止など)は `lib/` と同じで、違うのは動く場所だけです
+  - Worker は Node ではなく Cloudflare Workers で動くので、型チェックの設定を分けています(`worker/tsconfig.json`。Node の型の代わりに公式の `@cloudflare/workers-types` を読む)
+  - ビルドの手順は増えません。`wrangler deploy` が `.ts` をそのまま束ねます(入口は `worker/wrangler.toml` の `main = "src/index.ts"`)
+  - 外から来る値(LINE の webhook・都サイトの画面・テニスベア・Google カレンダー・天気・KV から読んだ値)は `worker/src/guard.ts` の関数で確かめます。共通の型は `worker/src/types.ts`
+  - `npm run verify` は Worker の型チェック・検査・テスト(`npm run test:worker`)も回します。先に `worker/` でも `npm install` が要ります
+- `booking/` と `test/`・`worker/test/` はまだ JavaScript です(`lib/`・`worker/src/` は `import` で読みます)。`lib/notify.ts` だけは `booking/src/token.js` を `require` で読みます(読めない環境でも通知を止めないため)
 
 ## セットアップ手順
 
@@ -239,12 +247,12 @@ LINEグループ「よやく」
 値はコード・設定ファイル・リポジトリに一切書かず、`npx wrangler secret put <名前>` で登録します。
 ローカル開発(`npm run dev`)では `worker/.dev.vars`(gitignore済み)に同じキー名で書くと読み込まれます。
 
-> **`worker/src/index.js` から export してよいのは `default` と関数だけです。**
+> **`worker/src/index.ts` から export してよいのは `default` と関数だけです。**
 > workerd は**エントリポイントの名前付き export を「別の Worker の入口」とみなす**ため、
 > 文字列やオブジェクトの定数を export すると `npm run dev` が
 > `Incorrect type for map entry '...': the provided value is not of type 'function or ExportedHandler'`
 > で起動しなくなります(`wrangler deploy` は通ってしまうので気づきにくい)。
-> メッセージなどの定数は `worker/src/messages.js` に置き、index.js から re-export しないでください。
+> メッセージなどの定数は `worker/src/messages.ts` に置き、index.ts から re-export しないでください。
 
 ### 配置手順(初回)
 
@@ -315,7 +323,7 @@ SITE_USER=<利用者番号> LABEL=A node scripts/probe-site.mjs
 4. `署名不一致` → LINE_CHANNEL_SECRET の値が違う
 5. `ログインが拒否されました` → 利用者番号・パスワード・利用者カードの期限を確認(再試行はしない設計)
 6. `HTTP 502` や `予約確認画面が想定外です` → 予約サイト側の一時的な不調。少し待って再送。
-   続く場合はサイト改修の可能性があるので docs/site-notes.md「フェーズ1.5 追加調査」を参考に worker/src/site.js を修正
+   続く場合はサイト改修の可能性があるので docs/site-notes.md「フェーズ1.5 追加調査」を参考に worker/src/site.ts を修正
 7. `reCAPTCHA が有効になっており` → サイト側が画像認証を有効化した。自動ログイン不可なので方式の見直しが必要
 8. 返信が来ないが `返信しました` は出ている → LINE側の一時的な遅延。`返信に失敗 ... HTTP 400` なら Flex の形式不備
    (テキスト版で自動再送する)、`HTTP 401` なら LINE_CHANNEL_ACCESS_TOKEN を確認
@@ -341,7 +349,7 @@ SITE_USER=<利用者番号> LABEL=A node scripts/probe-site.mjs
 ### 仕組み
 
 テニスベアは JSON API(ログイン `POST /api/v3/auth/login/email` → `GET /api/v3/events/me/future`)で、reCAPTCHA も HTML 解析も不要。
-Worker の `fetch` だけで完結し(`worker/src/tennisbear.js`)、都の取得と**並行**で走らせて **12 秒**で打ち切ります(遅れても都の予約は返す)。
+Worker の `fetch` だけで完結し(`worker/src/tennisbear.ts`)、都の取得と**並行**で走らせて **12 秒**で打ち切ります(遅れても都の予約は返す)。
 ログにはメールアドレス・パスワード・トークン・イベント名を出しません(件数と所要時間だけ)。
 
 ### 有効化の手順(A の分)
@@ -370,7 +378,7 @@ B のぶんは `TB_EMAIL_B` / `TB_PASS_B` を同じ手順で登録済み(2026-09
 
 - ログ(`npx wrangler tail --format pretty`)に `[tb:A] POST auth/login/email 401` → メールアドレスかパスワードが違う(再試行はしない設計)
 - `[tb:A] 取得失敗(タイムアウト)` → テニスベア側が遅い。カードには「🐻 テニスベアの取得に失敗しました」が出る。「一覧を更新」で再送
-- `テニスベアの応答が配列ではありません` が続く → 非公開 API の形が変わった可能性。`docs/site-notes.md`「テニスベアの API 調査」を見て `worker/src/tennisbear.js` を直す
+- `テニスベアの応答が配列ではありません` が続く → 非公開 API の形が変わった可能性。`docs/site-notes.md`「テニスベアの API 調査」を見て `worker/src/tennisbear.ts` を直す
 - テニスベアの利用規約は 2026-09-17 に確認済みで、自動アクセスの禁止条項は無かった(要件定義書 §15.7)。自分のアカウントの自分の予定を「よやく」と打ったときだけ読む使い方
 
 ## フェーズ1.6 予約キャンセル(2026-09-06 稼働開始)
@@ -422,7 +430,7 @@ npx wrangler tail --format pretty
 
 - `[cancel] 署名不正の postback を無視しました` → 署名鍵が変わった(古いカードのボタン)か、別の Worker のカード。`よやく` からやり直す
 - `対象の予約が一覧にありません` → 既に取消済み、または別の人(A/B)の予約。`よやく` で確認
-- `取消 POST の応答が完了画面ではありません (xxx.jsp)` → サイト改修の可能性。応答画面名を手がかりに `worker/src/site.js` の `isCancelDone` / `buildCancelForm` を見直す
+- `取消 POST の応答が完了画面ではありません (xxx.jsp)` → サイト改修の可能性。応答画面名を手がかりに `worker/src/site.ts` の `isCancelDone` / `buildCancelForm` を見直す
 - `取消 POST に失敗(成否不明)` → 通信断。サイトで状態を確認する(自動では再送しない)
 
 ## フェーズ2 予約支援(自宅 Raspberry Pi で自動予約。2026-09-13 稼働開始)
@@ -462,7 +470,7 @@ npx wrangler tail --format pretty
 |---|---|
 | Pi(`booking/src/auto-runner.js`) | 定期的に(9〜12 時・14〜15 時・16〜20 時・0〜1 時は 1 分、12 時台・20〜24 時と毎月 22 日の 0 時台は 30 秒、7〜9 時・13 時台・15 時台は 2 分、深夜 1〜2 時は 3 分、2〜7 時は 10 分): 空き照会(`lib/scrape.ts`、ログイン不要)→ 監視条件 → 前回との差分 → Worker に heartbeat(応答で除外日・除外枠を受け取る。KV には書かない)→ `lib/auto-rules.ts` で振り分け → 予約の行列へ。行列は 1 件ずつ実行し、LINE の予約ボタン(手動)を優先 |
 | Actions(`check.ts`) | 3 分おき(従来どおり): 新しい空きのうち、Worker の `/auto/state` で Pi の自動予約が生きて動いていれば **自動予約の対象(利用日 ≥ 今日+4 日)は通知しない**。Pi が止まっていれば従来どおり通知。除外日・除外枠は通知しない。通知する枠が残ったら Worker の `/auto/plans` で **A・B の予定(都の予約 + テニスベア)を取り、時間が重なる枠は通知しない。接する枠は同じ公園のものだけ通知**(2026-09-27 追加。予定が取れなければ全部通知) |
-| Worker(`worker/src/auto.js`) | KV に 除外日・除外枠・追加枠 を持つ。Pi の生存はトンネル越しに Pi の `/auto/status` を直接聞いて判定。「せってい」で設定メニューのカード。キャンセル成功時にその枠を除外枠に記録。Pi の求めに応じてその人のテニスベアの予定を返す(`/auto/tennisbear`。隣接の判定用)。Actions の求めに応じて A・B の予定(都の予約 + テニスベア)を 1 本にして返す(`/auto/plans`。空き通知の絞り込み用。2026-09-27) |
+| Worker(`worker/src/auto.ts`) | KV に 除外日・除外枠・追加枠 を持つ。Pi の生存はトンネル越しに Pi の `/auto/status` を直接聞いて判定。「せってい」で設定メニューのカード。キャンセル成功時にその枠を除外枠に記録。Pi の求めに応じてその人のテニスベアの予定を返す(`/auto/tennisbear`。隣接の判定用)。Actions の求めに応じて A・B の予定(都の予約 + テニスベア)を 1 本にして返す(`/auto/plans`。空き通知の絞り込み用。2026-09-27) |
 
 - **対象**: 利用日が今日+4 日以上先の枠(利用日 ≤ 今日+3 日はペナルティ期間なので自動予約せず、従来の通知カードに回す)。定数は `lib/config.ts` の `AUTO_BOOKING`。
   例外は **「せってい」で 1 枠ずつ選ぶ「追加枠」**(2026-10-25 追加。下記。2026-11-03 までの名は「対象に追加した枠」。2026-10-15〜10-25 は日単位の「ペナルティ期間でも予約する日」だった)
@@ -647,7 +655,7 @@ curl "http://localhost:8787/__scheduled?cron=35+14+*+*+*"   # 23:35 ぶん
 ### 気をつけること
 
 - cron は UTC で書きます(JST = UTC+9)。毎日 0:00 UTC は「毎時」「朝 9 時のアラート」の 2 本が同時に発火しますが、
-  それぞれ別々に呼ばれ、`src/index.js` の `scheduled()` が `event.cron` で振り分けます。
+  それぞれ別々に呼ばれ、`src/index.ts` の `scheduled()` が `event.cron` で振り分けます。
   ただし Cloudflare は **同じ cron を同じ分に 2 回起動する**ことがあり、0:00 UTC は特に起きやすい時刻です(2026-09-28 9:00 に実際に起きた)。
   朝 9 時のアラートは KV `penalty_alert_run` で 2 回目を弾きます(2026-09-29/30 追加。毎月 1 日の月初のお知らせも同様に弾いていたが、2026-11-01 にお知らせ自体をやめた)。
 - 一覧の取得はフェーズ1.5 と同じ経路(A・B 並行)ですが、Cron は LINE の返信期限に縛られないため 90 秒まで待ち、開始 60 秒以内の失敗は再試行します(2026-09-25 に予約サイトの応答が遅く 25 秒で打ち切られた反省)。1 通信の上限も「よやく」の 15 秒ではなく 40 秒にしています(2026-09-26 23:35 に 1 通信が 15 秒を 3 回連続で超えて B が「確認できませんでした」になった反省)。Cron からの実行なので LINE の replyToken は使わず push します。
@@ -738,7 +746,7 @@ curl "http://localhost:8787/__scheduled?cron=35+14+*+*+*"   # 23:35 ぶん
 
 ### 仕組み(要点)
 
-- 番号は `worker/src/courts.js` の台帳(`phone`)に持っています。**予約サイト・KV・Secrets には触らない**ので返信は 1 秒以内です
+- 番号は `worker/src/courts.ts` の台帳(`phone`)に持っています。**予約サイト・KV・Secrets には触らない**ので返信は 1 秒以内です
 - 番号の出典は東京都公園協会「公園へ行こう!」の連絡先一覧(https://www.tokyo-park.or.jp/inquiry/list_park/ 。2026-09-24 確認)
 - Flex が 400 で弾かれたときは、同じ内容をテキスト(1 公園 1 行)で再送します
 - 公園を増やしたら台帳に `phone` も足します。`phone` が無い公園はカードに出ません
@@ -755,7 +763,7 @@ curl "http://localhost:8787/__scheduled?cron=35+14+*+*+*"   # 23:35 ぶん
 
 ### 気をつけること
 
-- 電話番号が変わったら `worker/src/courts.js` の `phone` を直して deploy し直します(カードは台帳の値をそのまま出します)
+- 電話番号が変わったら `worker/src/courts.ts` の `phone` を直して deploy し直します(カードは台帳の値をそのまま出します)
 - 受付時間はカードに出していません(公式ページで確認できたのは番号だけのため)。必要なら台帳に足して出せます
 
 ## フェーズ9 使い方カード(2026-09-25 稼働開始)
@@ -781,7 +789,7 @@ ON/OFF の打ち込み合言葉(`じどうおん` など)は設定カードの�
 
 ### 仕組み(要点)
 
-- 合言葉の文字列は各モジュールの定数(`COMMAND_TEXT`、`EVENT_COMMAND_TEXT`、`AUTO_COMMAND_TEXT`、`CARD_COMMAND_TEXT`、`CONTACT_COMMAND_TEXT`)を `worker/src/help.js` が import して出します。
+- 合言葉の文字列は各モジュールの定数(`COMMAND_TEXT`、`EVENT_COMMAND_TEXT`、`AUTO_COMMAND_TEXT`、`CARD_COMMAND_TEXT`、`CONTACT_COMMAND_TEXT`)を `worker/src/help.ts` が import して出します。
   合言葉を変えたらカードも自動で追従します(2026-09-25 の「じどう」→「せってい」のようなときに書き写し忘れが起きないように)
 - **予約サイト・KV・Secrets には触らない**ので返信は 1 秒以内です
 - Flex が 400 で弾かれたときは、同じ内容をテキスト(1 合言葉 1 行)で再送します
@@ -824,8 +832,8 @@ LINE の決まり(変えられないこと):
 
 ### 仕組み(要点)
 
-- 合言葉の台帳は `worker/src/commands.js` が唯一の定義(ひらがなの合言葉 `text`・ボタン表示 `label`)。各モジュールの `COMMAND_TEXT` 類はここから re-export
-- `worker/src/line.js` の `replyMessages` / `pushMessages` が、送る配列の最後のメッセージに `quickReply` を付けます(Worker からの全送信に自動で付く)。合言葉の受け付けは今までどおり(ボタンもひらがなを送るので、判定に変更なし)
+- 合言葉の台帳は `worker/src/commands.ts` が唯一の定義(ひらがなの合言葉 `text`・ボタン表示 `label`)。各モジュールの `COMMAND_TEXT` 類はここから re-export
+- `worker/src/line.ts` の `replyMessages` / `pushMessages` が、送る配列の最後のメッセージに `quickReply` を付けます(Worker からの全送信に自動で付く)。合言葉の受け付けは今までどおり(ボタンもひらがなを送るので、判定に変更なし)
 - Pi の成立カードなど(`booking/src/result-flex.js` の `pushResult`)と GitHub Actions の空き通知(`lib/notify.ts`)は Worker のコードを同梱していないので、同じボタン一覧を `lib/quick-reply.ts`(CommonJS)に持ちます。**2 つの一覧が同じであることを `worker/test/commands.test.mjs` が確かめます**(ボタンを変えるときは両方を直す)
 - 既存のカードの見た目・ボタンは変えていません(「LINE で見せるものの作り方」の方針どおり)
 
@@ -862,7 +870,7 @@ LINE の決まり(変えられないこと):
 
 | 項目 | 値 |
 |---|---|
-| コート | 大横川親水公園・錦糸公園・猿江恩賜公園・亀戸中央公園・大島小松川公園 A・木場公園・荒川砂町庭球場(テニスベアの place.code は `worker/src/event-notify.js` の `EVENT_PLACES`) |
+| コート | 大横川親水公園・錦糸公園・猿江恩賜公園・亀戸中央公園・大島小松川公園 A・木場公園・荒川砂町庭球場(テニスベアの place.code は `worker/src/event-notify.ts` の `EVENT_PLACES`) |
 | 日 | 今日から 31 日先までの土日祝 |
 | 状態 | 募集中(満員・中止・締切後は出ない) |
 | 種目 | テニスのみ(ピックルボール等は除く) |
@@ -907,7 +915,7 @@ LINE の決まり(変えられないこと):
 
 ### 気をつけること
 
-- 条件(コート・レベル・日数・隣接の分・料金取得の上限)を変えるときは `worker/src/event-notify.js` の先頭の定数だけ直します
+- 条件(コート・レベル・日数・隣接の分・料金取得の上限)を変えるときは `worker/src/event-notify.ts` の先頭の定数だけ直します
 - 「いべんと」を送っても返ってこないときは `cd worker && npx wrangler tail --format pretty` を流しながらもう一度送り、`[events]` の行を見ます。「返信に失敗 … Too many subrequests」なら外部通信 50 回の上限です
 - 控えを作り直したいとき(条件を変えて全件を新着扱いにしたくないとき等)は `npx wrangler kv key delete --binding BOOKING_KV tb_event_notify --remote` で消し、次の Cron(または手順 3)で控え直します
 - テニスベアの内部 API なので形が変わりうる。1 件の形が崩れていてもその件だけ飛ばし、配列以外が返ったときだけ失敗扱い(フェーズ5 と同じ方針)

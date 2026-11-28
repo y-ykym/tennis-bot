@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runMonitor, probeBookingServer, autoIssue, fetchLineQuotaUsage, fetchLineQuotaLimit, fetchLineQuota, ALERT_AFTER_FAILS, PROBE_ATTEMPTS, AUTO_STALL_MS, AUTO_FAIL_ALERT_AFTER } from '../src/monitor.js';
+import { runMonitor, probeBookingServer, autoIssue, fetchLineQuotaUsage, fetchLineQuotaLimit, fetchLineQuota, ALERT_AFTER_FAILS, PROBE_ATTEMPTS, AUTO_STALL_MS, AUTO_FAIL_ALERT_AFTER } from '../src/monitor.ts';
 
 function fakeKV(initial = {}) {
   const store = new Map(Object.entries(initial));

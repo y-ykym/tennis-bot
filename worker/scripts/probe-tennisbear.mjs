@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ============================================================
-// テニスベアへのログインと「今後の予定」の取得を、Worker と同じコード(src/tennisbear.js)で
+// テニスベアへのログインと「今後の予定」の取得を、Worker と同じコード(src/tennisbear.ts)で
 // ローカルから試すスクリプト(フェーズ5)。Secrets 登録前の確認や、パスワード変更後の疎通確認に使う。
 // 読み取りのみ(申し込み・キャンセル等の書き込みはしない)。
 //
@@ -9,9 +9,9 @@
 //   TB_EMAIL=<メールアドレス> node scripts/probe-tennisbear.mjs
 //   --flex を付けると、都の予約 0 件と合流したカードの JSON も出す(Flex Simulator に貼れる)
 // ============================================================
-import { fetchTennisbearEvents, tbStatusLabel } from '../src/tennisbear.js';
-import { formatReply } from '../src/format.js';
-import { buildReservationFlex } from '../src/flex.js';
+import { fetchTennisbearEvents, tbStatusLabel } from '../src/tennisbear.ts';
+import { formatReply } from '../src/format.ts';
+import { buildReservationFlex } from '../src/flex.ts';
 
 const email = process.env.TB_EMAIL;
 const password = process.env.TB_PASS;
@@ -25,7 +25,7 @@ try {
   const events = await fetchTennisbearEvents({ email, password }, { log: (m) => console.log(`  ${m}`) });
   console.log(`\n取得件数: ${events.length} (${Date.now() - started}ms)`);
   console.log(JSON.stringify(events, null, 2));
-  // 参加状態(overCard)の内訳。「よやく」に出るのは tbStatusLabel が '' でないものだけ(tennisbear.js 参照)
+  // 参加状態(overCard)の内訳。「よやく」に出るのは tbStatusLabel が '' でないものだけ(tennisbear.ts 参照)
   const counts = new Map();
   for (const ev of events) {
     const key = `${ev.tbStatus || '(なし)'} / ${ev.tbStatusType || '(なし)'}${tbStatusLabel(ev) ? '' : '  ← カードには出さない'}`;

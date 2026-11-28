@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { recordPush, withPushLog, pushNote, jstMonth, PUSH_LOG_PREFIX } from '../src/push-log.js';
-import { runMonitor } from '../src/monitor.js';
+import { recordPush, withPushLog, pushNote, jstMonth, PUSH_LOG_PREFIX } from '../src/push-log.ts';
+import { runMonitor } from '../src/monitor.ts';
 
 function fakeKv({ fail = false } = {}) {
   const store = new Map();

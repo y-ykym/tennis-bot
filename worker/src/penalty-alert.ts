@@ -2,7 +2,7 @@
 // フェーズ4 ペナルティ予告アラート(Cloudflare の Cron Trigger。wrangler.toml [triggers])
 //
 //   目的: 「今日 23:59 までにキャンセルすればペナルティが付かない」予約を取りこぼさないようにする。
-//         予約サイトの取消は 利用日 <= 今日 + penaltyday(=3)日 になるとペナルティ 1 点が付く(cancel-token.js の penaltyApplies)。
+//         予約サイトの取消は 利用日 <= 今日 + penaltyday(=3)日 になるとペナルティ 1 点が付く(cancel-token.ts の penaltyApplies)。
 //         つまり 利用日 = 今日 + 4 日 の予約は「今日中」が無料で手放せる最後の日。日付が変わると自動的にペナルティ対象になる。
 //
 //   いつ: 毎朝 9:00 JST(予告)と 毎日 23:35 JST(最終確認)。
@@ -33,11 +33,57 @@
 //              curl "http://localhost:8787/__scheduled?cron=0+0+*+*+*"    (朝 9 時ぶん)
 //              curl "http://localhost:8787/__scheduled?cron=35+14+*+*+*"  (23:35 ぶん)
 // ============================================================
-import { pushMessages } from './line.js';
-import { withPushLog } from './push-log.js';
-import { buildPenaltyAlertFlex } from './flex.js';
-import { penaltyApplies } from './cancel-token.js';
-import { formatDate, formatTime } from './format.js';
+import { pushMessages } from './line.ts';
+import { withPushLog } from './push-log.ts';
+import { buildPenaltyAlertFlex } from './flex.ts';
+import { penaltyApplies } from './cancel-token.ts';
+import { formatDate, formatTime } from './format.ts';
+import { errorMessage, errorStatus, isObject, isUnknownArray, parseJson } from './guard.ts';
+import type { Env, FlexMessage, Message, PushFn, SiteRow } from './types.ts';
+
+// 1 人ぶんの予約一覧の取得結果(取れたら reservations、失敗なら error)
+export interface AlertPerson {
+  label: string; // 呼び名
+  slot?: string | undefined; // 'A' | 'B'
+  error?: unknown;
+  reservations?: SiteRow[] | null | undefined;
+}
+
+// 予告の対象 1 件
+export interface AlertRow {
+  label: string;
+  slot: string | undefined;
+  reservation: SiteRow;
+}
+
+// attach(キャンセルボタンの署名)に渡す時刻の情報
+export interface AttachContext {
+  now: number;
+  today: string; // JST の "YYYY-MM-DD"
+  nowHHMM: string;
+  exp: number; // ボタンの期限(unix 秒)
+}
+
+export interface PenaltyAlertOptions<P extends AlertPerson = AlertPerson> {
+  kind?: string | undefined; // 'morning' | 'deadline'
+  now?: number | undefined;
+  fetchResults?: (() => Promise<P[] | null | undefined>) | undefined; // A・B の予約一覧を取る
+  attach?: ((results: P[], ctx: AttachContext) => Promise<unknown> | void) | undefined; // キャンセルボタンの data を各予約に付ける
+  push?: PushFn<Message[]> | undefined;
+}
+
+export interface PenaltyAlertResult {
+  rows: number;
+  failed: string[];
+  sent: 'flex' | 'text' | null;
+  skipped?: string;
+}
+
+// 二重起動よけの控え(KV)を取った結果。duplicate = 今日もう起動済みだったときの控え
+interface RunClaim {
+  runId: string | null;
+  duplicate?: Record<string, unknown>;
+}
 
 // 9:00 JST = 0:00 UTC / 23:35 JST = 14:35 UTC
 export const MORNING_CRON = '0 0 * * *';
@@ -56,21 +102,21 @@ const JST_OFFSET_MS = 9 * 3600 * 1000;
 const DAY_MS = 86400000;
 
 // unix ミリ秒 → JST の "YYYY-MM-DD"
-export const jstDayIso = (ms) => new Date(ms + JST_OFFSET_MS).toISOString().slice(0, 10);
+export const jstDayIso = (ms: number): string => new Date(ms + JST_OFFSET_MS).toISOString().slice(0, 10);
 // unix ミリ秒 → JST の今日 23:59:59 の unix 秒(キャンセルボタンの期限)
-export function endOfJstDaySec(ms) {
+export function endOfJstDaySec(ms: number): number {
   const startOfDayMs = Math.floor((ms + JST_OFFSET_MS) / DAY_MS) * DAY_MS - JST_OFFSET_MS;
   return Math.floor((startOfDayMs + DAY_MS) / 1000) - 1;
 }
 // ヘッダー右上の「9/17 23:35 現在」
-const asOfText = (ms) => {
+const asOfText = (ms: number): string => {
   const jst = new Date(ms + JST_OFFSET_MS).toISOString();
   const [, m, d] = jst.slice(0, 10).split('-').map(Number);
   return `${m}/${d} ${jst.slice(11, 16)} 現在`;
 };
 
 // 今日はペナルティ対象でないが、明日になると対象になる = 今日 23:59 が無料キャンセルの期限
-export function isFreeCancelDeadlineToday(r, today, tomorrow) {
+export function isFreeCancelDeadlineToday(r: { date?: string | null | undefined; penaltyDay?: number | null | undefined } | null | undefined, today: string, tomorrow: string): boolean {
   if (!r?.date) return false;
   const days = r.penaltyDay ?? DEFAULT_PENALTY_DAYS;
   return !penaltyApplies(r.date, days, today) && penaltyApplies(r.date, days, tomorrow);
@@ -78,9 +124,9 @@ export function isFreeCancelDeadlineToday(r, today, tomorrow) {
 
 // results: buildReservationReply と同じ形 [{ slot, label, reservations } | { slot, label, error }]
 // 戻り値 { rows: [{ label, slot, reservation }](日付・開始時刻順), failed: [label] }
-export function pickDeadlineToday(results, { today, tomorrow }) {
-  const rows = [];
-  const failed = [];
+export function pickDeadlineToday(results: AlertPerson[], { today, tomorrow }: { today: string; tomorrow: string }): { rows: AlertRow[]; failed: string[] } {
+  const rows: AlertRow[] = [];
+  const failed: string[] = [];
   for (const p of results) {
     if (p.error) {
       failed.push(p.label);
@@ -100,7 +146,7 @@ export function pickDeadlineToday(results, { today, tomorrow }) {
 }
 
 // Flex が 400(形式不備)で弾かれたときのテキスト版
-export function alertText(rows, { deadline }) {
+export function alertText(rows: AlertRow[], { deadline }: { deadline: boolean }): string {
   const lines = [
     deadline
       ? '⏰ まもなく期限です。今日 23:59 までにキャンセルすればペナルティは付きません'
@@ -113,17 +159,17 @@ export function alertText(rows, { deadline }) {
   return lines.join('\n');
 }
 
-export const MSG_ALERT_FETCH_FAILED = (labels) =>
+export const MSG_ALERT_FETCH_FAILED = (labels: string[]): string =>
   `⏰ 今日 23:59 が無料キャンセルの期限ですが、予約サイトに繋がらず${labels.length ? `${labels.join('・')}の` : ''}予約を確認できませんでした\n心当たりがあれば予約サイトで確認してください`;
 
 // Flex を push し、形式不備(400)ならテキストで送り直す
-async function pushFlexOrText(env, flex, fallbackText, push) {
+async function pushFlexOrText(env: Env, flex: FlexMessage, fallbackText: string, push: PushFn<Message[]>): Promise<'flex' | 'text'> {
   try {
     await push(env.LINE_CHANNEL_ACCESS_TOKEN, env.LINE_GROUP_ID, [flex]);
     return 'flex';
   } catch (e) {
-    if (e.status !== 400) throw e;
-    console.error(`[alert] Flex の push が 400 のためテキストで再送: ${e.message}`);
+    if (errorStatus(e) !== 400) throw e;
+    console.error(`[alert] Flex の push が 400 のためテキストで再送: ${errorMessage(e)}`);
     await push(env.LINE_CHANNEL_ACCESS_TOKEN, env.LINE_GROUP_ID, [{ type: 'text', text: fallbackText }]);
     return 'text';
   }
@@ -131,11 +177,11 @@ async function pushFlexOrText(env, flex, fallbackText, push) {
 
 // Cron から呼ばれる本体。
 //   kind         'morning'(9:00)| 'deadline'(23:35)
-//   fetchResults A・B の予約一覧を取ってくる関数(index.js の fetchAllReservations を渡す)
-//   attach       予約に「キャンセル」ボタンの署名付き data を付ける関数(index.js の attachCancelData)
+//   fetchResults A・B の予約一覧を取ってくる関数(index.ts の fetchAllReservations を渡す)
+//   attach       予約に「キャンセル」ボタンの署名付き data を付ける関数(index.ts の attachCancelData)
 // 戻り値 { rows, failed, sent }(sent: 'flex' | 'text' | null)
-export async function runPenaltyAlert(env, { kind = 'morning', now = Date.now(), fetchResults, attach, push = pushMessages } = {}) {
-  push = withPushLog(env, 'penalty', push); // 送った push を KV に控える(src/push-log.js)
+export async function runPenaltyAlert<P extends AlertPerson = AlertPerson>(env: Env, { kind = 'morning', now = Date.now(), fetchResults, attach, push = pushMessages }: PenaltyAlertOptions<P> = {}): Promise<PenaltyAlertResult> {
+  push = withPushLog(env, 'penalty', push); // 送った push を KV に控える(src/push-log.ts)
   const started = Date.now();
   const today = jstDayIso(now);
   const tomorrow = jstDayIso(now + DAY_MS);
@@ -144,15 +190,17 @@ export async function runPenaltyAlert(env, { kind = 'morning', now = Date.now(),
   // 二重起動よけ 1 段目: 今日・同じ種類の起動が既に控えてあれば何もしない(予約サイトにも行かない)
   const claim = await claimRun(env, { today, kind, now });
   if (claim.duplicate) {
-    console.log(`[alert] ${kind}: 今日はもう起動済み(${asOfText(claim.duplicate.at ?? now)})→ Cloudflare の二重起動とみなして送信なし`);
+    const at = claim.duplicate.at; // 控えを書いた時刻(数値でなければ今の時刻で代える)
+    console.log(`[alert] ${kind}: 今日はもう起動済み(${asOfText(typeof at === 'number' ? at : now)})→ Cloudflare の二重起動とみなして送信なし`);
     return { rows: 0, failed: [], sent: null, skipped: 'duplicate_run' };
   }
 
-  let results;
+  let results: P[] | null | undefined;
   try {
+    if (!fetchResults) throw new TypeError('fetchResults is not a function');
     results = await fetchResults();
   } catch (e) {
-    console.error(`[alert] 予約一覧の取得に失敗: ${e.message}`);
+    console.error(`[alert] 予約一覧の取得に失敗: ${errorMessage(e)}`);
     results = null;
   }
 
@@ -174,7 +222,7 @@ export async function runPenaltyAlert(env, { kind = 'morning', now = Date.now(),
     try {
       await attach(results, { now, today, nowHHMM: new Date(now + JST_OFFSET_MS).toISOString().slice(11, 16), exp: endOfJstDaySec(now) });
     } catch (e) {
-      console.error(`[alert] キャンセルボタンの署名に失敗(ボタン無しで続行): ${e.message}`);
+      console.error(`[alert] キャンセルボタンの署名に失敗(ボタン無しで続行): ${errorMessage(e)}`);
     }
   }
 
@@ -210,46 +258,46 @@ export async function runPenaltyAlert(env, { kind = 'morning', now = Date.now(),
 
 // 二重起動よけ 1 段目。今日・同じ種類の控えが既にあれば { duplicate } を、無ければ自分の runId で控えを書いて { runId } を返す。
 // KV が無い・読めない・書けないときは { runId: null }(チェックせず従来どおり送る)
-async function claimRun(env, { today, kind, now }) {
+async function claimRun(env: Env, { today, kind, now }: { today: string; kind: string; now: number }): Promise<RunClaim> {
   if (!env.BOOKING_KV) return { runId: null };
   try {
-    const prev = JSON.parse((await env.BOOKING_KV.get(KV_RUN_KEY)) || 'null');
-    if (prev && prev.date === today && prev.kind === kind) return { runId: null, duplicate: prev };
+    const prev = parseJson((await env.BOOKING_KV.get(KV_RUN_KEY)) || 'null');
+    if (isObject(prev) && prev.date === today && prev.kind === kind) return { runId: null, duplicate: prev };
     const runId = crypto.randomUUID();
     await env.BOOKING_KV.put(KV_RUN_KEY, JSON.stringify({ date: today, kind, runId, at: now }), { expirationTtl: RUN_LOCK_TTL_SEC });
     return { runId };
   } catch (e) {
-    console.error(`[alert] 二重起動よけの控えを読み書きできませんでした(チェックせずに続行): ${e.message}`);
+    console.error(`[alert] 二重起動よけの控えを読み書きできませんでした(チェックせずに続行): ${errorMessage(e)}`);
     return { runId: null };
   }
 }
 // 二重起動よけ 2 段目。控えが今日・同じ種類で、runId が自分のものでなければ true(相手に任せる)。読めなければ false
-async function lostRun(env, { today, kind, runId }) {
+async function lostRun(env: Env, { today, kind, runId }: { today: string; kind: string; runId: string | null }): Promise<boolean> {
   if (!env.BOOKING_KV || !runId) return false;
   try {
-    const cur = JSON.parse((await env.BOOKING_KV.get(KV_RUN_KEY)) || 'null');
-    return !!(cur && cur.date === today && cur.kind === kind && cur.runId && cur.runId !== runId);
+    const cur = parseJson((await env.BOOKING_KV.get(KV_RUN_KEY)) || 'null');
+    return !!(isObject(cur) && cur.date === today && cur.kind === kind && cur.runId && cur.runId !== runId);
   } catch {
     return false;
   }
 }
 
 // 今日送った予約番号の控えを読む(無い・別の日・KV なし → null)
-async function loadSentToday(env, today) {
+async function loadSentToday(env: Env, today: string): Promise<{ ids: unknown[] } | null> {
   if (!env.BOOKING_KV) return null;
   try {
-    const v = JSON.parse((await env.BOOKING_KV.get(KV_SENT_KEY)) || 'null');
-    return v && v.date === today && Array.isArray(v.ids) ? v : null;
+    const v = parseJson((await env.BOOKING_KV.get(KV_SENT_KEY)) || 'null');
+    return isObject(v) && v.date === today && isUnknownArray(v.ids) ? { ids: v.ids } : null;
   } catch {
     return null;
   }
 }
 // 送った予約番号を控える(KV の書き込みは 1 日 1〜2 回。失敗しても送信自体には影響させない)
-async function saveSentToday(env, today, ids) {
+async function saveSentToday(env: Env, today: string, ids: unknown[]): Promise<void> {
   if (!env.BOOKING_KV) return;
   try {
     await env.BOOKING_KV.put(KV_SENT_KEY, JSON.stringify({ date: today, ids: [...new Set(ids.filter(Boolean))] }), { expirationTtl: 2 * 86400 });
   } catch (e) {
-    console.error(`[alert] 送信済みの控えを保存できませんでした(次回は同じ内容でも送る): ${e.message}`);
+    console.error(`[alert] 送信済みの控えを保存できませんでした(次回は同じ内容でも送る): ${errorMessage(e)}`);
   }
 }

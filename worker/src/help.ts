@@ -26,14 +26,22 @@
 //   合言葉の文字列は各モジュールの定数を import して出す(ここに書き写さない。名前を変えたときにカードがずれないように)。
 //   予約サイト・KV・Secrets には触らないので返信は 1 秒以内。フッターのボタンは置かない(行そのものが導線)。
 // ============================================================
-import { COMMAND_TEXT } from './line.js';
-import { AUTO_COMMAND_TEXT } from './auto.js';
-import { CARD_COMMAND_TEXT } from './card.js';
-import { CONTACT_COMMAND_TEXT } from './contacts.js';
-import { EVENT_COMMAND_TEXT } from './event-notify.js';
+import { COMMAND_TEXT } from './line.ts';
+import { AUTO_COMMAND_TEXT } from './auto.ts';
+import { CARD_COMMAND_TEXT } from './card.ts';
+import { CONTACT_COMMAND_TEXT } from './contacts.ts';
+import { EVENT_COMMAND_TEXT } from './event-notify.ts';
 
-// グループで受け付ける合言葉(前後の空白を除いた本文との完全一致)。定義は commands.js
-import { HELP_COMMAND_TEXT } from './commands.js';
+// グループで受け付ける合言葉(前後の空白を除いた本文との完全一致)。定義は commands.ts
+import { HELP_COMMAND_TEXT } from './commands.ts';
+import type { FlexBox, FlexComponent, FlexMessage, FlexText, Reply, TextExtra } from './types.ts';
+
+// カードの 1 行(合言葉・見出し・説明)
+interface HelpRow {
+  keyword: string;
+  title: string;
+  desc: string;
+}
 export { HELP_COMMAND_TEXT };
 
 export const MSG_HELP_FAILED = '使い方を表示できませんでした';
@@ -46,12 +54,12 @@ const COLOR_LINE = '#E5E7EB';
 const COLOR_PILL_BG = '#E8EDF5';
 const COLOR_PILL_FG = '#1F2A44';
 
-const text = (str, extra = {}) => ({ type: 'text', text: String(str), ...extra });
+const text = (str: unknown, extra: TextExtra = {}): FlexText => ({ type: 'text', text: String(str), ...extra });
 
 // カードに載せる合言葉の一覧(表示順)。keyword は各モジュールの定数そのもの(クイックリプライのボタンが送る文字と同じ)
 //   title: したいこと(1 語)。desc: 補足(1 文まで。2026-11-10 に短くした。'' なら出さない)。読む人は家族・仲間なので、仕組みの用語(除外枠など)は使わない。
 //   ON/OFF の打ち込み合言葉(じどうおん など)は載せない(設定カードのボタンで押せる。2026-09-25 本人決定)
-export function helpRows() {
+export function helpRows(): HelpRow[] {
   return [
     { keyword: COMMAND_TEXT, title: '予約の一覧', desc: '都営コートとテニスベアの予定。キャンセルもここから' },
     { keyword: EVENT_COMMAND_TEXT, title: 'イベントを探す', desc: '近くのコートの土日祝の練習会や大会' },
@@ -66,7 +74,7 @@ export function helpRows() {
 const PILL_WIDTH = '92px';
 
 // 合言葉を薄い枡に入れて出す(設定カードの pill と同じ見え方)。幅は固定・中央寄せ
-function keywordPill(keyword) {
+function keywordPill(keyword: string): FlexBox {
   return {
     type: 'box',
     layout: 'vertical',
@@ -81,7 +89,7 @@ function keywordPill(keyword) {
   };
 }
 
-function helpRow({ keyword, title, desc }, { first }) {
+function helpRow({ keyword, title, desc }: HelpRow, { first }: { first: boolean }): FlexBox {
   const right = [
     text(title, { size: 'sm', weight: 'bold', color: COLOR_TEXT, wrap: true }),
     ...(desc ? [text(desc, { size: 'xs', color: COLOR_SUB, wrap: true, margin: 'xs' })] : []),
@@ -103,8 +111,8 @@ function helpRow({ keyword, title, desc }, { first }) {
 }
 
 // 「へるぷ」への返信カード
-export function buildHelpFlex(rows = helpRows()) {
-  const body = [];
+export function buildHelpFlex(rows: HelpRow[] = helpRows()): FlexMessage {
+  const body: FlexComponent[] = [];
   rows.forEach((r, i) => {
     if (i > 0) body.push({ type: 'separator', color: COLOR_LINE, margin: 'md' });
     body.push(helpRow(r, { first: i === 0 }));
@@ -131,12 +139,12 @@ export function buildHelpFlex(rows = helpRows()) {
 }
 
 // テキスト版(Flex が 400 で弾かれたときの再送と altText)。1 合言葉 1 行
-export function helpText(rows = helpRows()) {
+export function helpText(rows: HelpRow[] = helpRows()): string {
   return ['📖 使い方(グループで送る合言葉)', ...rows.map((r) => `${r.keyword}: ${r.title}`)].join('\n');
 }
 
 // 「へるぷ」への返信。予約サイトにも KV にも行かない
-export function buildHelpReply() {
+export function buildHelpReply(): Reply {
   const rows = helpRows();
   return { flex: buildHelpFlex(rows), text: helpText(rows) };
 }

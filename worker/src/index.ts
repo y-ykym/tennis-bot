@@ -12,23 +12,23 @@
 //                                         日付・時刻・公園を照合 → 取消 POST(1回だけ)→ 結果を reply
 //   空き通知の「<呼び名>で予約」(postback, data='book|<署名トークン>') → 自宅 PC の /book を叩いて予約フローを開始
 //                                         → 「受け付けました」を reply(ブラウザは開かない。結果は PC が LINE にカードで push)
-//   Cron(1 時間ごと)                    → 自宅 PC の生存確認 + 自動予約が働いているか + LINE の通数。異常のときだけ LINE に 1 回知らせ、復帰も知らせる(src/monitor.js)
+//   Cron(1 時間ごと)                    → 自宅 PC の生存確認 + 自動予約が働いているか + LINE の通数。異常のときだけ LINE に 1 回知らせ、復帰も知らせる(src/monitor.ts)
 //   Cron(毎月 1 日 9:00 JST)             → 手動メンテ(ブラウザのイメージ再ビルド)のお知らせを LINE に
 //   Cron(毎日 9:00 と 23:35 JST)         → 今日 23:59 までにキャンセルしないとペナルティ対象になる予約を
-//                                         キャンセルボタン付きのカードで知らせる(フェーズ4。src/penalty-alert.js)
-//   フェーズ7(src/card.js): 「うけつけ」→ 受付で見せる利用者カードの画像を人数分だけ返す(文章は添えない)。
+//                                         キャンセルボタン付きのカードで知らせる(フェーズ4。src/penalty-alert.ts)
+//   フェーズ7(src/card.ts): 「うけつけ」→ 受付で見せる利用者カードの画像を人数分だけ返す(文章は添えない)。
 //                          画像は KV に入れたスクショを GET /card/<A|B>.png?s=<署名> で返す。予約サイトには行かない
-//   フェーズ8(src/contacts.js): 「きゃんせる」→ 監視対象の都営コート 4 公園の公園名と電話番号のカード(行をタップで電話)。
-//                          番号は src/courts.js の台帳から。予約サイト・KV には行かない
-//   フェーズ9(src/help.js): 「へるぷ」→ この bot が反応する合言葉の一覧カード(行をタップでその合言葉を送る)。
+//   フェーズ8(src/contacts.ts): 「きゃんせる」→ 監視対象の都営コート 4 公園の公園名と電話番号のカード(行をタップで電話)。
+//                          番号は src/courts.ts の台帳から。予約サイト・KV には行かない
+//   フェーズ9(src/help.ts): 「へるぷ」→ この bot が反応する合言葉の一覧カード(行をタップでその合言葉を送る)。
 //                          合言葉は各モジュールの定数から出す。予約サイト・KV には行かない
-//   フェーズ10(src/event-notify.js): Cron(月・木 20:00 JST)→ テニスベアの新着イベント(近くの 6 コート・土日祝・初中級)を
+//   フェーズ10(src/event-notify.ts): Cron(月・木 20:00 JST)→ テニスベアの新着イベント(近くの 6 コート・土日祝・初中級)を
 //                          日付ごとのカードで push。A・B の予定(都の予約 + テニスベアの参加予定)と重なる・隣接するものは除く。
 //                          「いべんと」→ 同じ条件の全イベントを同じカードで reply
-//   フェーズ11(src/calendar-sync.js): 毎時 0 分の Cron で、A・B の予定(都の予約 + テニスベアの確定参加)を各自の Google カレンダーへ同期
+//   フェーズ11(src/calendar-sync.ts): 毎時 0 分の Cron で、A・B の予定(都の予約 + テニスベアの確定参加)を各自の Google カレンダーへ同期
 //                          (追加・更新・削除。目印の無い予定には触らない)。Pi からの POST /auto/calendar-sync(予約成立の直後)と、
-//                          キャンセル完了直後の 1 件削除(removeCalendarEvent)も。認証はサービスアカウント(src/gcal.js)
-//   フェーズ3(src/auto.js): 「せってい」→ 設定メニューのカード(自動予約・空き通知の ON/OFF、除外日・除外枠、追加枠)。その「解除」「＋ 追加」(除外日・対象枠)と、対象枠の時間帯・コートの切り替え・「決定」(postback 'x|…')。
+//                          キャンセル完了直後の 1 件削除(removeCalendarEvent)も。認証はサービスアカウント(src/gcal.ts)
+//   フェーズ3(src/auto.ts): 「せってい」→ 設定メニューのカード(自動予約・空き通知の ON/OFF、除外日・除外枠、追加枠)。その「解除」「＋ 追加」(除外日・対象枠)と、対象枠の時間帯・コートの切り替え・「決定」(postback 'x|…')。
 //                          /auto/state /auto/heartbeat /auto/exclusions(Pi・Actions からの署名付き API)。
 //                          キャンセル成功時にその枠を除外枠として KV に記録する(LINE の返信より先に)
 //
@@ -60,25 +60,29 @@
 //   - このファイル(エントリポイント)から export してよいのは default と「関数」だけ。
 //     文字列やオブジェクトの定数を export すると workerd がそれを別 Worker の入口とみなし、
 //     `npm run dev` が "not of type 'function or ExportedHandler'" で起動しなくなる
-//     (deploy は通ってしまうので気づきにくい)。定数は src/messages.js などに置く
+//     (deploy は通ってしまうので気づきにくい)。定数は src/messages.ts などに置く
 // ============================================================
-import { verifySignature, pickCommandEvents, pickTextCommandEvents, pickPostbackEvents, replyText, replyMessages } from './line.js';
-import { fetchReservations, cancelReservation, AuthError } from './site.js';
-import { fetchTennisbearEvents, TennisbearAuthError } from './tennisbear.js';
-import { formatReply, MSG_FETCH_FAILED, MSG_NO_RESERVATIONS, jstTodayIso } from './format.js';
-import { buildReservationFlex, buildCancelConfirmFlex, buildCancelResultFlex, cancelFailedText, isPast, jstNowHHMM } from './flex.js';
-import { signCancelToken, verifyCancelToken, penaltyApplies } from './cancel-token.js';
-import { attachWeather } from './weather.js';
-import { handleBooking, startBooking, BOOK_POSTBACK_PREFIX, MSG_BOOK, bookSlotText, relayCancelToPi } from './booking.js';
-import { runMonitor } from './monitor.js';
-import { handleAuto, parkCodeOf, addExcludedSlots, buildAutoSettingsReply, handleAutoPostback, handleAutoSwitchCommand, handleNotifySwitchCommand, AUTO_COMMAND_TEXT, AUTO_ON_TEXT, AUTO_OFF_TEXT, NOTIFY_ON_TEXT, NOTIFY_OFF_TEXT, AUTO_POSTBACK_PREFIX } from './auto.js';
-import { runPenaltyAlert, PENALTY_ALERT_CRONS, DEADLINE_CRON, endOfJstDaySec, DEFAULT_PENALTY_DAYS } from './penalty-alert.js';
-import { CARD_COMMAND_TEXT, buildCardReply, handleCardImage, MSG_CARD_FAILED } from './card.js';
-import { CONTACT_COMMAND_TEXT, buildContactReply, MSG_CONTACT_FAILED } from './contacts.js';
-import { HELP_COMMAND_TEXT, buildHelpReply, MSG_HELP_FAILED } from './help.js';
-import { EVENT_COMMAND_TEXT, EVENT_NOTIFY_CRON, buildEventReply, runEventNotify, MSG_EVENT_FAILED } from './event-notify.js';
-import { runCalendarSync, removeCalendarEvent, siteKey } from './calendar-sync.js';
-import { MSG_CANCEL_EXPIRED, MSG_CANCEL_NOT_FOUND, MSG_CANCEL_MISMATCH, MSG_CANCEL_DECLINED, MSG_CANCEL_DISABLED, MSG_CANCEL_PENDING, MSG_CANCEL_RELAY_LOST, MSG_AUTO_UNAVAILABLE } from './messages.js';
+import { verifySignature, pickCommandEvents, pickTextCommandEvents, pickPostbackEvents, replyText, replyMessages } from './line.ts';
+import { fetchReservations, cancelReservation, AuthError } from './site.ts';
+import { fetchTennisbearEvents, TennisbearAuthError } from './tennisbear.ts';
+import { formatReply, MSG_FETCH_FAILED, MSG_NO_RESERVATIONS, jstTodayIso } from './format.ts';
+import { buildReservationFlex, buildCancelConfirmFlex, buildCancelResultFlex, cancelFailedText, isPast, jstNowHHMM } from './flex.ts';
+import { signCancelToken, verifyCancelToken, penaltyApplies } from './cancel-token.ts';
+import { attachWeather } from './weather.ts';
+import { handleBooking, startBooking, BOOK_POSTBACK_PREFIX, MSG_BOOK, bookSlotText, relayCancelToPi } from './booking.ts';
+import { runMonitor } from './monitor.ts';
+import { handleAuto, parkCodeOf, addExcludedSlots, buildAutoSettingsReply, handleAutoPostback, handleAutoSwitchCommand, handleNotifySwitchCommand, AUTO_COMMAND_TEXT, AUTO_ON_TEXT, AUTO_OFF_TEXT, NOTIFY_ON_TEXT, NOTIFY_OFF_TEXT, AUTO_POSTBACK_PREFIX } from './auto.ts';
+import { runPenaltyAlert, PENALTY_ALERT_CRONS, DEADLINE_CRON, endOfJstDaySec, DEFAULT_PENALTY_DAYS } from './penalty-alert.ts';
+import { CARD_COMMAND_TEXT, buildCardReply, handleCardImage, MSG_CARD_FAILED } from './card.ts';
+import { CONTACT_COMMAND_TEXT, buildContactReply, MSG_CONTACT_FAILED } from './contacts.ts';
+import { HELP_COMMAND_TEXT, buildHelpReply, MSG_HELP_FAILED } from './help.ts';
+import { EVENT_COMMAND_TEXT, EVENT_NOTIFY_CRON, buildEventReply, runEventNotify, MSG_EVENT_FAILED } from './event-notify.ts';
+import { runCalendarSync, removeCalendarEvent, siteKey } from './calendar-sync.ts';
+import { errorMessage, errorStatus, str, toError } from './guard.ts';
+import type { CancelTokenPayload } from './cancel-token.ts';
+import type { CancelResult, CancelTarget, DeferLogout, Logout } from './site.ts';
+import type { Env, FlexMessage, Message, Person, Reply, SiteResult, TbFetchResult } from './types.ts';
+import { MSG_CANCEL_EXPIRED, MSG_CANCEL_NOT_FOUND, MSG_CANCEL_MISMATCH, MSG_CANCEL_DECLINED, MSG_CANCEL_DISABLED, MSG_CANCEL_PENDING, MSG_CANCEL_RELAY_LOST, MSG_AUTO_UNAVAILABLE } from './messages.ts';
 
 // 予約サイトからの取得全体の上限(waitUntil の30秒枠に返信の時間を残す)
 const FETCH_BUDGET_MS = 25000;
@@ -89,7 +93,7 @@ const RETRY_UNTIL_MS = 10000;
 // (Cloudflare の Cron は数分動けるため、90 秒待っても問題ない)
 const CRON_FETCH_BUDGET_MS = 90000;
 const CRON_RETRY_UNTIL_MS = 60000;
-// Cron の 1 通信の上限(通常は site.js の 15 秒)。2026-09-26 23:35 に 1 通信が 15 秒を 3 回連続で超えて B が失敗し
+// Cron の 1 通信の上限(通常は site.ts の 15 秒)。2026-09-26 23:35 に 1 通信が 15 秒を 3 回連続で超えて B が失敗し
 // 「確認できませんでした」を push した(A は 4 通信で 39 秒かかったが成功)。全体は上の 90 秒で打ち切られる
 const CRON_REQUEST_TIMEOUT_MS = 40000;
 // テニスベアの取得全体の上限(都より短く。遅れても都の予約は返す)
@@ -107,8 +111,46 @@ const CANCEL_CONFIRM_TTL_SEC = 10 * 60;
 // 「いいえ」の postback data(署名不要)
 const POSTBACK_NO = 'n';
 
+// 予約サイトの利用者(Secrets が揃っている人)
+interface SitePerson {
+  slot: Person;
+  label: string;
+  userId: string;
+  password: string;
+}
+// テニスベアの利用者(Secrets が揃っている人)
+interface TbPerson {
+  slot: Person;
+  email: string;
+  password: string;
+}
+
+// A・B の予約をまとめて取るときの指定
+interface FetchAllOptions {
+  budgetMs?: number | undefined; // 全体の上限
+  retryUntilMs?: number | undefined; // これを過ぎたら再試行しない
+  deferLogout?: DeferLogout | undefined;
+  requestTimeoutMs?: number | undefined; // 1 通信の上限
+  slots?: Person[] | undefined; // この人だけ取る(省略なら全員)
+}
+
+// 取消の対象(トークンから組む)
+interface CancelReservationRef {
+  id: string;
+  date: string;
+  start: string;
+  end: string;
+  facility: string;
+}
+
+// postback への返信。calendarRemove = 返信のあとに Google カレンダーから消す 1 件
+type PostbackReply = Reply & { status?: string; calendarRemove?: { slot: Person; key: string } };
+
+// 取消の実行関数(テストで差し替える)
+type CancelFn = typeof cancelReservation;
+
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     // 生存確認
@@ -120,12 +162,12 @@ export default {
       return handleWebhook(request, env, ctx);
     }
 
-    // フェーズ7 利用者カードのバーコード画像(LINE の Flex から参照される。署名付き)。src/card.js
+    // フェーズ7 利用者カードのバーコード画像(LINE の Flex から参照される。署名付き)。src/card.ts
     const card = await handleCardImage(request, env);
     if (card) return card;
 
-    // フェーズ3 自動予約の API(/auto/*。Pi と Actions から署名付きで)。src/auto.js
-    // /auto/plans(Actions が空き通知を絞るのに使う A・B の予定。2026-09-27)の取得関数はここで渡す(auto.js → index.js の循環 import を避ける)
+    // フェーズ3 自動予約の API(/auto/*。Pi と Actions から署名付きで)。src/auto.ts
+    // /auto/plans(Actions が空き通知を絞るのに使う A・B の予定。2026-09-27)の取得関数はここで渡す(auto.ts → index.ts の循環 import を避ける)
     const auto = await handleAuto(request, env, ctx, {
       // /auto/cancel(Pi の「乗り換え」。上位の公園を予約できた後に、優先順の低い予約を 1 件取り消す。2026-11-22)
       cancelSite: ({ person, date, start, park, id }) => cancelForAuto(env, { person, date, start, park, id }),
@@ -143,7 +185,7 @@ export default {
     });
     if (auto) return auto;
 
-    // フェーズ2 予約支援の玄関(/book の転送、自宅 PC の URL 登録、/warmup)。src/booking.js
+    // フェーズ2 予約支援の玄関(/book の転送、自宅 PC の URL 登録、/warmup)。src/booking.ts
     const booking = await handleBooking(request, env, ctx);
     if (booking) return booking;
 
@@ -151,7 +193,7 @@ export default {
   },
 
   // Cron Trigger(wrangler.toml [triggers])。自宅 PC の生存監視
-  async scheduled(event, env, ctx) {
+  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (!env.BOOKING_KV || !env.LINE_CHANNEL_ACCESS_TOKEN || !env.LINE_GROUP_ID) {
       console.error('[monitor] BOOKING_KV / LINE_CHANNEL_ACCESS_TOKEN / LINE_GROUP_ID が未設定です');
       return;
@@ -162,7 +204,7 @@ export default {
         runEventNotify(env, {
           fetchResults: () => fetchAllReservations(env, { budgetMs: CRON_FETCH_BUDGET_MS, retryUntilMs: CRON_RETRY_UNTIL_MS, requestTimeoutMs: CRON_REQUEST_TIMEOUT_MS }),
           fetchTb: () => fetchAllTennisbear(env, { budgetMs: 30000 }),
-        }).catch((e) => console.error(`[events] 失敗: ${e.message}`))
+        }).catch((e: unknown) => console.error(`[events] 失敗: ${errorMessage(e)}`))
       );
       return;
     }
@@ -173,25 +215,25 @@ export default {
           kind: event.cron === DEADLINE_CRON ? 'deadline' : 'morning',
           fetchResults: () => fetchAllReservations(env, { budgetMs: CRON_FETCH_BUDGET_MS, retryUntilMs: CRON_RETRY_UNTIL_MS, requestTimeoutMs: CRON_REQUEST_TIMEOUT_MS }),
           attach: (results, opts) => attachCancelData(env, results, opts),
-        }).catch((e) => console.error(`[alert] 送信に失敗: ${e.message}`))
+        }).catch((e: unknown) => console.error(`[alert] 送信に失敗: ${errorMessage(e)}`))
       );
       return;
     }
-    ctx.waitUntil(runMonitor(env).catch((e) => console.error(`[monitor] 失敗: ${e.message}`)));
-    // フェーズ11: 毎時 0 分に A・B の予定を各自の Google カレンダーへ同期(都の予約 + テニスベアの確定参加。src/calendar-sync.js)
+    ctx.waitUntil(runMonitor(env).catch((e: unknown) => console.error(`[monitor] 失敗: ${errorMessage(e)}`)));
+    // フェーズ11: 毎時 0 分に A・B の予定を各自の Google カレンダーへ同期(都の予約 + テニスベアの確定参加。src/calendar-sync.ts)
     ctx.waitUntil(
       runCalendarSync(env, {
         reason: 'cron',
         fetchResults: (slots) => fetchAllReservations(env, { budgetMs: CRON_FETCH_BUDGET_MS, retryUntilMs: CRON_RETRY_UNTIL_MS, requestTimeoutMs: CRON_REQUEST_TIMEOUT_MS, slots }),
         fetchTb: (slots) => fetchAllTennisbear(env, { budgetMs: 30000, slots }),
-      }).catch((e) => console.error(`[gcal] 失敗: ${e.message}`))
+      }).catch((e: unknown) => console.error(`[gcal] 失敗: ${errorMessage(e)}`))
     );
   },
-};
+} satisfies ExportedHandler<Env>;
 
-const cancelEnabled = (env) => env.CANCEL_ENABLED === '1' && !!env.BOOKING_SIGNING_SECRET;
+const cancelEnabled = (env: Env): boolean => env.CANCEL_ENABLED === '1' && !!env.BOOKING_SIGNING_SECRET;
 
-async function handleWebhook(request, env, ctx) {
+async function handleWebhook(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (!env.LINE_CHANNEL_SECRET || !env.LINE_CHANNEL_ACCESS_TOKEN || !env.LINE_GROUP_ID) {
     console.error('Secrets(LINE_CHANNEL_SECRET / LINE_CHANNEL_ACCESS_TOKEN / LINE_GROUP_ID)が未設定です');
     return new Response('server misconfigured', { status: 500 });
@@ -246,25 +288,25 @@ async function handleWebhook(request, env, ctx) {
 
 // Flex(1 件)またはメッセージの配列を reply し、形式不備(400)ならテキスト版で再送する。
 // それ以外(401等)は再送しても無駄なので投げる
-async function replyFlexOrText(env, replyToken, message, fallbackText) {
+async function replyFlexOrText(env: Env, replyToken: string, message: Message | Message[], fallbackText: string): Promise<void> {
   try {
     await replyMessages(env.LINE_CHANNEL_ACCESS_TOKEN, replyToken, Array.isArray(message) ? message : [message]);
   } catch (e) {
-    if (e.status !== 400) throw e;
-    console.error(`返信が400のためテキストで再送: ${e.message}`);
+    if (errorStatus(e) !== 400) throw e;
+    console.error(`返信が400のためテキストで再送: ${errorMessage(e)}`);
     await replyText(env.LINE_CHANNEL_ACCESS_TOKEN, replyToken, fallbackText);
   }
 }
 
 // 予約一覧を取得して reply する(waitUntil 内で実行。例外は全て握ってログに出す)
-async function replyReservations(env, replyToken) {
+async function replyReservations(env: Env, replyToken: string): Promise<void> {
   const started = Date.now();
-  const logouts = [];
-  let reply;
+  const logouts: Logout[] = [];
+  let reply: Reply;
   try {
     reply = await buildReservationReply(env, { deferLogout: (fn) => logouts.push(fn) });
   } catch (e) {
-    console.error(`予約一覧の作成に失敗: ${e.message}`);
+    console.error(`予約一覧の作成に失敗: ${errorMessage(e)}`);
     reply = { text: MSG_FETCH_FAILED };
   }
   try {
@@ -272,20 +314,20 @@ async function replyReservations(env, replyToken) {
     else await replyText(env.LINE_CHANNEL_ACCESS_TOKEN, replyToken, reply.text);
     console.log(`返信しました (${Date.now() - started}ms)`);
   } catch (e) {
-    console.error(`返信に失敗 (${Date.now() - started}ms): ${e.message}`);
+    console.error(`返信に失敗 (${Date.now() - started}ms): ${errorMessage(e)}`);
   }
   // 返信を優先し、予約サイトからのログアウトは最後に行う(30秒枠を超えたら打ち切られても構わない)
   await Promise.allSettled(logouts.map((fn) => fn()));
 }
 
 // フェーズ7: 利用者カードを reply する。予約サイトには行かないので速い(waitUntil 内。例外は全て握ってログに出す)
-async function replyUserCard(env, replyToken, origin) {
+async function replyUserCard(env: Env, replyToken: string, origin: string): Promise<void> {
   const started = Date.now();
-  let reply;
+  let reply: Reply;
   try {
     reply = await buildCardReply(env, origin);
   } catch (e) {
-    console.error(`利用者カードの作成に失敗: ${e.message}`);
+    console.error(`利用者カードの作成に失敗: ${errorMessage(e)}`);
     reply = { text: MSG_CARD_FAILED };
   }
   try {
@@ -293,18 +335,18 @@ async function replyUserCard(env, replyToken, origin) {
     else await replyText(env.LINE_CHANNEL_ACCESS_TOKEN, replyToken, reply.text);
     console.log(`利用者カードを返信しました (${Date.now() - started}ms)`);
   } catch (e) {
-    console.error(`利用者カードの返信に失敗 (${Date.now() - started}ms): ${e.message}`);
+    console.error(`利用者カードの返信に失敗 (${Date.now() - started}ms): ${errorMessage(e)}`);
   }
 }
 
 // フェーズ8: コートの連絡先を reply する(waitUntil 内。例外は全て握ってログに出す)
-async function replyContacts(env, replyToken) {
+async function replyContacts(env: Env, replyToken: string): Promise<void> {
   const started = Date.now();
-  let reply;
+  let reply: Reply;
   try {
     reply = buildContactReply();
   } catch (e) {
-    console.error(`連絡先カードの作成に失敗: ${e.message}`);
+    console.error(`連絡先カードの作成に失敗: ${errorMessage(e)}`);
     reply = { text: MSG_CONTACT_FAILED };
   }
   try {
@@ -312,23 +354,23 @@ async function replyContacts(env, replyToken) {
     else await replyText(env.LINE_CHANNEL_ACCESS_TOKEN, replyToken, reply.text);
     console.log(`連絡先を返信しました (${Date.now() - started}ms)`);
   } catch (e) {
-    console.error(`連絡先の返信に失敗 (${Date.now() - started}ms): ${e.message}`);
+    console.error(`連絡先の返信に失敗 (${Date.now() - started}ms): ${errorMessage(e)}`);
   }
 }
 
 // フェーズ10: 条件に合うイベントの一覧を reply する(waitUntil 内。例外は全て握ってログに出す)。
 // 都の予約の取得は返信の時間を残して 20 秒で打ち切る(取れなくてもカードは返し、1 行添える)
-async function replyEvents(env, replyToken) {
+async function replyEvents(env: Env, replyToken: string): Promise<void> {
   const started = Date.now();
-  const logouts = [];
-  let reply;
+  const logouts: Logout[] = [];
+  let reply: Reply;
   try {
     reply = await buildEventReply(env, {
       fetchResults: () => fetchAllReservations(env, { budgetMs: EVENT_REPLY_SITE_BUDGET_MS, deferLogout: (fn) => logouts.push(fn) }),
       fetchTb: () => fetchAllTennisbear(env),
     });
   } catch (e) {
-    console.error(`[events] 一覧の作成に失敗: ${e.message}`);
+    console.error(`[events] 一覧の作成に失敗: ${errorMessage(e)}`);
     reply = { text: MSG_EVENT_FAILED };
   }
   try {
@@ -336,19 +378,19 @@ async function replyEvents(env, replyToken) {
     else await replyText(env.LINE_CHANNEL_ACCESS_TOKEN, replyToken, reply.text);
     console.log(`[events] 返信しました (${Date.now() - started}ms)`);
   } catch (e) {
-    console.error(`[events] 返信に失敗 (${Date.now() - started}ms): ${e.message}`);
+    console.error(`[events] 返信に失敗 (${Date.now() - started}ms): ${errorMessage(e)}`);
   }
   await Promise.allSettled(logouts.map((fn) => fn()));
 }
 
 // フェーズ9: 使い方(合言葉の一覧)を reply する(waitUntil 内。例外は全て握ってログに出す)
-async function replyHelp(env, replyToken) {
+async function replyHelp(env: Env, replyToken: string): Promise<void> {
   const started = Date.now();
-  let reply;
+  let reply: Reply;
   try {
     reply = buildHelpReply();
   } catch (e) {
-    console.error(`使い方カードの作成に失敗: ${e.message}`);
+    console.error(`使い方カードの作成に失敗: ${errorMessage(e)}`);
     reply = { text: MSG_HELP_FAILED };
   }
   try {
@@ -356,28 +398,34 @@ async function replyHelp(env, replyToken) {
     else await replyText(env.LINE_CHANNEL_ACCESS_TOKEN, replyToken, reply.text);
     console.log(`使い方を返信しました (${Date.now() - started}ms)`);
   } catch (e) {
-    console.error(`使い方の返信に失敗 (${Date.now() - started}ms): ${e.message}`);
+    console.error(`使い方の返信に失敗 (${Date.now() - started}ms): ${errorMessage(e)}`);
   }
 }
 
 // Secrets から取得対象の一覧を組む(未登録の人は飛ばす)
-export function configuredPeople(env) {
-  return [
+export function configuredPeople(env: Env): SitePerson[] {
+  const people: { slot: Person; label: string; userId: string | undefined; password: string | undefined }[] = [
     { slot: 'A', label: env.LABEL_A || 'A', userId: env.SITE_USER_A, password: env.SITE_PASS_A },
     { slot: 'B', label: env.LABEL_B || 'B', userId: env.SITE_USER_B, password: env.SITE_PASS_B },
-  ].filter((p) => p.userId && p.password);
+  ];
+  return people.filter((p): p is SitePerson => !!p.userId && !!p.password);
 }
 
 // テニスベアの取得対象(フェーズ5)。TB_EMAIL_*/TB_PASS_* が揃っている人だけ。都の利用者番号が無い人は「よやく」のカードが無いので対象外
-export function configuredTennisbear(env) {
-  return [
+export function configuredTennisbear(env: Env): TbPerson[] {
+  const people: { slot: Person; email: string | undefined; password: string | undefined }[] = [
     { slot: 'A', email: env.TB_EMAIL_A, password: env.TB_PASS_A },
     { slot: 'B', email: env.TB_EMAIL_B, password: env.TB_PASS_B },
-  ].filter((p) => p.email && p.password);
+  ];
+  return people.filter((p): p is TbPerson => !!p.email && !!p.password);
 }
 
 // 一覧の各予約に「キャンセル」ボタン用の署名付き data を付ける(終了済みの予約には付けない)
-export async function attachCancelData(env, results, { today = jstTodayIso(), nowHHMM = jstNowHHMM(), now = Date.now(), exp: expOverride } = {}) {
+export async function attachCancelData<T extends SiteResult>(
+  env: Env,
+  results: T[],
+  { today = jstTodayIso(), nowHHMM = jstNowHHMM(), now = Date.now(), exp: expOverride }: { today?: string | undefined; nowHHMM?: string | undefined; now?: number | undefined; exp?: number | undefined } = {}
+): Promise<T[]> {
   if (!cancelEnabled(env)) return results;
   // 既定は 60 分。フェーズ4 のアラートは「今日 23:59 まで」を渡す(0 時を過ぎるとペナルティ対象になるため)
   const exp = expOverride ?? Math.floor(now / 1000) + CANCEL_BUTTON_TTL_SEC;
@@ -398,7 +446,7 @@ export async function attachCancelData(env, results, { today = jstTodayIso(), no
           exp,
         });
       } catch (e) {
-        console.warn(`キャンセルボタンの署名に失敗(ボタン無しで続行): ${e.message}`);
+        console.warn(`キャンセルボタンの署名に失敗(ボタン無しで続行): ${errorMessage(e)}`);
       }
     }
   }
@@ -409,7 +457,7 @@ export async function attachCancelData(env, results, { today = jstTodayIso(), no
 // 開始から retryUntilMs(既定 RETRY_UNTIL_MS)を過ぎたら再試行しない。Cron からは両方とも長めに渡す。
 // 戻り値: [{ slot, label, reservations } | { slot, label, error }](利用者が未設定なら空配列)
 //   slots: ['A'] のように渡すとその人だけ取る(フェーズ11 の直後の同期用。省略なら全員)
-export async function fetchAllReservations(env, { budgetMs = FETCH_BUDGET_MS, retryUntilMs = RETRY_UNTIL_MS, deferLogout, requestTimeoutMs, slots } = {}) {
+export async function fetchAllReservations(env: Env, { budgetMs = FETCH_BUDGET_MS, retryUntilMs = RETRY_UNTIL_MS, deferLogout, requestTimeoutMs, slots }: FetchAllOptions = {}): Promise<SiteResult[]> {
   const started = Date.now();
   const people = configuredPeople(env).filter((p) => !Array.isArray(slots) || slots.includes(p.slot));
   if (people.length === 0) {
@@ -434,12 +482,15 @@ export async function fetchAllReservations(env, { budgetMs = FETCH_BUDGET_MS, re
         )
       )
     );
-    return settled.map((r, i) => {
-      const p = people[i];
-      if (r.status === 'fulfilled') return { slot: p.slot, label: p.label, reservations: r.value };
-      const kind = r.reason instanceof AuthError ? '認証エラー' : controller.signal.aborted ? 'タイムアウト' : 'エラー';
-      console.error(`[${p.slot}] 取得失敗(${kind}): ${r.reason?.message}`);
-      return { slot: p.slot, label: p.label, error: r.reason };
+    // people と settled は同じ並び・同じ長さ(r が無いことはない。if (!r) は型のため)
+    return people.flatMap((p, i): SiteResult[] => {
+      const r = settled[i];
+      if (!r) return [];
+      if (r.status === 'fulfilled') return [{ slot: p.slot, label: p.label, reservations: r.value }];
+      const reason: unknown = r.reason;
+      const kind = reason instanceof AuthError ? '認証エラー' : controller.signal.aborted ? 'タイムアウト' : 'エラー';
+      console.error(`[${p.slot}] 取得失敗(${kind}): ${errorMessage(reason)}`);
+      return [{ slot: p.slot, label: p.label, error: toError(reason) }];
     });
   } finally {
     clearTimeout(timer);
@@ -448,7 +499,10 @@ export async function fetchAllReservations(env, { budgetMs = FETCH_BUDGET_MS, re
 
 // テニスベアの今後の予定を A・B ぶん並行取得する(フェーズ5)。全体で budgetMs を超えたら打ち切る。
 // 戻り値: [{ slot, events } | { slot, error }](未登録の人は含めない)。例外は投げず、失敗はその人の error に入れる
-export async function fetchAllTennisbear(env, { budgetMs = TB_BUDGET_MS, fetchEvents = fetchTennisbearEvents, slots } = {}) {
+export async function fetchAllTennisbear(
+  env: Env,
+  { budgetMs = TB_BUDGET_MS, fetchEvents = fetchTennisbearEvents, slots }: { budgetMs?: number | undefined; fetchEvents?: typeof fetchTennisbearEvents | undefined; slots?: Person[] | undefined } = {}
+): Promise<TbFetchResult[]> {
   const people = configuredTennisbear(env).filter((p) => !Array.isArray(slots) || slots.includes(p.slot));
   if (people.length === 0) return [];
   const controller = new AbortController();
@@ -457,12 +511,15 @@ export async function fetchAllTennisbear(env, { budgetMs = TB_BUDGET_MS, fetchEv
     const settled = await Promise.allSettled(
       people.map((p) => fetchEvents({ email: p.email, password: p.password }, { signal: controller.signal, log: (msg) => console.log(`[tb:${p.slot}] ${msg}`) }))
     );
-    return settled.map((r, i) => {
-      const p = people[i];
-      if (r.status === 'fulfilled') return { slot: p.slot, events: r.value };
-      const kind = r.reason instanceof TennisbearAuthError ? '認証エラー' : controller.signal.aborted ? 'タイムアウト' : 'エラー';
-      console.error(`[tb:${p.slot}] 取得失敗(${kind}): ${r.reason?.message}`);
-      return { slot: p.slot, error: r.reason };
+    // people と settled は同じ並び・同じ長さ(r が無いことはない。if (!r) は型のため)
+    return people.flatMap((p, i): TbFetchResult[] => {
+      const r = settled[i];
+      if (!r) return [];
+      if (r.status === 'fulfilled') return [{ slot: p.slot, events: r.value }];
+      const reason: unknown = r.reason;
+      const kind = reason instanceof TennisbearAuthError ? '認証エラー' : controller.signal.aborted ? 'タイムアウト' : 'エラー';
+      console.error(`[tb:${p.slot}] 取得失敗(${kind}): ${errorMessage(reason)}`);
+      return [{ slot: p.slot, error: toError(reason) }];
     });
   } finally {
     clearTimeout(timer);
@@ -471,8 +528,8 @@ export async function fetchAllTennisbear(env, { budgetMs = TB_BUDGET_MS, fetchEv
 
 // 都の一覧(results)に、同じ人のテニスベアの結果を p.tennisbear として添える(§15.2)。
 //   { events } なら予定あり(0 件もありうる)、{ error } なら取得失敗、登録が無い人には何も付けない。
-//   都の reservations 配列には混ぜない(キャンセルの署名・フェーズ4 の対象にしないため。混ぜるのは表示側 format.js / flex.js)
-export function mergeTennisbear(results, tb) {
+//   都の reservations 配列には混ぜない(キャンセルの署名・フェーズ4 の対象にしないため。混ぜるのは表示側 format.ts / flex.ts)
+export function mergeTennisbear<T extends SiteResult>(results: T[], tb: TbFetchResult[]): T[] {
   for (const p of results) {
     const t = tb.find((x) => x.slot === p.slot);
     if (!t) continue;
@@ -483,16 +540,22 @@ export function mergeTennisbear(results, tb) {
 
 // 「よやく」への返信内容を組む。都の予約とテニスベアの予定を並行で取り、人ごとに合流する。
 // 戻り値: { text }(全員失敗・全員0件はテキストのみ)または { flex, text }(Flex + 400時のテキスト版)
-//   フェーズ6: 最後に天気を添える(weather.js)。取れなくても天気なしで一覧は必ず返す
+//   フェーズ6: 最後に天気を添える(weather.ts)。取れなくても天気なしで一覧は必ず返す
 //   fetchSite / fetchTb / fetchWeather はテストで差し替える
 export async function buildReservationReply(
-  env,
-  { budgetMs = FETCH_BUDGET_MS, deferLogout, fetchSite = fetchAllReservations, fetchTb = fetchAllTennisbear, addWeather = attachWeather } = {}
-) {
+  env: Env,
+  {
+    budgetMs = FETCH_BUDGET_MS,
+    deferLogout,
+    fetchSite = fetchAllReservations,
+    fetchTb = fetchAllTennisbear,
+    addWeather = attachWeather,
+  }: { budgetMs?: number | undefined; deferLogout?: DeferLogout | undefined; fetchSite?: typeof fetchAllReservations | undefined; fetchTb?: typeof fetchAllTennisbear | undefined; addWeather?: typeof attachWeather | undefined } = {}
+): Promise<Reply> {
   const [results, tb] = await Promise.all([
     fetchSite(env, { budgetMs, deferLogout }),
-    fetchTb(env).catch((e) => {
-      console.error(`[tb] 取得に失敗: ${e.message}`);
+    fetchTb(env).catch((e: unknown): TbFetchResult[] => {
+      console.error(`[tb] 取得に失敗: ${errorMessage(e)}`);
       return [];
     }),
   ]);
@@ -504,7 +567,7 @@ export async function buildReservationReply(
   try {
     await addWeather(results, { today: jstTodayIso(), log: (m) => console.log(`[weather] ${m}`) });
   } catch (e) {
-    console.error(`[weather] ${e.message}`);
+    console.error(`[weather] ${errorMessage(e)}`);
   }
   const text = formatReply(results);
   if (text === MSG_FETCH_FAILED || text === MSG_NO_RESERVATIONS) return { text };
@@ -514,7 +577,7 @@ export async function buildReservationReply(
 // ---- フェーズ3 「せってい」(bot の設定メニュー) ----
 // command: 「せってい」(表示のみ)/「じどうおん」「じどうおふ」(自動予約の ON/OFF)/「つうちおん」「つうちおふ」(空き通知カードの ON/OFF)。
 //   ON/OFF の 4 つはカードの「ON にする」「OFF にする」ボタン(message アクション)からも送られる
-async function replyAutoSettings(env, replyToken, command = AUTO_COMMAND_TEXT) {
+async function replyAutoSettings(env: Env, replyToken: string, command: string = AUTO_COMMAND_TEXT): Promise<void> {
   const started = Date.now();
   try {
     if (!env.BOOKING_SIGNING_SECRET || !env.BOOKING_KV) {
@@ -527,19 +590,25 @@ async function replyAutoSettings(env, replyToken, command = AUTO_COMMAND_TEXT) {
       : command === NOTIFY_ON_TEXT ? await handleNotifySwitchCommand(env, true)
       : command === NOTIFY_OFF_TEXT ? await handleNotifySwitchCommand(env, false)
       : await buildAutoSettingsReply(env);
-    await replyFlexOrText(env, replyToken, reply.flex, reply.text);
+    // 設定の返信は必ずカード(flex)つき。型の上では無いこともあるので、無ければ文字だけで返す
+    if (reply.flex) await replyFlexOrText(env, replyToken, reply.flex, reply.text);
+    else await replyText(env.LINE_CHANNEL_ACCESS_TOKEN, replyToken, reply.text);
     console.log(`[auto] 設定カードを返信しました (${Date.now() - started}ms)`);
   } catch (e) {
-    console.error(`[auto] 設定カードの返信に失敗 (${Date.now() - started}ms): ${e.message}`);
+    console.error(`[auto] 設定カードの返信に失敗 (${Date.now() - started}ms): ${errorMessage(e)}`);
   }
 }
 
 // ---- フェーズ1.6 キャンセル ----
 
 // 自動予約の「乗り換え」の取消(/auto/cancel)。確認カードは無い(Pi が上位の公園を予約できた直後に頼む)。
-// 予約番号があればそれで、無ければ 日付・開始時刻・公園コード で一覧の行を探す。除外枠への登録は auto.js 側
+// 予約番号があればそれで、無ければ 日付・開始時刻・公園コード で一覧の行を探す。除外枠への登録は auto.ts 側
 const AUTO_CANCEL_BUDGET_MS = 45000;
-export async function cancelForAuto(env, { person, date, start, park, id }, { cancel = cancelReservation } = {}) {
+export async function cancelForAuto(
+  env: Env,
+  { person, date, start, park, id }: { person: string; date: string; start: string; park: string; id?: string | null | undefined },
+  { cancel = cancelReservation }: { cancel?: CancelFn | undefined } = {}
+): Promise<CancelResult> {
   const p = configuredPeople(env).find((x) => x.slot === person);
   if (!p) throw new AuthError(`${person} の利用者情報が未設定です`);
   const started = Date.now();
@@ -548,7 +617,7 @@ export async function cancelForAuto(env, { person, date, start, park, id }, { ca
   try {
     return await cancel(
       { userId: p.userId, password: p.password },
-      { id, date, start, matchFacility: (facility) => parkCodeOf(facility) === park },
+      { id, date, start, matchFacility: (facility: string) => parkCodeOf(facility) === park } satisfies CancelTarget,
       { signal: controller.signal, log: (msg) => console.log(`[cancel:auto:${p.slot}] ${msg}`), retryUntil: started + 20000 }
     );
   } finally {
@@ -556,12 +625,12 @@ export async function cancelForAuto(env, { person, date, start, park, id }, { ca
   }
 }
 
-const slotText = (t) => `${t.person} ${t.date} ${t.start} ${t.facility}`;
+const slotText = (t: CancelTokenPayload): string => `${t.person} ${t.date} ${t.start} ${t.facility}`;
 
 // postback を処理して reply する(waitUntil 内。例外は全て握ってログに出す)
-async function handlePostback(env, replyToken, data, params) {
+async function handlePostback(env: Env, replyToken: string, data: string, params: unknown): Promise<void> {
   const started = Date.now();
-  const logouts = [];
+  const logouts: (() => Promise<unknown>)[] = [];
   try {
     const reply = await buildPostbackReply(env, data, {
       deferLogout: (fn) => logouts.push(fn),
@@ -574,16 +643,37 @@ async function handlePostback(env, replyToken, data, params) {
     else await replyText(env.LINE_CHANNEL_ACCESS_TOKEN, replyToken, reply.text);
     console.log(`[cancel] 返信しました (${Date.now() - started}ms)`);
     // フェーズ11: 取消できた予約は Google カレンダーからも消す(返信のあと。失敗しても次の毎時の同期で消える)
-    if (reply.calendarRemove) logouts.push(() => removeCalendarEvent(env, reply.calendarRemove.slot, reply.calendarRemove.key));
+    const remove = reply.calendarRemove;
+    if (remove) logouts.push(() => removeCalendarEvent(env, remove.slot, remove.key));
   } catch (e) {
-    console.error(`[cancel] 処理に失敗 (${Date.now() - started}ms): ${e.message}`);
+    console.error(`[cancel] 処理に失敗 (${Date.now() - started}ms): ${errorMessage(e)}`);
   }
   await Promise.allSettled(logouts.map((fn) => fn()));
 }
 
 // postback data から返信内容を決める。戻り値: { text } | { flex, text } | null(無視)
 //   params: LINE の postback.params(日付ピッカーで選んだ日 { date })。cancel: 取消の実行関数(テストで差し替える)
-export async function buildPostbackReply(env, data, { deferLogout, now = Date.now(), budgetMs = FETCH_BUDGET_MS, params = null, cancel = cancelReservation, fetchResults = null, cancelViaPi = relayCancelToPi } = {}) {
+export async function buildPostbackReply(
+  env: Env,
+  data: string,
+  {
+    deferLogout,
+    now = Date.now(),
+    budgetMs = FETCH_BUDGET_MS,
+    params = null,
+    cancel = cancelReservation,
+    fetchResults = null,
+    cancelViaPi = relayCancelToPi,
+  }: {
+    deferLogout?: DeferLogout | undefined;
+    now?: number | undefined;
+    budgetMs?: number | undefined;
+    params?: unknown;
+    cancel?: CancelFn | undefined;
+    fetchResults?: (() => Promise<SiteResult[]>) | null | undefined;
+    cancelViaPi?: typeof relayCancelToPi | null | undefined;
+  } = {}
+): Promise<PostbackReply | null> {
   if (data === POSTBACK_NO) return { text: MSG_CANCEL_DECLINED };
   // フェーズ3 「せってい」カードのボタン(除外日の追加・解除、除外枠の解除)
   if (data.startsWith(AUTO_POSTBACK_PREFIX)) {
@@ -592,10 +682,12 @@ export async function buildPostbackReply(env, data, { deferLogout, now = Date.no
   }
   // 空き通知の予約ボタン(フェーズ2)。キャンセル機能の ON/OFF とは独立
   if (data.startsWith(BOOK_POSTBACK_PREFIX)) {
-    if (!env.BOOKING_SIGNING_SECRET || !env.BOOKING_KV) return { text: MSG_BOOK.offline() };
+    if (!env.BOOKING_SIGNING_SECRET || !env.BOOKING_KV) return { text: MSG_BOOK.offline('', '') };
     const { status, payload } = await startBooking(env, data.slice(BOOK_POSTBACK_PREFIX.length));
-    const who = payload ? env[`LABEL_${payload.person}`] || payload.person || '' : '';
-    console.log(`[book] ${status}${payload ? `: ${payload.date} ${payload.startHour}時 park=${payload.park}` : ''}`);
+    // 呼び名(LABEL_A / LABEL_B)。無ければ A・B のまま
+    const label = payload?.person === 'A' ? env.LABEL_A : payload?.person === 'B' ? env.LABEL_B : undefined;
+    const who = payload ? str(label || payload.person || '') : '';
+    console.log(`[book] ${status}${payload ? `: ${str(payload.date)} ${str(payload.startHour)}時 park=${str(payload.park)}` : ''}`);
     return { text: (MSG_BOOK[status] || MSG_BOOK.error)(who, payload ? bookSlotText(payload) : '') };
   }
   if (!cancelEnabled(env)) {
@@ -659,11 +751,17 @@ export async function buildPostbackReply(env, data, { deferLogout, now = Date.no
 
 // 取消を 1 件実行して、返信の中身({ status, text, flex?, calendarRemove? })を返す。
 // LINE の「はい」(上の buildPostbackReply。30 秒枠)と、Pi 経由の /auto/cancel-line(時間の上限なし)で共用
-async function executeCancel(env, token, person, reservation, { budgetMs, retryUntilMs, deferLogout, now = Date.now(), cancel = cancelReservation }) {
+async function executeCancel(
+  env: Env,
+  token: CancelTokenPayload,
+  person: SitePerson,
+  reservation: CancelReservationRef,
+  { budgetMs, retryUntilMs, deferLogout, now = Date.now(), cancel = cancelReservation }: { budgetMs: number; retryUntilMs: number; deferLogout: DeferLogout | undefined; now?: number | undefined; cancel?: CancelFn | undefined }
+): Promise<PostbackReply & { status: string }> {
   const started = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), budgetMs);
-  let result;
+  let result: { status: CancelResult['status'] | 'not_sent' };
   try {
     result = await cancel(
       { userId: person.userId, password: person.password },
@@ -672,7 +770,7 @@ async function executeCancel(env, token, person, reservation, { budgetMs, retryU
     );
   } catch (e) {
     const kind = e instanceof AuthError ? '認証エラー' : controller.signal.aborted ? 'タイムアウト' : 'エラー';
-    console.error(`[cancel] 取消に失敗(${kind}): ${e.message}`);
+    console.error(`[cancel] 取消に失敗(${kind}): ${errorMessage(e)}`);
     // 例外になるのはログイン〜一覧の段階だけ(取消 POST の失敗は unknown で返る)= 取消は送っていない
     result = { status: 'not_sent' };
   } finally {
@@ -688,7 +786,7 @@ async function executeCancel(env, token, person, reservation, { budgetMs, retryU
     try {
       await addExcludedSlots(env, [{ facility: token.facility, date: token.date, start: token.start, end: token.end, reason: 'cancel' }], now);
     } catch (e) {
-      console.error(`[auto] 除外枠の登録に失敗(取消自体は成功): ${e.message}`);
+      console.error(`[auto] 除外枠の登録に失敗(取消自体は成功): ${errorMessage(e)}`);
     }
   }
   return {
@@ -706,9 +804,13 @@ async function executeCancel(env, token, person, reservation, { budgetMs, retryU
 // 戻り値 { status, reply: { text, flex? } | null }。reply が null のときは何も送らない(署名不正)。カレンダーの削除とログアウトは after で返す
 const PI_CANCEL_BUDGET_MS = 100000;
 const PI_CANCEL_RETRY_UNTIL_MS = 60000;
-export async function cancelForLine(env, data, { now = Date.now(), cancel = cancelReservation } = {}) {
+export async function cancelForLine(
+  env: Env,
+  data: unknown,
+  { now = Date.now(), cancel = cancelReservation }: { now?: number | undefined; cancel?: CancelFn | undefined } = {}
+): Promise<{ status: string; reply: { text: string; flex?: FlexMessage } | null; after: (() => Promise<unknown>)[] }> {
   if (!cancelEnabled(env)) return { status: 'disabled', reply: { text: MSG_CANCEL_DISABLED }, after: [] };
-  const token = await verifyCancelToken(env.BOOKING_SIGNING_SECRET, String(data || ''), now);
+  const token = await verifyCancelToken(env.BOOKING_SIGNING_SECRET, str(data || ''), now);
   if (!token || token.kind !== 'y') {
     console.warn('[cancel] /auto/cancel-line: 署名不正のため無視しました');
     return { status: 'invalid', reply: null, after: [] };
@@ -717,7 +819,7 @@ export async function cancelForLine(env, data, { now = Date.now(), cancel = canc
   const person = configuredPeople(env).find((p) => p.slot === token.person);
   if (!person) return { status: 'disabled', reply: { text: MSG_CANCEL_DISABLED }, after: [] };
   const reservation = { id: token.id, date: token.date, start: token.start, end: token.end, facility: token.facility };
-  const after = [];
+  const after: (() => Promise<unknown>)[] = [];
   const r = await executeCancel(env, token, person, reservation, {
     budgetMs: PI_CANCEL_BUDGET_MS,
     retryUntilMs: PI_CANCEL_RETRY_UNTIL_MS,
@@ -725,6 +827,7 @@ export async function cancelForLine(env, data, { now = Date.now(), cancel = canc
     now,
     cancel,
   });
-  if (r.calendarRemove) after.push(() => removeCalendarEvent(env, r.calendarRemove.slot, r.calendarRemove.key));
+  const remove = r.calendarRemove;
+  if (remove) after.push(() => removeCalendarEvent(env, remove.slot, remove.key));
   return { status: r.status, reply: { text: r.text, ...(r.flex ? { flex: r.flex } : {}) }, after };
 }

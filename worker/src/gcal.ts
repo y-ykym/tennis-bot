@@ -19,6 +19,23 @@
 //   - ログに鍵・トークン・予定の中身(タイトル等)を出さない。回数と所要時間だけ
 // ============================================================
 
+import { isUnknownArray, parseJson, prop, str } from './guard.ts';
+import type { Env, Log } from './types.ts';
+
+interface GcalOptions {
+  fetchFn?: typeof fetch | undefined;
+  log?: Log | undefined;
+}
+
+// Google カレンダーの操作(createGcalClient の戻り値)。予定の中身は使う側(calendar-sync.ts)で確かめる
+export interface GcalClient {
+  readonly calls: number; // Google への通信回数
+  listBotEvents(calendarId: string, range?: { timeMin?: string | undefined; timeMax?: string | undefined; key?: string | undefined }): Promise<unknown[]>;
+  insert(calendarId: string, body: unknown): Promise<unknown>;
+  patch(calendarId: string, id: string, body: unknown): Promise<unknown>;
+  remove(calendarId: string, id: string): Promise<boolean>;
+}
+
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const API_BASE = 'https://www.googleapis.com/calendar/v3';
 // 予定の読み書きだけ(カレンダーの共有設定などには触れない最小の権限)
@@ -34,7 +51,9 @@ export const BOT_MARK_VALUE = '1';
 export const BOT_ID_KEY = 'tennisBotKey';
 
 export class GcalError extends Error {
-  constructor(message, { status = 0, path = '' } = {}) {
+  status: number;
+  path: string;
+  constructor(message: string, { status = 0, path = '' }: { status?: number; path?: string } = {}) {
     super(message);
     this.name = 'GcalError';
     this.status = status;
@@ -42,13 +61,13 @@ export class GcalError extends Error {
   }
 }
 // 認証・権限の問題か(鍵違い・未共有・カレンダー ID 違い)。一時的なエラー(5xx・タイムアウト)とは分けて扱う
-export const isGcalAuthError = (e) => e instanceof GcalError && [401, 403, 404].includes(e.status);
+export const isGcalAuthError = (e: unknown): boolean => e instanceof GcalError && [401, 403, 404].includes(e.status);
 
-const b64u = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const b64uJson = (obj) => b64u(new TextEncoder().encode(JSON.stringify(obj)));
+const b64u = (bytes: Uint8Array): string => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64uJson = (obj: unknown): string => b64u(new TextEncoder().encode(JSON.stringify(obj)));
 
 // PEM("-----BEGIN PRIVATE KEY-----" … )を DER(バイト列)に。Secret に "\n" のまま入っていても実際の改行でも読める
-export function pemToDer(pem) {
+export function pemToDer(pem: string | undefined): Uint8Array<ArrayBuffer> {
   const body = String(pem || '')
     .replace(/\\n/g, '\n')
     .replace(/-----BEGIN [^-]+-----/g, '')
@@ -60,7 +79,7 @@ export function pemToDer(pem) {
 }
 
 // サービスアカウントの JWT(RS256)。{ iss, scope, aud, iat, exp } に署名する
-export async function createJwt({ clientEmail, privateKey, scope = SCOPE, now = Date.now(), ttlSec = 3600 }) {
+export async function createJwt({ clientEmail, privateKey, scope = SCOPE, now = Date.now(), ttlSec = 3600 }: { clientEmail: string | undefined; privateKey: string | undefined; scope?: string; now?: number; ttlSec?: number }): Promise<string> {
   if (!clientEmail) throw new GcalError('GCAL_CLIENT_EMAIL が未設定です');
   const iat = Math.floor(now / 1000);
   const header = b64uJson({ alg: 'RS256', typ: 'JWT' });
@@ -71,12 +90,12 @@ export async function createJwt({ clientEmail, privateKey, scope = SCOPE, now = 
 }
 
 // isolate 内のトークンの控え(鍵のメールが変わったら捨てる)
-let tokenCache = { email: '', token: '', exp: 0 };
-export function resetTokenCache() {
+let tokenCache: { email: string | undefined; token: string; exp: number } = { email: '', token: '', exp: 0 };
+export function resetTokenCache(): void {
   tokenCache = { email: '', token: '', exp: 0 };
 }
 
-export async function fetchAccessToken(env, { fetchFn = globalThis.fetch, now = Date.now() } = {}) {
+export async function fetchAccessToken(env: Env, { fetchFn = globalThis.fetch, now = Date.now() }: { fetchFn?: typeof fetch | undefined; now?: number } = {}): Promise<{ token: string; cached: boolean }> {
   if (tokenCache.token && tokenCache.email === env.GCAL_CLIENT_EMAIL && tokenCache.exp - TOKEN_MARGIN_MS > now) {
     return { token: tokenCache.token, cached: true };
   }
@@ -88,48 +107,53 @@ export async function fetchAccessToken(env, { fetchFn = globalThis.fetch, now = 
     body: body.toString(),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok || !json.access_token) {
+  const json: unknown = await res.json().catch(() => ({}));
+  const accessToken = prop(json, 'access_token');
+  if (!res.ok || !accessToken) {
     // 鍵が違う・メールが違うときは 400 invalid_grant / 401。権限の問題として扱う
-    throw new GcalError(`トークン取得に失敗: HTTP ${res.status} ${json.error || ''}`.trim(), { status: res.status === 400 ? 401 : res.status, path: 'token' });
+    throw new GcalError(`トークン取得に失敗: HTTP ${res.status} ${str(prop(json, 'error') || '')}`.trim(), { status: res.status === 400 ? 401 : res.status, path: 'token' });
   }
-  tokenCache = { email: env.GCAL_CLIENT_EMAIL, token: json.access_token, exp: now + (Number(json.expires_in) || 3600) * 1000 };
-  return { token: json.access_token, cached: false };
+  // トークンが文字列でなければ使えない(応答の形が変わっている)
+  if (typeof accessToken !== 'string') throw new GcalError('トークン取得に失敗: 応答のトークンが文字列ではありません', { path: 'token' });
+  tokenCache = { email: env.GCAL_CLIENT_EMAIL, token: accessToken, exp: now + (Number(prop(json, 'expires_in')) || 3600) * 1000 };
+  return { token: accessToken, cached: false };
 }
 
-export function createGcalClient(env, { fetchFn = globalThis.fetch, now = Date.now, log = () => {} } = {}) {
+export function createGcalClient(env: Env, { fetchFn = globalThis.fetch, now = Date.now, log = () => {} }: GcalOptions & { now?: (() => number) | undefined } = {}): GcalClient {
   const state = { calls: 0 };
 
-  async function request(method, path, { query, body } = {}) {
+  async function request(method: string, path: string, { query, body }: { query?: Record<string, unknown>; body?: unknown } = {}): Promise<unknown> {
     const { token, cached } = await fetchAccessToken(env, { fetchFn, now: now() });
     if (!cached) state.calls += 1;
     const url = new URL(`${API_BASE}${path}`);
-    for (const [k, v] of Object.entries(query || {})) if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
+    for (const [k, v] of Object.entries(query || {})) if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, str(v));
     const started = Date.now();
     state.calls += 1;
     const res = await fetchFn(url.toString(), {
       method,
       headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
+      ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     log(`${method} ${path.replace(/\/calendars\/[^/]+/, '/calendars/…').replace(/\/events\/[^/?]+/, '/events/…')} → ${res.status} (${Date.now() - started}ms)`);
     if (res.status === 204) return null;
     const text = await res.text();
-    let json = null;
+    let json: unknown = null;
     try {
-      json = text ? JSON.parse(text) : null;
+      json = text ? parseJson(text) : null;
     } catch {
       json = null;
     }
     if (!res.ok) {
-      const reason = json?.error?.errors?.[0]?.reason || json?.error?.status || '';
+      const error = prop(json, 'error');
+      const errors = prop(error, 'errors');
+      const reason = str(prop(isUnknownArray(errors) ? errors[0] : undefined, 'reason') || prop(error, 'status') || '');
       throw new GcalError(`Google Calendar HTTP ${res.status}${reason ? ` ${reason}` : ''}`, { status: res.status, path });
     }
     return json;
   }
 
-  const calPath = (calendarId) => `/calendars/${encodeURIComponent(calendarId)}/events`;
+  const calPath = (calendarId: string): string => `/calendars/${encodeURIComponent(calendarId)}/events`;
 
   return {
     get calls() {
@@ -137,8 +161,8 @@ export function createGcalClient(env, { fetchFn = globalThis.fetch, now = Date.n
     },
     // ボットが作った予定の一覧。timeMin/timeMax は ISO 文字列(省略可)。key を渡すとその 1 件(重複していれば複数)だけ
     async listBotEvents(calendarId, { timeMin, timeMax, key } = {}) {
-      const items = [];
-      let pageToken;
+      const items: unknown[] = [];
+      let pageToken: unknown;
       for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
         const json = await request('GET', calPath(calendarId), {
           query: {
@@ -151,8 +175,9 @@ export function createGcalClient(env, { fetchFn = globalThis.fetch, now = Date.n
             pageToken,
           },
         });
-        for (const it of json?.items || []) items.push(it);
-        pageToken = json?.nextPageToken;
+        const list = prop(json, 'items');
+        for (const it of isUnknownArray(list) ? list : []) items.push(it);
+        pageToken = prop(json, 'nextPageToken');
         if (!pageToken) break;
       }
       return items;

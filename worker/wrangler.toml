@@ -5,7 +5,7 @@
 # ローカル開発(`npm run dev`)では、同じキー名を worker/.dev.vars に書くと自動で読み込まれる。
 
 name = "tennis-reservation-bot"
-main = "src/index.js"
+main = "src/index.ts"
 # インストール済み workerd(1.20260831)が対応する最新日付。Node互換フラグは不要(標準fetch/Web Cryptoのみ使用)
 compatibility_date = "2026-08-31"
 
@@ -17,9 +17,9 @@ workers_dev = true
 enabled = true
 
 # フェーズ2 予約支援の玄関で使う KV(自宅 PC の現在の URL を TTL 付きで保存)。
-# フェーズ3 では 除外日・除外枠(auto_exclusions)もここに置く(src/auto.js)。
-# フェーズ10 では 通知済みイベントの控え(tb_event_notify)もここに置く(src/event-notify.js。書き込みは週 2 回)。Pi の生存は KV に書かず、Pi の /auto/status を直接聞く
-# フェーズ11 では 同期の失敗の記録(calendar_sync_state)だけ(src/calendar-sync.js。失敗が始まった・知らせた・直った、の 3 回だけ書く。普段は書かない)
+# フェーズ3 では 除外日・除外枠(auto_exclusions)もここに置く(src/auto.ts)。
+# フェーズ10 では 通知済みイベントの控え(tb_event_notify)もここに置く(src/event-notify.ts。書き込みは週 2 回)。Pi の生存は KV に書かず、Pi の /auto/status を直接聞く
+# フェーズ11 では 同期の失敗の記録(calendar_sync_state)だけ(src/calendar-sync.ts。失敗が始まった・知らせた・直った、の 3 回だけ書く。普段は書かない)
 # (KV の書き込みは無料枠 1 日 1,000 回。URL 登録の 360 回/日・監視の 24 回/日と合わせて超えないようにする。
 #  上限に当たると日本時間の翌朝 9 時=UTC 0 時のリセットまで書けない)。
 # 初回: `npx wrangler kv namespace create BOOKING_KV` を実行し、表示された id を下に書く
@@ -31,7 +31,7 @@ id = "97e0d8dae665476797bae9dc168c560b"
 # "0" にして deploy すればボタンは消え、押されても無視する(既に配られたカードのボタンも無効になる)
 [vars]
 CANCEL_ENABLED = "1"
-# フェーズ11 Google カレンダー同期(src/calendar-sync.js)。
+# フェーズ11 Google カレンダー同期(src/calendar-sync.ts)。
 #   "on"  = 毎時 0 分と予約・キャンセルの直後に A・B の予定を各自の Google カレンダーへ同期
 #   "dry" = やることをログ(と /auto/calendar-sync の結果)に出すだけでカレンダーに触らない(初回の確認用。Pi の booking/pc/calendar-sync.sh --dry で見る)
 #   "off" = 何もしない(カレンダーの予定は残る)
@@ -39,12 +39,12 @@ CANCEL_ENABLED = "1"
 CALENDAR_SYNC = "on"
 
 # cron は UTC で書く(JST = UTC+9)。同じ時刻に複数の cron が当たっても、それぞれ別々に呼ばれる
-# (例: 毎日 0:00 UTC は 2 本とも発火する)。どれが呼ばれたかは src/index.js の scheduled() が event.cron で振り分ける。
-#   0 * * * *   毎時 0 分     = 自宅の予約サーバー(Pi)の生存監視 + 自動予約が働いているか + LINE の通数(異常のときだけ LINE に知らせる、復帰も)。src/monitor.js
-#                               + フェーズ11 Google カレンダー同期(A・B の都の予約 + テニスベアを各自のカレンダーへ)。src/calendar-sync.js
+# (例: 毎日 0:00 UTC は 2 本とも発火する)。どれが呼ばれたかは src/index.ts の scheduled() が event.cron で振り分ける。
+#   0 * * * *   毎時 0 分     = 自宅の予約サーバー(Pi)の生存監視 + 自動予約が働いているか + LINE の通数(異常のときだけ LINE に知らせる、復帰も)。src/monitor.ts
+#                               + フェーズ11 Google カレンダー同期(A・B の都の予約 + テニスベアを各自のカレンダーへ)。src/calendar-sync.ts
 #               (毎月 1 日 9:00 JST の「点検のお知らせ」は 2026-11-01 にやめた。中身を上の監視が毎時見るようにしたため)
-#   0 0 * * *   毎日 9:00 JST  = フェーズ4 ペナルティ予告アラート(今日 23:59 までにキャンセルすれば無料の予約)。src/penalty-alert.js
+#   0 0 * * *   毎日 9:00 JST  = フェーズ4 ペナルティ予告アラート(今日 23:59 までにキャンセルすれば無料の予約)。src/penalty-alert.ts
 #   35 14 * * * 毎日 23:35 JST = 同上の最終確認(自動予約が +4 日の枠を取らなくなる時刻 = 対象がこれ以上増えない時刻)
-#   0 11 * * 1,4 月・木 20:00 JST = フェーズ10 テニスベアの新着イベント通知(近くの 6 コート・土日祝・初中級)。src/event-notify.js
+#   0 11 * * 1,4 月・木 20:00 JST = フェーズ10 テニスベアの新着イベント通知(近くの 6 コート・土日祝・初中級)。src/event-notify.ts
 [triggers]
 crons = ["0 * * * *", "0 0 * * *", "35 14 * * *", "0 11 * * 1,4"]

@@ -449,7 +449,7 @@ reserve.js をマウス移動・1文字ずつ入力・操作間の小休止を�
      それ以外は confirm `e410080`「選択した施設予約申込みをキャンセルしますか？」
   2. `selectCancel[N] = "1"`(1件だけのときは `selectCancel` が単独要素になるので `.length` が undefined の分岐あり)
   3. `pageNo = cancelPageNo` にして `doAction(form1, gRsvWCancelRsvAction)` = `POST /web/rsvWCancelRsvAction.do`(素の `form.submit()`)
-- したがって HTTP 直叩き(フェーズ1.5 の `worker/src/site.js` 方式)でも、Playwright でもキャンセルは技術的に可能。
+- したがって HTTP 直叩き(フェーズ1.5 の `worker/src/site.ts` 方式)でも、Playwright でもキャンセルは技術的に可能。
   取消の POST 後は確認画面を挟まず **即時に取消完了画面** になる(下記)
 
 ## 取消画面(`prwha1000.jsp`)の hidden 一覧(2026-09-06 時点、予約2件)
@@ -492,7 +492,7 @@ reserve.js をマウス移動・1文字ずつ入力・操作間の小休止を�
 
 ### 実装への示唆
 
-- **ブラウザ不要**。フェーズ1.5 の Worker(`worker/src/site.js`)の「ログイン → `rsvWGetCancelRsvDataAction.do` で一覧取得」に、
+- **ブラウザ不要**。フェーズ1.5 の Worker(`worker/src/site.ts`)の「ログイン → `rsvWGetCancelRsvDataAction.do` で一覧取得」に、
   「行 index を決めて form1 一式 + `selectCancel[N]=1` を `rsvWCancelRsvAction.do` に POST → 応答が `prwga4000.jsp` なら成功」を足すだけで成立する
 - 成功判定は応答 HTML の `<!-- prwga4000.jsp -->` コメント(または本文「予約の取消が完了しました。」)。失敗時は一覧(`prwha1000.jsp`)や
   エラー画面に戻ると推定(未確認)。応答が完了画面でなければ「取消できていない可能性」として人間に確認を促す
@@ -530,7 +530,7 @@ reserve.js をマウス移動・1文字ずつ入力・操作間の小休止を�
 
 1 件の主なフィールド(実測):
 
-| フィールド | 例 | Worker での扱い(`worker/src/tennisbear.js`) |
+| フィールド | 例 | Worker での扱い(`worker/src/tennisbear.ts`) |
 |---|---|---|
 | `id` | `1621297` | 文字列にして保持(イベント URL `/event/<id>`) |
 | `eventTitle` | `ストローク多め練` | 行の見出し(`🐻 ` を付ける) |
@@ -768,7 +768,7 @@ selectEventName / selectApplyNum / fieldCnt` に値を入れ、`availableTZoneNo
 - **実際の予約**: 予約支援サーバーの `/book`(LINE の「よやく」ボタンと同じ入口。署名付きトークンを Pi の中で作って POST)で 猿江 11/27(金) 9:00〜11:00 を予約 → **成立**(2,600 円)。
   ブラウザのセッションが検索していたのは大島(1160)だけで、猿江の hidden は外で取ったもの。ログ: 「先取りで省略: ログイン画面・検索」、枠選択まで 16.0 秒
   (ログイン・週データ・枠選択の 3 往復)・確認画面 24.9 秒・完了 36.3 秒。reCAPTCHA v2 は出ず
-- 直後に `worker/src/site.js` の `cancelReservation` を Pi のコンテナで動かして取消 → 成功。一覧は 4 件に戻り、11/27 の予約は 0 件(14:23)
+- 直後に `worker/src/site.ts` の `cancelReservation` を Pi のコンテナで動かして取消 → 成功。一覧は 4 件に戻り、11/27 の予約は 0 件(14:23)
 - 残: 自動予約の経路(週データを取らない)での成立は、次の自動予約のログで確認する(「先取りで省略: ログイン画面・検索・週データ」になるはず)
 
 ## 6. 一覧 Ajax の「形が想定外」は、セッションが切れたのではなく都サイトの一時的な失敗(2026-11-21 18:07〜18:20、Mac から匿名 HTTP)

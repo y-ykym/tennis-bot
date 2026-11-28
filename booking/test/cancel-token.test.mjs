@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { signCancelToken, verifyCancelToken } from '../src/cancel-token.js';
-import { signCancelToken as workerSign, verifyCancelToken as workerVerify } from '../../worker/src/cancel-token.js';
+import { signCancelToken as workerSign, verifyCancelToken as workerVerify } from '../../worker/src/cancel-token.ts';
 
 const SECRET = 'test-signing-secret';
 const NOW = Date.parse('2026-09-14T03:00:00Z');

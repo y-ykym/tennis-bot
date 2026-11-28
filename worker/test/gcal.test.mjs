@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, createVerify } from 'node:crypto';
-import { createJwt, pemToDer, fetchAccessToken, resetTokenCache, createGcalClient, GcalError, isGcalAuthError, SCOPE } from '../src/gcal.js';
+import { createJwt, pemToDer, fetchAccessToken, resetTokenCache, createGcalClient, GcalError, isGcalAuthError, SCOPE } from '../src/gcal.ts';
 
 // テスト用の鍵(毎回作る。本物の鍵は使わない)
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });

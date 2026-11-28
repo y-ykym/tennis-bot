@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseReservations, buildCancelForm, isCancelDone, fetchReservations, cancelReservation } from '../src/site.js';
+import { parseReservations, buildCancelForm, isCancelDone, fetchReservations, cancelReservation } from '../src/site.ts';
 
 // 実機の「予約の確認・取消画面」(2026-09-02)を、氏名・利用者番号・予約番号をダミーに置換して保存したもの
 const html = readFileSync(new URL('./fixtures/reservation-list.html', import.meta.url), 'utf8');
@@ -106,7 +106,7 @@ test('fetch: ログイン後に全体の上限で打ち切られたら、ログ�
 });
 
 
-// テスト用の Shift_JIS 変換(site.js は応答を Shift_JIS として読むため)。TextDecoder の逆引き表を作る
+// テスト用の Shift_JIS 変換(site.ts は応答を Shift_JIS として読むため)。TextDecoder の逆引き表を作る
 let sjisTable = null;
 function toSjis(str) {
   if (!sjisTable) {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ============================================================
-// 予約サイトへのログインと予約一覧の取得を、Worker と同じコード(src/site.js)で
+// 予約サイトへのログインと予約一覧の取得を、Worker と同じコード(src/site.ts)で
 // ローカルから試すスクリプト。Secrets 登録前の確認や、パスワード変更後の疎通確認に使う。
 // 読み取りのみ(キャンセル等の書き込みはしない)。
 //
@@ -8,9 +8,9 @@
 //   read -s SITE_PASS && export SITE_PASS
 //   SITE_USER=<利用者番号> node scripts/probe-site.mjs
 // ============================================================
-import { fetchReservations } from '../src/site.js';
-import { formatReply } from '../src/format.js';
-import { buildReservationFlex } from '../src/flex.js';
+import { fetchReservations } from '../src/site.ts';
+import { formatReply } from '../src/format.ts';
+import { buildReservationFlex } from '../src/flex.ts';
 
 const userId = process.env.SITE_USER;
 const password = process.env.SITE_PASS;

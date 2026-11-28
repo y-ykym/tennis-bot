@@ -1,0 +1,11 @@
+{
+  // Worker(Cloudflare Workers)用の型チェックの設定。決まりはリポジトリ直下の tsconfig.json と同じ(いちばん厳しい設定)。
+  // 違うのは「動く場所」だけ: Node ではなく Workers なので、Node の型の代わりに Workers の型(fetch・KV・Cron など)を読む。
+  // 実行: リポジトリ直下で npm run typecheck(直下の tsconfig.json とこのファイルの両方を見る)
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["es2023"],
+    "types": ["@cloudflare/workers-types"]
+  },
+  "include": ["src/**/*.ts", "../lib/japanese-holidays.d.ts"]
+}

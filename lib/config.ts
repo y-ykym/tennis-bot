@@ -92,7 +92,7 @@ const AUTO_BOOKING = {
     { FROM: '20:00', TO: '24:00', POLL_INTERVAL_MS: 30 * 1000 },
   ] satisfies PollScheduleRow[],
   // Pi の最後の照会がこの時間以内なら「自動予約は生きている」とみなす(Worker が Pi の /auto/status を直接聞いて判定。Actions が通知を絞る条件)。
-  // 最も広い 10 分間隔(2〜7 時) + 照会の所要でも切れないよう 12 分(worker/src/auto.js の ALIVE_WITHIN_MS と同じ値。
+  // 最も広い 10 分間隔(2〜7 時) + 照会の所要でも切れないよう 12 分(worker/src/auto.ts の ALIVE_WITHIN_MS と同じ値。
   // 2026-11-01 に 5 分 → 12 分。Pi が止まってから Actions が受け皿に回るまでの遅れも 12 分になる)
   ALIVE_WITHIN_MS: 12 * 60 * 1000,
 };

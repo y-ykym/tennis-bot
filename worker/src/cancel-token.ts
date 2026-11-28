@@ -14,23 +14,55 @@
 //   (「時間切れです」と案内するため)。
 // ============================================================
 
+import type { Person } from './types.ts';
+
+// トークンの中身。kind: 'c' = 一覧カードの「キャンセル」、'y' = 確認カードの「はい」
+export interface CancelTokenInput {
+  kind: 'c' | 'y';
+  person: Person;
+  id: string; // 予約番号
+  date: string; // "YYYY-MM-DD"
+  start: string; // "HH:MM"
+  end: string; // "HH:MM"
+  facility: string;
+  penaltyDay?: number | string | null; // 一覧から取れなかったときは無い('' でもよい)
+  exp: number; // 期限(unix 秒)
+}
+
+// 検証を通ったトークンの中身(期限切れなら expired: true)
+export interface CancelTokenPayload {
+  kind: 'c' | 'y';
+  person: Person;
+  id: string;
+  date: string;
+  start: string;
+  end: string;
+  facility: string;
+  penaltyDay: number | null;
+  exp: number;
+  expired: boolean;
+}
+
+const isKind = (v: unknown): v is 'c' | 'y' => v === 'c' || v === 'y';
+const isPerson = (v: unknown): v is Person => v === 'A' || v === 'B';
+
 const SEP = '|';
 const SIG_BYTES = 16;
 
 const enc = new TextEncoder();
 
-function b64u(bytes) {
+function b64u(bytes: Uint8Array): string {
   let bin = '';
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-async function hmac(secret, data) {
+async function hmac(secret: string, data: string): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(data)));
 }
 
-function safeEqual(a, b) {
+function safeEqual(a: string, b: string): boolean {
   const x = enc.encode(a);
   const y = enc.encode(b);
   let diff = x.length ^ y.length;
@@ -38,16 +70,16 @@ function safeEqual(a, b) {
   return diff === 0;
 }
 
-const compact = (s) => String(s).replace(/[-:]/g, ''); // "2026-09-18" → "20260918", "17:00" → "1700"
-const expandDate = (s) => `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
-const expandTime = (s) => `${s.slice(0, 2)}:${s.slice(2, 4)}`;
+const compact = (s: string): string => String(s).replace(/[-:]/g, ''); // "2026-09-18" → "20260918", "17:00" → "1700"
+const expandDate = (s: string): string => `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+const expandTime = (s: string): string => `${s.slice(0, 2)}:${s.slice(2, 4)}`;
 
 // payload = { kind:'c'|'y', person:'A'|'B', id, date:'YYYY-MM-DD', start:'HH:MM', end:'HH:MM', facility, penaltyDay, exp(unix秒) }
-export async function signCancelToken(secret, payload) {
+export async function signCancelToken(secret: string | undefined, payload: CancelTokenInput): Promise<string> {
   if (!secret) throw new Error('署名鍵が未設定です');
   const { kind, person, id, date, start, end, facility, penaltyDay, exp } = payload;
-  if (!['c', 'y'].includes(kind)) throw new Error('kind が不正です');
-  if (!['A', 'B'].includes(person)) throw new Error('person が不正です');
+  if (!isKind(kind)) throw new Error('kind が不正です');
+  if (!isPerson(person)) throw new Error('person が不正です');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) {
     throw new Error('日付・時刻の形式が不正です');
   }
@@ -63,7 +95,7 @@ export async function signCancelToken(secret, payload) {
 }
 
 // 戻り値: 署名不正・形式不正 → null。正しければ payload(期限切れなら expired: true)
-export async function verifyCancelToken(secret, token, now = Date.now()) {
+export async function verifyCancelToken(secret: string | undefined, token: unknown, now: number = Date.now()): Promise<CancelTokenPayload | null> {
   if (!secret || typeof token !== 'string') return null;
   const dot = token.lastIndexOf('.');
   if (dot < 0) return null;
@@ -72,9 +104,12 @@ export async function verifyCancelToken(secret, token, now = Date.now()) {
   const expected = b64u((await hmac(secret, body)).slice(0, SIG_BYTES));
   if (!safeEqual(expected, sig)) return null;
   const f = body.split(SEP);
-  if (f.length !== 9) return null;
   const [kind, person, id, date, start, end, facility, penaltyDay, exp] = f;
-  if (!['c', 'y'].includes(kind) || !['A', 'B'].includes(person)) return null;
+  if (f.length !== 9) return null;
+  // 9 個あることは上で見たが、型の上でも「全部ある」と分かるようにここで確かめる
+  if (kind === undefined || person === undefined || id === undefined || date === undefined || start === undefined || end === undefined) return null;
+  if (facility === undefined || penaltyDay === undefined || exp === undefined) return null;
+  if (!isKind(kind) || !isPerson(person)) return null;
   if (!/^\d{8}$/.test(date) || !/^\d{4}$/.test(start) || !/^\d{4}$/.test(end) || !/^\d+$/.test(exp)) return null;
   return {
     kind,
@@ -92,10 +127,10 @@ export async function verifyCancelToken(secret, token, now = Date.now()) {
 
 // サイトの取消ボタン(prwha1000.js の rsvcancel)と同じ判定: 利用日 <= 今日 + penaltyday 日 ならペナルティ対象。
 // 日付だけで比較する(時刻は見ない)。today は JST の "YYYY-MM-DD"
-export function penaltyApplies(dateIso, penaltyDay, todayIso) {
+export function penaltyApplies(dateIso: string | null | undefined, penaltyDay: number | string | null | undefined, todayIso: string | null | undefined): boolean {
   if (!dateIso || penaltyDay == null || !todayIso) return false;
-  const toUtc = (iso) => {
-    const [y, m, d] = iso.split('-').map(Number);
+  const toUtc = (iso: string): number => {
+    const [y = NaN, m = NaN, d = NaN] = iso.split('-').map(Number);
     return Date.UTC(y, m - 1, d);
   };
   const limit = toUtc(todayIso) + Number(penaltyDay) * 86400000;

@@ -1,5 +1,5 @@
 // ============================================================
-// 「せってい」への返信カード(bot の設定メニュー)。flex.js と同じ配色・部品の考え方
+// 「せってい」への返信カード(bot の設定メニュー)。flex.ts と同じ配色・部品の考え方
 //
 //   2026-09-25 まで合言葉は「じどう」で、除外日・除外枠の一覧が主だった。中身は bot の設定全般
 //   (自動予約の ON/OFF・空き通知カードの ON/OFF・除外日・除外枠)なので、合言葉を「せってい」にし、
@@ -34,7 +34,70 @@
 //   「追加枠」の「＋ 追加」で日を選ぶと、時間帯とコートを選ぶカード(buildPickFlex)が返り、押して ✓ を付けて「決定」で確定する
 // ============================================================
 
-// スイッチのボタンが送る合言葉(auto.js の AUTO_ON_TEXT ほかと同じ値。auto.js → auto-flex.js の一方向 import を保つため、ここにも書く)
+import type { Action, FlexBox, FlexComponent, FlexMessage, FlexText, TextExtra } from './types.ts';
+
+// スイッチの表示に使う状態(auto.ts の autoStatus の結果に、LINE のスイッチ 2 つを足したもの)
+export interface SwitchStatus {
+  enabled?: boolean | undefined; // 自動予約のスイッチ。false = LINE で OFF にした
+  notifyEnabled?: boolean | undefined; // 空き通知カードのスイッチ。false = OFF
+  alive?: boolean | undefined;
+  active?: boolean | undefined;
+  mode?: string | null | undefined;
+  lastSeenAt?: number | null | undefined;
+}
+// スイッチ 1 つの見せ方(on: スイッチが ON か。detail: 状態の説明。color: 説明の色)
+interface SwitchView {
+  on: boolean;
+  detail: string;
+  color: string;
+}
+// 除外日の 1 行
+export interface DateRow {
+  date: string;
+  removeData: string; // 「解除」ボタンの postback data
+}
+// 除外枠・追加枠の 1 行
+export interface SlotRow {
+  date: string;
+  start: string;
+  end?: string | null | undefined;
+  facility?: string | null | undefined;
+  penalty?: boolean | undefined; // 追加枠だけ: 利用日がペナルティ期間
+  removeData: string;
+}
+// 「せってい」カードの中身
+export interface SettingsModel {
+  status: SwitchStatus;
+  dates: DateRow[];
+  slots: SlotRow[];
+  allowSlots?: SlotRow[] | undefined;
+  addData: string; // 除外日の日付ピッカーの postback data
+  addSlotData?: string | null | undefined; // 追加枠の日付ピッカーの postback data
+  today: string;
+  maxDate: string;
+  note?: string | null | undefined;
+}
+// 時間帯の 1 行。blocked = 既に予約がある時間帯(押せないので data は無い)
+export type HourRow = { hour: number; label: string; selected: boolean; blocked?: false; data: string } | { hour: number; label: string; selected: false; blocked: true; data: null };
+// コートの 1 行
+export interface ParkRow {
+  park: string;
+  name: string;
+  selected: boolean;
+  data: string;
+}
+// 時間帯とコートを選ぶカードの中身
+export interface PickModel {
+  date: string;
+  penalty: boolean;
+  hours: HourRow[];
+  parks: ParkRow[];
+  count: number;
+  confirmData?: string | null | undefined;
+  warn?: string | null | undefined;
+}
+
+// スイッチのボタンが送る合言葉(auto.ts の AUTO_ON_TEXT ほかと同じ値。auto.ts → auto-flex.ts の一方向 import を保つため、ここにも書く)
 const AUTO_ON_TEXT = 'じどうおん';
 const AUTO_OFF_TEXT = 'じどうおふ';
 const NOTIFY_ON_TEXT = 'つうちおん';
@@ -55,17 +118,19 @@ const COLOR_NOTE_FG = '#065F46';
 const MAX_ROWS = 15;
 const DOW = ['日', '月', '火', '水', '木', '金', '土'];
 
-const text = (str, extra = {}) => ({ type: 'text', text: String(str), ...extra });
-function fmtDate(iso) {
+const text = (str: unknown, extra: TextExtra = {}): FlexText => ({ type: 'text', text: String(str), ...extra });
+function fmtDate(iso: string): string {
   const [y, m, d] = iso.split('-').map(Number);
-  return `${m}/${d}(${DOW[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]})`;
+  // 欠けた部分は NaN として計算する(JavaScript が undefined を数値にしたときと同じ結果)
+  return `${m}/${d}(${DOW[new Date(Date.UTC(y ?? NaN, (m ?? NaN) - 1, d ?? NaN)).getUTCDay()]})`;
 }
-const fmtTime = (hhmm) => String(hhmm).replace(/^0/, '');
-const jstHHMM = (ms) => new Date(ms + 9 * 3600 * 1000).toISOString().slice(11, 16);
+const fmtTime = (hhmm: string): string => String(hhmm).replace(/^0/, '');
+// Number(ms): null は 0、undefined は NaN として計算する(JavaScript が足し算でするのと同じ)
+const jstHHMM = (ms: number | null | undefined): string => new Date(Number(ms) + 9 * 3600 * 1000).toISOString().slice(11, 16);
 
 // 自動予約の行。スイッチ(LINE で切り替えられる)と、Pi の実際の状態(情報)を分けて出す
 //   on: スイッチが ON か。detail: Pi の状態の説明。color: その説明の色(予約できる状態なら緑、そうでなければ赤)
-export function autoSwitchView(status) {
+export function autoSwitchView(status: SwitchStatus): SwitchView {
   // LINE で OFF にした直後は Pi がまだ「稼働中」を申告していることがある(次の照会で反映)ので、スイッチの表示を優先する
   if (status.enabled === false) {
     return { on: false, detail: `停止中${status.active ? '(Pi への反映待ち 1〜3 分)' : ''}。空きは通知カードで届きます`, color: COLOR_NG };
@@ -79,7 +144,7 @@ export function autoSwitchView(status) {
   return { on: true, detail: `Pi からの合図なし${status.lastSeenAt ? `(最後は ${jstHHMM(status.lastSeenAt)})` : ''}。空きは通知カードで届きます`, color: COLOR_NG };
 }
 // 何が止まるのかが伝わるよう、止まるカードを実際の題(「🎾 新しい空き」)で名指しする(2026-11-16 本人の希望)
-export function notifySwitchView(status) {
+export function notifySwitchView(status: SwitchStatus): SwitchView {
   const on = status.notifyEnabled !== false;
   return on
     ? { on, detail: '「🎾 新しい空き」のカードを送ります。OFF にすると止まります', color: COLOR_OK }
@@ -87,7 +152,7 @@ export function notifySwitchView(status) {
 }
 
 // 角丸の小さいボタン(「解除」「OFF にする」など)。filled は濃紺の塗り(スイッチ用。薄い「解除」と区別がつくように)
-function pill(label, action, { filled = false } = {}) {
+function pill(label: string, action: Action, { filled = false }: { filled?: boolean } = {}): FlexBox {
   return {
     type: 'box',
     layout: 'vertical',
@@ -103,9 +168,9 @@ function pill(label, action, { filled = false } = {}) {
     contents: [text(label, { size: 'xs', weight: 'bold', color: filled ? '#FFFFFF' : COLOR_PILL_FG, align: 'center' })],
   };
 }
-const removePill = (data, displayText) => pill('解除', { type: 'postback', label: '解除', data, displayText });
+const removePill = (data: string, displayText: string): FlexBox => pill('解除', { type: 'postback', label: '解除', data, displayText });
 // ON / OFF のバッジ(緑 / 赤の塗りに白文字)
-const badge = (on) => ({
+const badge = (on: boolean): FlexBox => ({
   type: 'box',
   layout: 'vertical',
   flex: 0,
@@ -121,7 +186,7 @@ const badge = (on) => ({
 // スイッチの枡(薄いグレー): 1 行目は「名前 … [OFF にする]」、2 行目は「[ON/OFF バッジ] 状態の説明」。
 // 名前・バッジ・ボタンを 1 行に並べると「空き通知カード」の行で幅が足りず重なる。説明をボタンの横に置くと細い列に
 // 押し込まれて読みにくい。ボタンは message アクション(押すと合言葉が送られる)
-function switchRow(title, view, { onText, offText, first = false }) {
+function switchRow(title: string, view: SwitchView, { onText, offText, first = false }: { onText: string; offText: string; first?: boolean }): FlexBox {
   const label = view.on ? 'OFF にする' : 'ON にする';
   return {
     type: 'box',
@@ -154,7 +219,7 @@ function switchRow(title, view, { onText, offText, first = false }) {
 }
 
 // 見出し(名前 + 薄い説明)。addAction を渡すと名前の右にスイッチと同じ濃紺の「＋ 追加」ボタン(日付ピッカー)を置く
-const heading = (title, desc, addAction = null) => ({
+const heading = (title: string, desc: string, addAction: Action | null = null): FlexBox => ({
   type: 'box',
   layout: 'vertical',
   margin: 'xl',
@@ -165,14 +230,14 @@ const heading = (title, desc, addAction = null) => ({
     text(desc, { size: 'xs', color: COLOR_SUB, wrap: true, margin: 'xs' }),
   ],
 });
-const row = (label, pillBox) => ({ type: 'box', layout: 'horizontal', margin: 'md', alignItems: 'center', contents: [text(label, { size: 'md', color: COLOR_TEXT, flex: 1, wrap: true, gravity: 'center' }), pillBox] });
-const fmtSlot = (s) => `${fmtDate(s.date)} ${fmtTime(s.start)} ${s.facility}`;
+const row = (label: string, pillBox: FlexBox): FlexBox => ({ type: 'box', layout: 'horizontal', margin: 'md', alignItems: 'center', contents: [text(label, { size: 'md', color: COLOR_TEXT, flex: 1, wrap: true, gravity: 'center' }), pillBox] });
+const fmtSlot = (s: SlotRow): string => `${fmtDate(s.date)} ${fmtTime(s.start)} ${s.facility}`;
 
 // model = { status, dates: [{ date, removeData }], slots: [{ date, start, facility, reason, removeData }],
 //           allowSlots: [{ date, start, facility, penalty, removeData }](追加枠。penalty = 利用日がペナルティ期間),
 //           addData(除外日の日付ピッカー), addSlotData(追加枠の日付ピッカー → 時間帯とコートを選ぶカード), today, maxDate, note }
-export function buildAutoSettingsFlex({ status, dates, slots, allowSlots = [], addData, addSlotData = null, today, maxDate, note = null }) {
-  const body = [];
+export function buildAutoSettingsFlex({ status, dates, slots, allowSlots = [], addData, addSlotData = null, today, maxDate, note = null }: SettingsModel): FlexMessage {
+  const body: FlexComponent[] = [];
   if (note) {
     body.push({ type: 'box', layout: 'vertical', margin: 'md', backgroundColor: COLOR_NOTE_BG, cornerRadius: 'md', paddingAll: '10px', contents: [text(note, { size: 'sm', color: COLOR_NOTE_FG, wrap: true })] });
   }
@@ -198,12 +263,12 @@ export function buildAutoSettingsFlex({ status, dates, slots, allowSlots = [], a
 
   // 追加枠(2026-10-25。11-03 に改名)。場所と時間を本人が指定した枠。ペナルティ期間・1 日 1 件の上限・場所の制約に関係なく取りに行く。
   // 「＋ 追加」は日付ピッカー。選ぶと params.date が付いて返り、Worker が時間帯とコートを選ぶカード(buildPickFlex)を返す
-  const addSlotAction = addSlotData ? { type: 'datetimepicker', label: '＋ 追加', data: addSlotData, mode: 'date', initial: today, min: today, max: maxDate } : null;
+  const addSlotAction: Action | null = addSlotData ? { type: 'datetimepicker', label: '＋ 追加', data: addSlotData, mode: 'date', initial: today, min: today, max: maxDate } : null;
   body.push(heading('追加枠', 'ペナルティ期間でも自動予約する枠。1 件取れたら、その日の残りは消える', addSlotAction));
   if (allowSlots.length === 0) body.push(text('なし', { size: 'md', color: COLOR_MUTED, margin: 'sm' }));
   // 日ごとにまとめる(2026-10-25 実機: 8 枠で「10/25(日) 17:00 猿江恩賜公園 / ⚠ 取消にペナルティ」が 8 回並び、公園名も折り返して読みにくかった)。
   // 日付の行に ⚠ を 1 回だけ、枠の行は「17:00〜19:00 猿江恩賜」と短く(「公園」を省く)。一覧は date → start の順に並んでいる
-  let lastDate = null;
+  let lastDate: string | null = null;
   allowSlots.slice(0, MAX_ROWS).forEach((s) => {
     if (s.date !== lastDate) {
       lastDate = s.date;
@@ -241,7 +306,7 @@ export function buildAutoSettingsFlex({ status, dates, slots, allowSlots = [], a
 }
 
 // テキスト版(Flex が 400 で弾かれたときの再送と altText)。ボタンが無いので合言葉を添える
-export function autoSettingsText({ status, dates, slots, allowSlots = [], today }) {
+export function autoSettingsText({ status, dates, slots, allowSlots = [], today }: Pick<SettingsModel, 'status' | 'dates' | 'slots' | 'allowSlots' | 'today'>): string {
   const auto = autoSwitchView(status);
   const notify = notifySwitchView(status);
   const lines = [`⚙️ 設定(${fmtDate(today)})`, `自動予約: ${auto.on ? 'ON' : 'OFF'} / ${auto.detail}`, `空き通知カード: ${notify.on ? 'ON' : 'OFF'} / ${notify.detail}`];
@@ -257,7 +322,7 @@ export function autoSettingsText({ status, dates, slots, allowSlots = [], today 
 //           parks: [{ park, name, selected, data }], count, confirmData | null, warn(予約一覧が取れなかった等の注意) | null }
 //   行は押すたびに選択が切り替わる(postback x|t|…。Worker がこのカードを選択を変えて返す。チャットには何も残さない)。
 //   選んだ行は濃紺に「✓」、選んでいない行は薄い枠。下の「決定」(postback x|c|…)で 時間帯 × コート の枠をまとめて対象に入れる
-const toggleRow = (label, selected, data) => ({
+const toggleRow = (label: string, selected: boolean, data: string): FlexBox => ({
   type: 'box',
   layout: 'horizontal',
   margin: 'sm',
@@ -277,7 +342,7 @@ const toggleRow = (label, selected, data) => ({
   ],
 });
 // 既に予約がある時間帯の行(押せない。薄い灰色に「予約済み」)
-const blockedRow = (label) => ({
+const blockedRow = (label: string): FlexBox => ({
   type: 'box',
   layout: 'horizontal',
   margin: 'sm',
@@ -296,8 +361,8 @@ const blockedRow = (label) => ({
     text('予約済み', { size: 'xs', color: COLOR_MUTED, flex: 0 }),
   ],
 });
-export function buildPickFlex({ date, penalty, hours, parks, count, confirmData = null, warn = null }) {
-  const body = [
+export function buildPickFlex({ date, penalty, hours, parks, count, confirmData = null, warn = null }: PickModel): FlexMessage {
+  const body: FlexComponent[] = [
     text(fmtDate(date), { size: 'lg', weight: 'bold', color: COLOR_TEXT, wrap: true }),
     text('時間帯とコートを押して選び(複数可。もう一度押すと外れます)、「決定」を押してください', { size: 'sm', color: COLOR_SUB, wrap: true, margin: 'sm' }),
   ];
@@ -335,8 +400,8 @@ export function buildPickFlex({ date, penalty, hours, parks, count, confirmData 
     },
   };
 }
-export function pickText({ date, penalty, hours, parks, count, warn = null }) {
-  const mark = (x, label) => `${x.blocked ? '×' : x.selected ? '✓' : '・'}${label}${x.blocked ? '(予約済み)' : ''}`;
+export function pickText({ date, penalty, hours, parks, count, warn = null }: PickModel): string {
+  const mark = (x: { blocked?: boolean; selected: boolean }, label: string): string => `${x.blocked ? '×' : x.selected ? '✓' : '・'}${label}${x.blocked ? '(予約済み)' : ''}`;
   return [
     `➕ 追加枠を追加: ${fmtDate(date)}`,
     `時間帯(複数可): ${hours.map((h) => mark(h, h.label)).join(' ')}`,

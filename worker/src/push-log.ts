@@ -14,36 +14,50 @@
 //   Pi(成立カードなど)と GitHub Actions(空き通知)は Worker を通さず送るので、ここには載らない(それぞれのログにある)。
 // ============================================================
 
+import { errorMessage, isRecord, isUnknownArray, parseJson, str } from './guard.ts';
+import type { Env, PushFn } from './types.ts';
+
+// KV に置く 1 か月ぶんの記録。entries の中身は読まずに足すだけなので確かめない
+interface PushLog {
+  month?: unknown;
+  entries: unknown[];
+}
+
+function isPushLog(v: unknown): v is PushLog {
+  return isRecord(v) && isUnknownArray(v.entries);
+}
+
 export const PUSH_LOG_PREFIX = 'push_log_';
 const PUSH_LOG_TTL_SEC = 100 * 24 * 3600;
 const NOTE_MAX = 30;
 
 // 日本時間の 'YYYY-MM'
-export function jstMonth(now) {
+export function jstMonth(now: number): string {
   return new Date(now + 9 * 3600 * 1000).toISOString().slice(0, 7);
 }
 
 // 送った中身(文字列、またはメッセージの配列)から見分け用の短い文面を作る
-export function pushNote(payload) {
-  const first = Array.isArray(payload) ? payload[0] : payload;
-  const text = typeof first === 'string' ? first : first?.altText || first?.text || first?.type || '';
-  return String(text).replace(/\s+/g, ' ').slice(0, NOTE_MAX);
+export function pushNote(payload: unknown): string {
+  const first: unknown = isUnknownArray(payload) ? payload[0] : payload;
+  const text = typeof first === 'string' ? first : isRecord(first) ? first.altText || first.text || first.type || '' : '';
+  return str(text).replace(/\s+/g, ' ').slice(0, NOTE_MAX);
 }
 
-export async function recordPush(env, kind, payload, now = Date.now()) {
+export async function recordPush(env: Env | null | undefined, kind: string, payload: unknown, now: number = Date.now()): Promise<void> {
   try {
     if (!env?.BOOKING_KV) return;
     const key = PUSH_LOG_PREFIX + jstMonth(now);
-    const cur = JSON.parse((await env.BOOKING_KV.get(key)) || 'null') || { month: jstMonth(now), entries: [] };
+    const cur = parseJson((await env.BOOKING_KV.get(key)) || 'null') || { month: jstMonth(now), entries: [] };
+    if (!isPushLog(cur)) throw new Error('KV の送信記録の形が違います');
     cur.entries.push({ at: now, kind, note: pushNote(payload) });
     await env.BOOKING_KV.put(key, JSON.stringify(cur), { expirationTtl: PUSH_LOG_TTL_SEC });
   } catch (e) {
-    console.error(`[push-log] 送信の記録に失敗(送信は済み): ${e.message}`);
+    console.error(`[push-log] 送信の記録に失敗(送信は済み): ${errorMessage(e)}`);
   }
 }
 
 // push 関数(accessToken, to, payload)を包み、送信に成功したら記録する。送信の例外はそのまま投げる
-export function withPushLog(env, kind, push, now = () => Date.now()) {
+export function withPushLog<P>(env: Env | null | undefined, kind: string, push: PushFn<P>, now: () => number = () => Date.now()): PushFn<P> {
   return async (accessToken, to, payload) => {
     const res = await push(accessToken, to, payload);
     await recordPush(env, kind, payload, now());

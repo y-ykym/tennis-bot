@@ -30,7 +30,7 @@ import {
   buildEventReply,
   MSG_EVENT_SEARCH_FAILED,
   MSG_EVENT_NONE,
-} from '../src/event-notify.js';
+} from '../src/event-notify.ts';
 
 // 2026-09-26 に実機で見た一覧の 1 件の形(要件定義書 §20.3)
 const RAW = {
@@ -158,7 +158,7 @@ test('events: 検索条件は 6 コート・土日祝・募集中・テニスの
   assert.deepEqual(b.regionCodeList, []);
 });
 
-test('events: 一覧の 1 件を整形(tennisbear.js と同じ形 + 満員・中止 + 主催者)。形が崩れた件は null', () => {
+test('events: 一覧の 1 件を整形(tennisbear.ts と同じ形 + 満員・中止 + 主催者)。形が崩れた件は null', () => {
   assert.deepEqual(normalizeSearchItem(RAW), ev());
   assert.equal(normalizeSearchItem(raw({ isFull: true })).isFull, true);
   assert.equal(normalizeSearchItem({ id: 1 }), null);
@@ -527,6 +527,6 @@ test('events: 「いべんと」は控えに関係なく全件(除外ルール�
   assert.equal(r.seeded, 0);
   assert.equal(r.candidates, 0, '「いべんと」で見た分は新着にならない');
   assert.equal(push.sent.length, 0);
-  // 検索の失敗は例外(index.js が MSG_EVENT_FAILED に置き換える)
+  // 検索の失敗は例外(index.ts が MSG_EVENT_FAILED に置き換える)
   await assert.rejects(buildEventReply(envWith(fakeKv()), { now: NOW, fetchImpl: fakeFetch({ failSearch: true }), fetchResults, fetchTb: async () => [], log: () => {} }), /HTTP 503/);
 });

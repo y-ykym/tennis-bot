@@ -9,7 +9,7 @@
 2. `README.md` — ファイル構成、フェーズ1/1.5/1.6 の仕様
 3. `docs/site-notes.md` — 予約サイトの挙動(ペナルティ日数 `penaltyday=3`、reCAPTCHA、セッション寿命 10 分、一操作 2 件まで)
 4. コード: `check.js`, `lib/scrape.js`, `lib/filter.js`, `lib/state.js`, `lib/notify.js`(取得・絞り込み・差分・通知と予約ボタン)、
-   `worker/src/index.js` / `booking.js` / `cancel-token.js` / `site.js`(LINE Webhook・予約の玄関・署名付き postback・ペナルティ判定・キャンセル実行)、
+   `worker/src/index.ts` / `booking.js` / `cancel-token.js` / `site.js`(LINE Webhook・予約の玄関・署名付き postback・ペナルティ判定・キャンセル実行)、
    `booking/server/server.mjs` / `booking/src/reserve.js` / `site-inpage.js` / `reservation-list.js`(Pi 側の予約実行・予約一覧の照合)
 
 作業者(ユーザー)の進め方の好み: **手作業(Secrets 登録・デプロイ・Pi 操作)は 1 ステップずつ指示して結果を待つ。パスワードや鍵の値は本人が入力し、Claude は値を見ない・打たない。専門用語は噛み砕いて説明する。**
@@ -17,11 +17,11 @@
 ## 1. 現状(変更してはいけない前提)
 
 - フェーズ1: GitHub Actions(`check.js`、cron-job.org から 3 分おき、1 回の実行は約 90 秒)が空きを取得 → `lib/filter.js` で監視条件に絞る → `state.json` との差分で「新しく出た空き」だけ LINE にカード通知。カードの各枠に「<呼び名>で予約」ボタン(A/B、postback `book|<署名付きトークン>`)
-- フェーズ1.5/1.6: LINE で「よやく」→ Worker が A・B の予約一覧カードを返す。各行の「キャンセル」→ 確認 →「はい」で Worker が取消 POST(`worker/src/index.js`, `site.js`, `cancel-token.js`)
+- フェーズ1.5/1.6: LINE で「よやく」→ Worker が A・B の予約一覧カードを返す。各行の「キャンセル」→ 確認 →「はい」で Worker が取消 POST(`worker/src/index.ts`, `site.js`, `cancel-token.js`)
 - フェーズ2: 予約ボタン → Worker(`startBooking`)→ Cloudflare Tunnel → 自宅 Raspberry Pi 5 の `/book` → Playwright で予約(40〜90 秒)→ 結果カードを Pi が LINE に push。Pi は **同時に 1 件だけ**処理(409 busy)。reCAPTCHA v2 が出た回だけ「🔐 確認が必要です」カードで人に渡す。Pi の Docker イメージには `booking/` しか入っていない
 - 監視条件(`lib/config.js`): 平日=猿江恩賜公園 19 時のみ、土日祝=猿江・亀戸中央・大島小松川の全時間帯(9/11/13/15/17/19 時開始の 2 時間枠)
 - 予約者: `SITE_USER_A`(呼び名 `LABEL_A`)と `SITE_USER_B`(`LABEL_B`)。値は GitHub Secrets / Worker Secrets / Pi の `.env`
-- ペナルティ: 利用日 ≤ 今日(JST)+3 日 の予約は取り消すとペナルティ(`worker/src/cancel-token.js` の `penaltyApplies`)。**利用日が今日から 4 日以上先なら、その日の 23:59 まで無料で取り消せる**
+- ペナルティ: 利用日 ≤ 今日(JST)+3 日 の予約は取り消すとペナルティ(`worker/src/cancel-token.ts` の `penaltyApplies`)。**利用日が今日から 4 日以上先なら、その日の 23:59 まで無料で取り消せる**
 - 署名鍵 `BOOKING_SIGNING_SECRET` は 3 か所(Actions / Worker / Pi)で同じ値。新しい通信経路の認証はこれを流用する
 - 自宅回線(モバイル回線のホームルーター)は夜に不安定。2026-09-26 に安定する予定。Pi の生存監視(毎時、LINE に ⚠️/✅)は Worker Cron で稼働中
 
@@ -89,13 +89,13 @@
 - **予約の直列化**: ブラウザは 1 つ。自動予約の候補は行列に入れて 1 件ずつ。手動ボタン(`/book`)の予約と競合したら**手動を優先**し、自動は後ろに回す。1 件 40〜90 秒なので、照会の周期(1 分)と予約が重なる前提で組む(照会は止めない、予約は行列で)
 - **2 件判定は実行直前に**: ログイン後に予約一覧(`rsvWGetCancelRsvDataAction.do` → `parseReservations`)を見て、その利用日のその人の件数を数える。既存の `verifyByList` と `reservation-list.js` を流用。高速経路(`site-inpage.js`)の中で一覧を取るのが自然。同一時間帯に既に予約があればサイトが断る(duplicate)が、数え上げで先に弾く
 - **Pi 不達の判定(Actions 側)**: Pi の照会ループが毎回 Worker に最終チェック時刻を送り(署名付き。`/booking/register` の `x-booking-auth` と同じ流儀)、Actions は Worker から「最終チェックが N 分以内か」を取得する(N は 3〜5 分)。取れなければ死んでいる扱い(安全側 = 通知する)
-- **除外日・除外枠の保存**: Worker の KV `BOOKING_KV`(新キー、例 `auto_exclusions`。日付の配列と枠キーの配列)。Pi と Actions は署名付き GET で取得。「じどう」の postback は `cancel-token.js` と同様の短い署名付き data(300 文字以内)。除外枠の追加はキャンセル成功の直後(`worker/src/index.js` の取消完了処理)に Worker が自分で行う。成功カードのキャンセルボタンも同じ取消処理に流すので、入口が 2 つでも記録は 1 か所で済む。**Pi の 1 分周期より先に KV に載る**ことを確かめる(取消 POST の完了 → KV 書き込み → LINE 返信の順)
+- **除外日・除外枠の保存**: Worker の KV `BOOKING_KV`(新キー、例 `auto_exclusions`。日付の配列と枠キーの配列)。Pi と Actions は署名付き GET で取得。「じどう」の postback は `cancel-token.js` と同様の短い署名付き data(300 文字以内)。除外枠の追加はキャンセル成功の直後(`worker/src/index.ts` の取消完了処理)に Worker が自分で行う。成功カードのキャンセルボタンも同じ取消処理に流すので、入口が 2 つでも記録は 1 か所で済む。**Pi の 1 分周期より先に KV に載る**ことを確かめる(取消 POST の完了 → KV 書き込み → LINE 返信の順)
 - **キャンセル以外の手放し(サイトで直接取り消した等)への補強(推奨)**: Pi は自分が自動予約した枠を覚えておき、次に予約一覧を見たときにそれが消えていたら除外枠に加える(Worker へ登録)。これで LINE 以外から取り消した枠も取り直さない
 - **結果カードのキャンセルボタン**: 成功カードの枠が利用日=今日+4 日のとき、フェーズ1.6 の `c|…` トークン(予約番号・利用日・時刻・公園・penaltyDay=3・期限)を作って載せる。予約番号は完了画面か一覧から取れる。Pi にはトークン生成の同等コード(Web Crypto ではなく node:crypto)が要るので、`cancel-token.js` の形式に合わせて実装しテストで一致を確かめる
 - **設定の置き場**: 公園の優先順・時間帯の優先順・ペナルティ日数・1 日の上限・照会間隔は `lib/config.js`(または隣の定数ファイル)に 1 か所で。`PARKS` に優先順の項目を足すのが自然
 - **ログ**: 利用者番号・パスワード・Cookie・トークンは出さない(既存方針)。自動予約の判断理由(なぜ見送ったか)はログに残す
 - 通知カード側(`lib/notify.js`)は変更を最小に。振り分けは `check.js` で行い、`sendLineMessage` には通知する枠だけ渡す
-- Pi の生存監視(`worker/src/monitor.js`)は既存のまま。自動予約の照会ループの停止も同じ ⚠️ で知らせるか、別の合図にするかは決めて文書化する
+- Pi の生存監視(`worker/src/monitor.ts`)は既存のまま。自動予約の照会ループの停止も同じ ⚠️ で知らせるか、別の合図にするかは決めて文書化する
 
 ## 6. 実装・確認の進め方
 

@@ -21,8 +21,19 @@
 //   URL が漏れてもカードが見えるだけで、ログインにはパスワードが必要。利用者番号そのものは
 //   受付で相手に見せる値なので、サイトのカード画面を見せるのと同じ range のリスクに留まる。
 // ============================================================
-// グループで受け付ける合言葉(定義は commands.js。flex.js にも同じ文字列を直書きしている。循環 import を避けるため)
-import { CARD_COMMAND_TEXT } from './commands.js';
+// グループで受け付ける合言葉(定義は commands.ts。flex.ts にも同じ文字列を直書きしている。循環 import を避けるため)
+import { CARD_COMMAND_TEXT } from './commands.ts';
+import { errorMessage } from './guard.ts';
+import type { Env, Message, Person, Reply } from './types.ts';
+
+// カードを出す 1 人ぶん
+interface Card {
+  slot: Person;
+  label: string;
+  userId: string;
+}
+
+const isSlot = (v: unknown): v is Person => v === 'A' || v === 'B';
 export { CARD_COMMAND_TEXT };
 
 const CARD_PATH = /^\/card\/([AB])\.png$/;
@@ -31,7 +42,7 @@ const SIG_BYTES = 16;
 const CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
 // 人ごとのカード画像を置く KV のキー(make-card-image.mjs で作った PNG を wrangler kv key put で入れる)
-export const KV_CARD_IMAGE = (slot) => `card_image_${slot}`;
+export const KV_CARD_IMAGE = (slot: string): string => `card_image_${slot}`;
 
 export const MSG_CARD_FAILED = '利用者カードを表示できませんでした';
 export const MSG_CARD_UNSET = '利用者番号が登録されていません';
@@ -39,18 +50,18 @@ export const MSG_CARD_NO_IMAGE = 'カードの画像が登録されていませ�
 
 const enc = new TextEncoder();
 
-function b64u(bytes) {
+function b64u(bytes: Uint8Array): string {
   let bin = '';
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-async function hmac(secret, data) {
+async function hmac(secret: string, data: string): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(data)));
 }
 
-function safeEqual(a, b) {
+function safeEqual(a: string, b: string): boolean {
   const x = enc.encode(a);
   const y = enc.encode(b);
   let diff = x.length ^ y.length;
@@ -59,24 +70,25 @@ function safeEqual(a, b) {
 }
 
 // 人(A/B)ごとの固定の署名。期限は入れない(上のコメント参照)
-export async function signCardSlot(secret, slot) {
+export async function signCardSlot(secret: string | undefined, slot: unknown): Promise<string> {
   if (!secret) throw new Error('署名鍵が未設定です');
-  if (!['A', 'B'].includes(slot)) throw new Error('slot が不正です');
+  if (!isSlot(slot)) throw new Error('slot が不正です');
   return b64u((await hmac(secret, `card|${slot}`)).slice(0, SIG_BYTES));
 }
 
-export async function verifyCardSlot(secret, slot, sig) {
-  if (!secret || !['A', 'B'].includes(slot) || typeof sig !== 'string') return false;
+export async function verifyCardSlot(secret: string | undefined, slot: unknown, sig: unknown): Promise<boolean> {
+  if (!secret || !isSlot(slot) || typeof sig !== 'string') return false;
   return safeEqual(await signCardSlot(secret, slot), sig);
 }
 
 // Secrets から利用者カードを出せる人を組む。パスワードも氏名も要らない
 // (サイトに行かないし、氏名は配る画像に写っているため)
-export function configuredCards(env) {
-  return [
+export function configuredCards(env: Env): Card[] {
+  const cards: Card[] = [
     { slot: 'A', label: env.LABEL_A || 'A', userId: String(env.SITE_USER_A ?? '') },
     { slot: 'B', label: env.LABEL_B || 'B', userId: String(env.SITE_USER_B ?? '') },
-  ].filter((c) => {
+  ];
+  return cards.filter((c) => {
     if (!c.userId) return false;
     // CODE128-C は偶数桁の数字しか入れられない(利用者番号は半角数字 8 桁)
     if (!/^\d+$/.test(c.userId) || c.userId.length % 2 !== 0) {
@@ -89,20 +101,20 @@ export function configuredCards(env) {
 
 // KV に画像が入っている人(値は取らず名前だけ見る。400KB の画像を毎回読まないため)。
 // 読めなければ null = 分からない扱いにして、画像を送る側に倒す(一時的な失敗なら次の取得で直る)
-async function slotsWithImage(env) {
+async function slotsWithImage(env: Env): Promise<Set<string> | null> {
   if (!env.BOOKING_KV) return new Set();
   try {
     const { keys } = await env.BOOKING_KV.list({ prefix: KV_CARD_IMAGE('') });
     return new Set(keys.map((k) => k.name.slice(KV_CARD_IMAGE('').length)));
   } catch (e) {
-    console.error(`[card] KV の一覧を取れませんでした: ${e.message}`);
+    console.error(`[card] KV の一覧を取れませんでした: ${errorMessage(e)}`);
     return null;
   }
 }
 
 // 「うけつけ」への返信。origin は Worker 自身の URL(https://....workers.dev)。
 // 返すのは **カード画像だけ**(人数分の image メッセージ)。文章は添えない(2026-09-18 本人希望)
-export async function buildCardReply(env, origin) {
+export async function buildCardReply(env: Env, origin: string | null | undefined): Promise<Reply> {
   const cards = configuredCards(env);
   if (cards.length === 0) return { text: MSG_CARD_UNSET };
   // 画像を出せないときの逃げ道。番号が読めれば受付で読み上げられる
@@ -118,8 +130,8 @@ export async function buildCardReply(env, origin) {
     console.error('[card] KV にカード画像がありません');
     return { text: `${MSG_CARD_NO_IMAGE}\n${fallback}` };
   }
-  const messages = await Promise.all(
-    withImage.map(async (c) => {
+  const messages: Message[] = await Promise.all(
+    withImage.map(async (c): Promise<Message> => {
       const url = `${origin}/card/${c.slot}.png?s=${await signCardSlot(env.BOOKING_SIGNING_SECRET, c.slot)}`;
       return { type: 'image', originalContentUrl: url, previewImageUrl: url };
     })
@@ -132,21 +144,21 @@ export async function buildCardReply(env, origin) {
   return { messages, text: fallback };
 }
 
-// GET /card/<A|B>.png?s=<署名> → バーコードの PNG。担当外のパスなら null(index.js が次の処理に回す)
-export async function handleCardImage(request, env) {
+// GET /card/<A|B>.png?s=<署名> → バーコードの PNG。担当外のパスなら null(index.ts が次の処理に回す)
+export async function handleCardImage(request: Request, env: Env): Promise<Response | null> {
   const url = new URL(request.url);
   const m = CARD_PATH.exec(url.pathname);
   if (!m) return null;
   if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('method not allowed', { status: 405 });
-  const slot = m[1];
+  const slot = m[1] ?? ''; // 一致したときは必ず A か B が入っている('' は型のためで、使われない)
   if (!(await verifyCardSlot(env.BOOKING_SIGNING_SECRET, slot, url.searchParams.get('s')))) {
     console.warn(`[card] 署名が合わないため拒否しました (${slot})`);
     return new Response('forbidden', { status: 403 });
   }
   const card = configuredCards(env).find((c) => c.slot === slot);
   if (!card) return new Response('not found', { status: 404 });
-  const stored = await env.BOOKING_KV?.get(KV_CARD_IMAGE(slot), 'arrayBuffer').catch((e) => {
-    console.error(`[card] KV からカード画像を読めませんでした (${slot}): ${e.message}`);
+  const stored = await env.BOOKING_KV?.get(KV_CARD_IMAGE(slot), 'arrayBuffer').catch((e: unknown) => {
+    console.error(`[card] KV からカード画像を読めませんでした (${slot}): ${errorMessage(e)}`);
     return null;
   });
   if (!stored) {
