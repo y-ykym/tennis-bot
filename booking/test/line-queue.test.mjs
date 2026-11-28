@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createLineQueue } from '../src/line-queue.js';
+import { createLineQueue } from '../src/line-queue.ts';
 
 const tmpFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lq-')), 'pending.json');
 

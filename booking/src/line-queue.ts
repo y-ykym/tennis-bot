@@ -12,20 +12,37 @@
 // ============================================================
 import fs from 'node:fs';
 import path from 'node:path';
+import { errorMessage, parseJson, readPendingList } from './guard.ts';
+import type { PendingItem } from './guard.ts';
+import type { Log } from './types.ts';
 
 const DEFAULT_MAX_AGE_MS = 6 * 60 * 60 * 1000; // これ以上古いものは送らない(6 時間後に届いても混乱するだけ)
 const DEFAULT_INTERVAL_MS = 60 * 1000;
 
-export function createLineQueue({ file, push, log = () => {}, maxAgeMs = DEFAULT_MAX_AGE_MS, intervalMs = DEFAULT_INTERVAL_MS, now = Date.now }) {
-  const load = () => {
+export function createLineQueue({
+  file,
+  push,
+  log = () => {},
+  maxAgeMs = DEFAULT_MAX_AGE_MS,
+  intervalMs = DEFAULT_INTERVAL_MS,
+  now = Date.now,
+}: {
+  file: string;
+  push: (message: unknown) => Promise<unknown>; // message は送る側が渡したもの、またはファイルから読み戻したもの(中身は push 側で確かめる)
+  log?: Log;
+  maxAgeMs?: number;
+  intervalMs?: number;
+  now?: () => number;
+}) {
+  // 保存分を読む。配列でなければ空、形の違う 1 件({ at, what, message } でないもの)は捨てる
+  const load = (): PendingItem[] => {
     try {
-      const list = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return Array.isArray(list) ? list : [];
+      return readPendingList(parseJson(fs.readFileSync(file, 'utf8')));
     } catch {
       return [];
     }
   };
-  const save = (list) => {
+  const save = (list: PendingItem[]): void => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     if (list.length === 0) {
       fs.rmSync(file, { force: true });
@@ -34,10 +51,10 @@ export function createLineQueue({ file, push, log = () => {}, maxAgeMs = DEFAULT
     fs.writeFileSync(file, JSON.stringify(list));
   };
 
-  let timer = null;
+  let timer: ReturnType<typeof setInterval> | null = null;
   let flushing = false;
 
-  async function send(message, what) {
+  async function send(message: unknown, what: string): Promise<boolean> {
     try {
       await push(message);
       log(`${what}を LINE に送りました`);
@@ -46,18 +63,18 @@ export function createLineQueue({ file, push, log = () => {}, maxAgeMs = DEFAULT
       const list = load();
       list.push({ at: now(), what, message });
       save(list);
-      log(`${what}の LINE 送信に失敗。持ち越して 1 分ごとに再送します(${e.message})`);
+      log(`${what}の LINE 送信に失敗。持ち越して 1 分ごとに再送します(${errorMessage(e)})`);
       return false;
     }
   }
 
-  async function flush() {
+  async function flush(): Promise<{ sent: number; kept: number; dropped: number }> {
     if (flushing) return { sent: 0, kept: 0, dropped: 0 };
     flushing = true;
     try {
       const list = load();
       if (list.length === 0) return { sent: 0, kept: 0, dropped: 0 };
-      const keep = [];
+      const keep: PendingItem[] = [];
       let sent = 0;
       let dropped = 0;
       for (const item of list) {
@@ -86,11 +103,11 @@ export function createLineQueue({ file, push, log = () => {}, maxAgeMs = DEFAULT
     flush,
     pending: () => load().length,
     start() {
-      if (!timer) timer = setInterval(() => flush().catch((e) => log(`持ち越し分の再送でエラー: ${e.message}`)), intervalMs);
+      if (!timer) timer = setInterval(() => flush().catch((e: unknown) => log(`持ち越し分の再送でエラー: ${errorMessage(e)}`)), intervalMs);
       return this;
     },
     stop() {
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
       timer = null;
     },
   };

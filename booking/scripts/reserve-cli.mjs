@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ============================================================
-// 予約実行(src/reserve.js)をコマンドラインから動かす。ローカル確認と GitHub Actions の両方で使う。
+// 予約実行(src/reserve.ts)をコマンドラインから動かす。ローカル確認と GitHub Actions の両方で使う。
 //
 //   使い方(パスワードは画面に表示されない形で環境変数に入れる):
 //     read -s SITE_PASS && export SITE_PASS
@@ -16,7 +16,7 @@
 //   終了コード: 0 = success / dry_run、2 = taken / duplicate / rejected / auth_error(やり直し無意味)、1 = error
 // ============================================================
 import fs from 'node:fs';
-import { reserve } from '../src/reserve.js';
+import { reserve } from '../src/reserve.ts';
 
 const argv = process.argv.slice(2);
 const opt = (name, dflt) => {

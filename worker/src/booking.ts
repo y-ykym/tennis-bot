@@ -13,7 +13,7 @@
 //                                  スマホは常にこの Worker(固定 URL)だけと通信し、
 //                                  quick tunnel の一時エラー(Cloudflare 1033 等)は Worker 側で数回やり直して吸収する。
 //                                  全部失敗しても登録は消さない(瞬断で消すと直後の予約まで巻き込む。TTL 10 分で自然に消える)
-//   POST /booking/register         PC 側(server/register.mjs)が自分の URL を登録。ヘッダ x-booking-auth = HMAC(secret, url)
+//   POST /booking/register         PC 側(server/register.ts)が自分の URL を登録。ヘッダ x-booking-auth = HMAC(secret, url)
 //                                  KV に TTL 付きで保存(PC が落ちると自然に消える)
 //   GET  /warmup                   登録先の /warmup を叩く(通知と同時にブラウザを起こす)
 //   GET  /booking/status           登録があるか(URL は出さない)
@@ -22,7 +22,7 @@
 //   Secret  BOOKING_SIGNING_SECRET  署名鍵(通知側・PC 側と同じ値)
 //   KV      BOOKING_KV              wrangler.toml の [[kv_namespaces]] で束ねる
 //
-// トークンの形式は booking/src/token.js と同じ(base64url(JSON) . base64url(HMAC-SHA256))。ここでは Web Crypto で検証する。
+// トークンの形式は booking/src/token.ts と同じ(base64url(JSON) . base64url(HMAC-SHA256))。ここでは Web Crypto で検証する。
 // ============================================================
 
 import { PARK_NAMES } from './courts.ts';
@@ -31,7 +31,7 @@ import { errorMessage, errorName, isFlexMessage, isObject, isRecord, kvOf, parse
 import type { Env, Reply } from './types.ts';
 
 // 予約ボタンのトークンの中身(署名は確かめてあるが、項目の型までは確かめていない)。
-// ふつうは { park: '1050', date: '2026-09-17', startHour: 15, people: 2, person: 'A', exp: <unix秒> }(booking/src/token.js)
+// ふつうは { park: '1050', date: '2026-09-17', startHour: 15, people: 2, person: 'A', exp: <unix秒> }(booking/src/token.ts)
 export type BookingPayload = Record<string, unknown>;
 
 // 予約開始の結果コード(下の「予約開始」の説明を参照)
@@ -83,7 +83,7 @@ function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-// booking/src/token.js の verify と同じ判定
+// booking/src/token.ts の verify と同じ判定
 export async function verifyBookingToken(token: unknown, secret: string | undefined, now: number = Date.now()): Promise<BookingPayload | null> {
   if (!secret || typeof token !== 'string') return null;
   const [body, sig] = token.split('.');
@@ -108,7 +108,7 @@ export async function verifyBookingToken(token: unknown, secret: string | undefi
   return payload;
 }
 
-// PC 側が URL 登録に付ける認証値(HMAC-SHA256(secret, url) を base64url)。server/register.mjs と同じ計算
+// PC 側が URL 登録に付ける認証値(HMAC-SHA256(secret, url) を base64url)。server/register.ts と同じ計算
 export async function registerAuth(secret: string, url: string): Promise<string> {
   return bytesToB64u(await hmac(secret, url));
 }
@@ -223,7 +223,7 @@ async function proxyToServer(request: Request, target: string): Promise<Response
 }
 
 // ---- 予約開始(LINE の postback ボタン / 古い URL ボタン) ----
-// PC の /book を叩いて予約フローを始める。PC は JSON で答える(server/server.mjs):
+// PC の /book を叩いて予約フローを始める。PC は JSON で答える(server/server.ts):
 //   202 started / 200 already(同じ枠が成立済み) / 409 busy(別の枠を処理中) / 400 no_person / 403 invalid
 // ここでの結果コード:
 //   started  … 始めた(結果は PC が LINE にカードで push する)

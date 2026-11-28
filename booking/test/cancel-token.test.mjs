@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { signCancelToken, verifyCancelToken } from '../src/cancel-token.js';
+import { signCancelToken, verifyCancelToken } from '../src/cancel-token.ts';
 import { signCancelToken as workerSign, verifyCancelToken as workerVerify } from '../../worker/src/cancel-token.ts';
 
 const SECRET = 'test-signing-secret';

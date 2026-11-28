@@ -119,7 +119,7 @@ test('attachCancelData: 終了済み以外の予約に署名付き data を付�
 });
 
 test('postback: 予約ボタン(book|トークン)は自宅サーバーの /book を叩いて「受け付けました」を返す', async () => {
-  const { sign, slotExpiry } = await import('../../booking/src/token.js');
+  const { sign, slotExpiry } = await import('../../booking/src/token.ts');
   const { MSG_BOOK } = await import('../src/booking.ts');
   const SECRET = 'test-secret';
   // 利用日は遠い未来の固定日にする(exp = 利用開始時刻なので、日付が過ぎるとトークンが期限切れになりテストが落ちる。booking.test.mjs は 2026-09-17 に実際に落ちた)

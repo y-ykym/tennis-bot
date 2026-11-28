@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ============================================================
-// HTTP 先行方式(src/site-http.js)の「直接通信の部分」だけを測る。**ブラウザは一切使わない。予約も押さない。**
+// HTTP 先行方式(src/site-http.ts)の「直接通信の部分」だけを測る。**ブラウザは一切使わない。予約も押さない。**
 //   前もって済ませる分: トップ → 検索(今日の日付) → ログイン画面   ← 本番のブラウザが 8 分おきに先取りしているのと同じ順番
 //   空きが出てからの分: ログイン → 枠の選択 → 予約一覧               ← ここが縮めたい時間
 //   最後にログアウト(LINE の「よやく」と同じ種類の通信)
@@ -15,8 +15,8 @@
 // 本番のブラウザ・プロファイルには触らない(playwright を読み込まない)。ログインを 1 回するので、続けて何度も回さない。
 // 利用者番号・パスワード・Cookie は表示しない。
 // ============================================================
-import { createHttpSession } from '../src/site-http.js';
-import { inPageFlow, prefetchInPage } from '../src/site-inpage.js';
+import { createHttpSession } from '../src/site-http.ts';
+import { inPageFlow, prefetchInPage } from '../src/site-inpage.ts';
 
 const argv = process.argv.slice(2);
 const opt = (name, dflt) => {
@@ -29,7 +29,7 @@ if (!credentials.userId || !credentials.password) {
   console.error(`SITE_USER_${person} / SITE_PASS_${person} が未設定です(booking コンテナの中で実行してください)`);
   process.exit(1);
 }
-const HOUR_TO_TZ = { 9: '10', 11: '20', 13: '30', 15: '40', 17: '50', 19: '60' }; // src/reserve.js と同じ
+const HOUR_TO_TZ = { 9: '10', 11: '20', 13: '30', 15: '40', 17: '50', 19: '60' }; // src/reserve.ts と同じ
 const jstDate = (ms) => new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10);
 const startHour = Number(opt('start', '9'));
 const slot = { park: opt('park', '1040'), date: opt('date', jstDate(Date.now() + 14 * 86400 * 1000)), startHour, vacant: 1, tzoneNo: HOUR_TO_TZ[startHour] };

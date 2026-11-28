@@ -1,8 +1,8 @@
-// src/site-inpage.js の inPageFlow(ブラウザ内 fetch でログイン〜枠選択)のテスト。
+// src/site-inpage.ts の inPageFlow(ブラウザ内 fetch でログイン〜枠選択)のテスト。
 // 本来はブラウザで動く自己完結の関数だが、fetch・TextDecoder・URLSearchParams は Node にもあるので、fetch を偽物に差し替えて Node で動かす
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { inPageFlow, prefetchInPage } from '../src/site-inpage.js';
+import { inPageFlow, prefetchInPage } from '../src/site-inpage.ts';
 
 // Shift_JIS のバイト列を作る(偽サイトの応答用)。使う日本語は「空き」「予約あり」だけなので表で置き換える
 const SJIS = { 空: [0x8b, 0xf3], き: [0x82, 0xab], 予: [0x97, 0x5c], 約: [0x96, 0xf1], あ: [0x82, 0xa0], り: [0x82, 0xe8] };

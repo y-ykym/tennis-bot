@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createMorningDigest } from '../src/morning-digest.js';
+import { createMorningDigest } from '../src/morning-digest.ts';
 
 // JST の時刻(ms)。'2026-10-26 02:30' のように書く
 const jst = (s) => Date.parse(`${s.replace(' ', 'T')}:00+09:00`);

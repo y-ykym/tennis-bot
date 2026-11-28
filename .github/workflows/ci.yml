@@ -49,10 +49,15 @@ jobs:
       - name: 依存パッケージをインストール(lib・Actions 用。Worker の型チェックに使う型定義もここに入る)
         run: npm ci
 
-      - name: 型チェック(lib/・check.ts・worker/)
+      # booking の型チェックは Playwright の型(booking/node_modules)を読むので、先に入れておく
+      - name: 依存パッケージをインストール(booking = Pi 側)
+        working-directory: booking
+        run: npm ci
+
+      - name: 型チェック(lib/・check.ts・worker/・booking/)
         run: npm run typecheck
 
-      - name: 検査(any と型の言い張りの禁止など。lib/・check.ts・worker/)
+      - name: 検査(any と型の言い張りの禁止など。lib/・check.ts・worker/・booking/)
         run: npm run lint
 
       - name: テスト(lib・check.ts)
@@ -60,9 +65,7 @@ jobs:
 
       - name: テスト(booking = Pi 側)
         working-directory: booking
-        run: |
-          npm ci
-          npm test
+        run: npm test
 
       # Worker のテストは Node 22 だと 7 本が途中で打ち切られる(lib/ の TypeScript 化より前から。Worker 本体は Cloudflare で動くので 24 だけで見る)
       - name: テスト(worker)

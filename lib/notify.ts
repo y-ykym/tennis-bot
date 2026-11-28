@@ -41,7 +41,7 @@ type FlexComponent = messagingApi.FlexComponent;
 
 const require = createRequire(import.meta.url);
 
-// booking/src/token.js のうち、ここで使う分の型
+// booking/src/token.ts のうち、ここで使う分の型
 interface TokenLib {
   sign(payload: object, secret: string): string;
   slotExpiry(date: string, startHour: number): number;
@@ -63,13 +63,13 @@ interface BubbleInfo {
   altText?: string;
 }
 
-// フェーズ2 予約ボタン用の署名モジュール(booking/src/token.js は ESM。Node 22.12+ は require() で読める)
+// フェーズ2 予約ボタン用の署名モジュール(booking/src/token.ts は ESM。Node 22.12+ は require() で読める)
 function isTokenLib(v: unknown): v is TokenLib {
   return isRecord(v) && typeof v.sign === 'function' && typeof v.slotExpiry === 'function';
 }
 let tokenLib: TokenLib | null = null;
 try {
-  const mod: unknown = require('../booking/src/token.js');
+  const mod: unknown = require('../booking/src/token.ts');
   tokenLib = isTokenLib(mod) ? mod : null;
 } catch {
   tokenLib = null; // 読めない環境ではボタン無しで送る(通知自体は止めない)

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildChallengeFlex, buildResultFlex, pushResult } from '../src/result-flex.js';
+import { buildChallengeFlex, buildResultFlex, pushResult } from '../src/result-flex.ts';
 
 const slot = { park: '1050', date: '2026-09-30', startHour: 13, people: 2 };
 const bytes = (m) => Buffer.byteLength(JSON.stringify(m.contents), 'utf8');

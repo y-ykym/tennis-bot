@@ -1,7 +1,7 @@
 // reserve() が先に起こしたブラウザ(options.warm)を、手続きに入らず戻るときにも閉じることの確認(ブラウザは使わない経路だけ)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reserve } from '../src/reserve.js';
+import { reserve } from '../src/reserve.ts';
 
 const fakeWarm = () => {
   const w = { closed: 0, page: { isClosed: () => false }, context: {}, setPhase: () => {}, close: async () => void w.closed++ };

@@ -13,17 +13,20 @@
 // ============================================================
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseJson, readAutoStateData } from './guard.ts';
+import type { AutoStateData, AutoStateStore, OwnEntry, SeenInfo } from './types.ts';
 
 const DEFAULT_STALE_MS = 10 * 60 * 1000;
 const ATTEMPT_KEEP_MS = 2 * 24 * 60 * 60 * 1000;
 
-export function createAutoState({ file, now = Date.now, staleMs = DEFAULT_STALE_MS } = {}) {
-  let data = { known: [], attempted: {}, own: [], seen: {}, updatedAt: null };
+export function createAutoState({ file, now = Date.now, staleMs = DEFAULT_STALE_MS }: { file: string; now?: () => number; staleMs?: number }): AutoStateStore {
+  let data: AutoStateData = { known: [], attempted: {}, own: [], seen: {}, updatedAt: null };
   let loadedFresh = false;
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (parsed && typeof parsed === 'object') {
-      data = { known: [], attempted: {}, own: [], seen: {}, updatedAt: null, ...parsed };
+    // 読んだ中身は項目ごとに確かめてから使う(src/guard.ts の readAutoStateData。形の違う項目は空に、形の違う 1 件は捨てる)
+    const parsed = readAutoStateData(parseJson(fs.readFileSync(file, 'utf8')));
+    if (parsed) {
+      data = parsed;
       loadedFresh = typeof data.updatedAt === 'number' && now() - data.updatedAt <= staleMs;
     }
   } catch {
@@ -35,9 +38,9 @@ export function createAutoState({ file, now = Date.now, staleMs = DEFAULT_STALE_
     data.seen = {};
   }
   // 前回のプロセスで「待ち行列」「実行中」だった試行は、再起動した時点で存在しない(行列はメモリ上)。
-  // そのまま残すと NO_RETRY_STATUSES(auto-runner.js)に当たり、同じ枠が空いていても二度と試さない
+  // そのまま残すと NO_RETRY_STATUSES(auto-runner.ts)に当たり、同じ枠が空いていても二度と試さない
   // (2026-10-25: 予約の実行中に Pi へ反映 → running のまま残り、10/26 17:00 大島小松川を見送り続けた)
-  for (const [k, v] of Object.entries(data.attempted)) if (v?.status === 'queued' || v?.status === 'running') delete data.attempted[k];
+  for (const [k, v] of Object.entries(data.attempted)) if (v.status === 'queued' || v.status === 'running') delete data.attempted[k];
   let baselineDone = loadedFresh;
 
   function save() {
@@ -52,39 +55,42 @@ export function createAutoState({ file, now = Date.now, staleMs = DEFAULT_STALE_
     // 初回起動(または長時間停止からの復帰)で、まだ既知の枠を取り直していないか
     needsBaseline: () => !baselineDone,
     knownKeys: () => new Set(data.known),
-    setKnown(keys) {
+    setKnown(keys: string[]) {
       data.known = [...new Set(keys)];
       baselineDone = true;
     },
     // いま見えている枠の情報を入れ替える。既に見えていた枠は最初の記録(初めて見えた時刻)を保つ。無くなった枠の分は落とす
-    setSeen(entries) {
-      const next = {};
+    setSeen(entries: (SeenInfo & { key: string })[]) {
+      const next: Record<string, SeenInfo> = {};
       for (const e of entries) next[e.key] = data.seen[e.key] || e;
       data.seen = next;
     },
-    seenInfo: (key) => data.seen[key] || null,
-    attemptStatus: (key) => data.attempted[key]?.status ?? null,
-    attemptInfo: (key) => (data.attempted[key] ? { ...data.attempted[key] } : null),
-    markAttempt(key, status) {
+    seenInfo: (key: string) => data.seen[key] || null,
+    attemptStatus: (key: string) => data.attempted[key]?.status ?? null,
+    attemptInfo: (key: string) => {
+      const a = data.attempted[key];
+      return a ? { ...a } : null;
+    },
+    markAttempt(key: string, status: string) {
       const errors = (data.attempted[key]?.errors || 0) + (status === 'error' ? 1 : 0);
       data.attempted[key] = { status, at: now(), errors };
     },
-    addOwn(entry) {
+    addOwn(entry: OwnEntry) {
       data.own = data.own.filter((o) => o.key !== entry.key);
       data.own.push({ ...entry, at: now() });
     },
-    removeOwn(key) {
+    removeOwn(key: string) {
       data.own = data.own.filter((o) => o.key !== key);
     },
     own: () => [...data.own],
     // 古い試行記録・過ぎた自分の予約を落とす
-    prune(todayIso) {
+    prune(todayIso?: string) {
       const t = now();
       for (const [k, v] of Object.entries(data.attempted)) if (t - (v.at || 0) > ATTEMPT_KEEP_MS) delete data.attempted[k];
       if (todayIso) data.own = data.own.filter((o) => o.date >= todayIso);
     },
     save,
     // テスト・表示用
-    snapshot: () => JSON.parse(JSON.stringify(data)),
+    snapshot: () => parseJson(JSON.stringify(data)),
   };
 }

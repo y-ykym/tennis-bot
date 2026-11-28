@@ -1,10 +1,10 @@
-// src/boot-info.js(起動の記録に載せる、コードの印と設定の控え)のテスト
+// src/boot-info.ts(起動の記録に載せる、コードの印と設定の控え)のテスト
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { codeHash, configSnapshot, CONFIG_NAMES } from '../src/boot-info.js';
+import { codeHash, configSnapshot, CONFIG_NAMES } from '../src/boot-info.ts';
 
 test('codeHash: 中身が同じなら置き場所が違っても同じ。1 文字変われば変わる。.js / .mjs / .ts 以外と node_modules は見ない', () => {
   const mk = () => {

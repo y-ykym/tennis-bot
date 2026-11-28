@@ -17,19 +17,29 @@
 const HOUR_MS = 3600000;
 
 // 並べ替え済みの配列の中央値(偶数個は真ん中 2 つの平均)
-export function median(sorted) {
-  if (!sorted.length) return null;
+export function median(sorted: number[]): number | null {
   const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+  const a = sorted[mid];
+  const b = sorted[mid - 1];
+  if (a === undefined) return null; // 空の配列
+  return sorted.length % 2 || b === undefined ? a : Math.round((b + a) / 2);
 }
 
-export function createPollStats({ emit }) {
-  let bucket = null;
-  const flush = () => {
+interface Bucket {
+  hourAt: number;
+  ms: number[];
+  failed: number;
+  partial: number;
+  intervals: Set<number>;
+}
+
+export function createPollStats({ emit }: { emit: (stats: Record<string, unknown>) => void }) {
+  let bucket: Bucket | null = null;
+  const flush = (): void => {
     if (!bucket) return;
     const b = bucket;
     bucket = null;
-    const v = b.ms.sort((x, y) => x - y);
+    const v = b.ms.toSorted((x, y) => x - y);
     try {
       emit({
         hourAt: b.hourAt,
@@ -38,23 +48,23 @@ export function createPollStats({ emit }) {
         failed: b.failed,
         partial: b.partial,
         medMs: median(v),
-        p90Ms: v.length ? v[Math.min(v.length - 1, Math.floor(v.length * 0.9))] : null,
-        maxMs: v.length ? v[v.length - 1] : null,
-        intervalSec: [...b.intervals].sort((x, y) => x - y),
+        p90Ms: v.length ? (v[Math.min(v.length - 1, Math.floor(v.length * 0.9))] ?? null) : null,
+        maxMs: v.length ? (v[v.length - 1] ?? null) : null,
+        intervalSec: [...b.intervals].toSorted((x, y) => x - y),
       });
     } catch {
       /* 記録の失敗で照会を止めない */
     }
   };
   return {
-    add({ at, ms, ok = true, partial = false, intervalMs = null }) {
+    add({ at, ms, ok = true, partial = false, intervalMs = null }: { at: number; ms?: number | null; ok?: boolean; partial?: boolean; intervalMs?: number | null }): void {
       const hourAt = Math.floor(at / HOUR_MS) * HOUR_MS;
       if (bucket && bucket.hourAt !== hourAt) flush();
       if (!bucket) bucket = { hourAt, ms: [], failed: 0, partial: 0, intervals: new Set() };
-      if (ok && Number.isFinite(ms)) bucket.ms.push(ms);
+      if (ok && typeof ms === 'number' && Number.isFinite(ms)) bucket.ms.push(ms);
       else bucket.failed++;
       if (partial) bucket.partial++;
-      if (Number.isFinite(intervalMs)) bucket.intervals.add(Math.round(intervalMs / 1000));
+      if (typeof intervalMs === 'number' && Number.isFinite(intervalMs)) bucket.intervals.add(Math.round(intervalMs / 1000));
     },
     flush,
   };

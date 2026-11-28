@@ -1,5 +1,5 @@
 // ============================================================
-// 予約支援サーバー(自宅の Raspberry Pi 上の Docker で動く Node Web アプリ。booking/pc/docker-compose.yml)
+// 予約支援サーバー(自宅の Raspberry Pi 上の Docker で動く Node Web アプリ。booking/pc/docker-compose.yml。起動は node server/server.ts)
 //
 //   GET /book?token=…    署名付きトークン(予約者 person 入り)を検証し、予約フローを開始。ブラウザ向けの画面は返さず、
 //                        呼び出し元(Cloudflare Worker。LINE の postback ボタンから)が読む JSON を返す:
@@ -24,29 +24,29 @@
 //   DISPLAY, SCREEN_W, SCREEN_H, PORT
 //   PROFILE_LOCAL=1         ブラウザプロファイル(Cookie 等)を docker volume に持ち越す
 //   FAST_PATH=0             高速経路(ページ内 fetch でログイン〜枠選択)を使わず UI 操作で進める(既定は高速経路)
-//   BROWSER_WARM=0          ブラウザを先に起こしてトップページを開いておく(src/browser-warmer.js。既定 on)のをやめる
+//   BROWSER_WARM=0          ブラウザを先に起こしてトップページを開いておく(src/browser-warmer.ts。既定 on)のをやめる
 //   LOG_DIR                 サーバーのログを日付ごとに残す場所(例 /var/lib/booking/logs。無ければ docker logs だけ)
 //   LOG_KEEP_DAYS           そのログを残す日数(既定 30。2026-11-24 に 7 → 30。1 日 約 300 KB)
-//   NIGHT_HOLD=0            夜間(0:00〜8:00)の自動予約の成立カードを 8:00 にまとめて送る(src/morning-digest.js。既定 on)のをやめる
+//   NIGHT_HOLD=0            夜間(0:00〜8:00)の自動予約の成立カードを 8:00 にまとめて送る(src/morning-digest.ts。既定 on)のをやめる
 //   AUTO_UPGRADE            '0' で、上位の公園への「乗り換え」(予約してから下位の予約を取消)を止める(既定は行う。2026-11-22)
 //   AUTO_UPGRADE_CROSS      '0' で、同じ時間の枠をもう一人の名義で取ってから元の予約を取り消す乗り換えを止める(既定は行う。2026-11-26)
 //   AUTO_SKIP_LIST          '0' で、自動予約が予約の前に必ずサイトの予約一覧を見る従来の動きに戻す(既定は、手元の予約一覧が使えれば省いて成立後に見る)
 //   DEBUG_DIR               失敗時のスクリーンショットと HTML の置き場(既定 /tmp/debug-out。volume に置くと作り直しても残る。7 日で削除)
 //   WARM_PRESEARCH_PARK     先に起こしたブラウザで検索しておく公園コード。カンマ区切りで複数可(例 1160,1050,1040。2026-11-01 から)。
 //                           既定 1040 = 猿江。空にすると検索の先取りをしない。ログイン画面の先取りは常に行う
-//   WARM_SEARCH_HTTP=0      検索の先取りをブラウザの外(src/search-cache.js。公園ごとに別の通信で同時に取る。既定 on。2026-11-21)で行うのをやめ、
+//   WARM_SEARCH_HTTP=0      検索の先取りをブラウザの外(src/search-cache.ts。公園ごとに別の通信で同時に取る。既定 on。2026-11-21)で行うのをやめ、
 //                           以前のとおり先に起こしたブラウザの中で公園を順番に検索する
 //   LINE_CHANNEL_ACCESS_TOKEN / LINE_USER_ID  結果カードと「確認が必要です」カードを LINE に push する。
-//                           回線断で送れなかったカードは PENDING_LINE_FILE に保存し、1 分ごとに再送(src/line-queue.js)
+//                           回線断で送れなかったカードは PENDING_LINE_FILE に保存し、1 分ごとに再送(src/line-queue.ts)
 //   BOOKING_PUBLIC_URL / WORKER_URL  そのカードのボタンに使う、外から届く URL(玄関の Worker)。WORKER_URL は自動予約の合図の宛先にも使う
-//   AUTO_BOOKING            フェーズ3 自動予約: 'on' / 'dry-run' / 'off'(既定)。src/auto-runner.js
+//   AUTO_BOOKING            フェーズ3 自動予約: 'on' / 'dry-run' / 'off'(既定)。src/auto-runner.ts
 //   AUTO_POLL_MS            空き照会の間隔(既定 60000。30000 未満にはならない)
 //   AUTO_STATE_FILE         自動予約の状態ファイル(既定 /var/lib/booking/auto-state.json)
 //   MOCK_SLOTS_FILE         あればサイトを見ずにこのファイルの空きを使う(dry-run の確認用)
 //
 // 方針:
 //   - 「予約」まで自動で押す(自宅回線なら reCAPTCHA v3 で通る)。v2 のチェックが出たときだけ noVNC で人間に渡す
-//   - 同時に扱う予約は1件だけ(画面が1つしかない)。フェーズ3 からは行列(src/booking-queue.js)で 1 件ずつ実行し、
+//   - 同時に扱う予約は1件だけ(画面が1つしかない)。フェーズ3 からは行列(src/booking-queue.ts)で 1 件ずつ実行し、
 //     手動(LINE ボタン)を自動予約より優先する。手動同士は従来どおり 409 busy
 //   - セッションは予約サイト側で約10分で切れるため、人間に渡してから HANDOFF_TIMEOUT_MS で打ち切る
 //   - 利用者番号・パスワード・Cookie・VNC パスワードはログに出さない
@@ -56,23 +56,27 @@ import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebSocketServer, createWebSocketStream } from 'ws';
-import { reserve, launchBrowserForReserve } from '../src/reserve.js';
-import { createBrowserWarmer } from '../src/browser-warmer.js';
-import { prefetchInPage } from '../src/site-inpage.js';
-import { createSearchCache } from '../src/search-cache.js';
-import { createFileLog } from '../src/file-log.js';
-import { createMorningDigest } from '../src/morning-digest.js';
-import { buildChallengeFlex, buildResultFlex, pushResult } from '../src/result-flex.js';
-import { createLineQueue } from '../src/line-queue.js';
-import { verify, sign, slotExpiry } from '../src/token.js';
-import { createBookingQueue } from '../src/booking-queue.js';
-import { createAutoState } from '../src/auto-state.js';
-import { createEventLog } from '../src/auto-events.js';
-import { codeHash, configSnapshot } from '../src/boot-info.js';
-import { createAutoRunner, createScraper } from '../src/auto-runner.js';
-import { createCalendarSyncRequester } from '../src/calendar-sync-request.js';
-import { createCancelRelay } from '../src/cancel-relay.js';
+import { reserve, launchBrowserForReserve } from '../src/reserve.ts';
+import { createBrowserWarmer } from '../src/browser-warmer.ts';
+import { prefetchInPage } from '../src/site-inpage.ts';
+import { createSearchCache } from '../src/search-cache.ts';
+import { createFileLog } from '../src/file-log.ts';
+import { createMorningDigest } from '../src/morning-digest.ts';
+import { buildChallengeFlex, buildResultFlex, pushResult } from '../src/result-flex.ts';
+import { createLineQueue } from '../src/line-queue.ts';
+import { verify, sign, slotExpiry } from '../src/token.ts';
+import { createBookingQueue } from '../src/booking-queue.ts';
+import { createAutoState } from '../src/auto-state.ts';
+import { createEventLog } from '../src/auto-events.ts';
+import { codeHash, configSnapshot } from '../src/boot-info.ts';
+import { createAutoRunner, createScraper } from '../src/auto-runner.ts';
+import { createCalendarSyncRequester } from '../src/calendar-sync-request.ts';
+import { createCancelRelay } from '../src/cancel-relay.ts';
+import { errorMessage, firstLine, isBookingPayload, isLineMessages, parseJson, prop, str } from '../src/guard.ts';
+import type { AutoRunner } from '../src/auto-runner.ts';
+import type { BookingPayload, BrowserBundle, HandoffInfo, JobKind, LabeledCredentials, LaunchOptions, ReserveOptions, ReserveResult } from '../src/types.ts';
 
 import { jstTodayIso } from '../../lib/date.ts';
 import { sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlansOrThrow, triggerCalendarSync, cancelReservationViaWorker, cancelLineViaWorker, verifySignedRequest } from '../../lib/auto-client.ts';
@@ -95,7 +99,7 @@ const HANDOFF_TIMEOUT_MS = 8 * 60 * 1000;
 const DONE_KEEP_MS = 10 * 60 * 1000;
 // noVNC クライアント(npm の lib は CommonJS なので、esbuild でブラウザ用 ESM に束ねたもの。npm run build:novnc)
 const NOVNC_BUNDLE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public', 'rfb.js');
-const PARK_NAMES = { 1040: '猿江恩賜公園', 1050: '亀戸中央公園', 1160: '大島小松川公園', 1060: '木場公園' };
+const PARK_NAMES: Record<string, string> = { 1040: '猿江恩賜公園', 1050: '亀戸中央公園', 1160: '大島小松川公園', 1060: '木場公園' };
 // ブラウザプロファイル(Cookie 等)の置き場所。PROFILE_LOCAL=1 のとき docker volume として持ち越す
 const PROFILE_DIR = '/tmp/profile';
 const PROFILE_LOCAL = process.env.PROFILE_LOCAL === '1';
@@ -104,7 +108,7 @@ const BROWSER_WARM = process.env.BROWSER_WARM !== '0';
 // 失敗時の画面(スクリーンショット・HTML)の保存先。volume に置けばコンテナを作り直しても残る(10/25 に「予約」送信後の応答を見られなかったため)。
 // 7 日より古いものは起動時に消す
 const DEBUG_DIR = process.env.DEBUG_DIR || '/tmp/debug-out';
-function pruneDebugDir() {
+function pruneDebugDir(): void {
   try {
     if (!fs.existsSync(DEBUG_DIR)) return;
     const cutoff = Date.now() - 7 * 86400 * 1000;
@@ -113,7 +117,7 @@ function pruneDebugDir() {
       if (fs.statSync(p).mtimeMs < cutoff) fs.rmSync(p, { force: true });
     }
   } catch (e) {
-    log(`失敗時の画面の置き場を掃除できませんでした(無視): ${e.message}`);
+    log(`失敗時の画面の置き場を掃除できませんでした(無視): ${errorMessage(e)}`);
   }
 }
 // 先に起こしたブラウザで、ログイン画面(鍵 loginJKey)と、最も出やすい公園の検索を前もって済ませておく(各 3〜5.5 秒の短縮。2026-10-25)
@@ -123,9 +127,9 @@ const LINE = { token: process.env.LINE_CHANNEL_ACCESS_TOKEN || '', to: process.e
 // LINE のカードに載せる、外(スマホ)から届く URL。玄関の Worker(固定 URL)を使う
 const PUBLIC_BASE = (process.env.BOOKING_PUBLIC_URL || process.env.WORKER_URL || '').replace(/\/$/, '');
 
-// ログは画面(docker logs)と、LOG_DIR があれば日付ごとのファイル(src/file-log.js。コンテナを作り直しても残る。7 日で消す)の両方へ
+// ログは画面(docker logs)と、LOG_DIR があれば日付ごとのファイル(src/file-log.ts。コンテナを作り直しても残る。7 日で消す)の両方へ
 const fileLog = createFileLog({ dir: process.env.LOG_DIR || '', keepDays: Number(process.env.LOG_KEEP_DAYS) || 30, log: (m) => console.log(`[${new Date().toISOString()}] ${m}`) });
-const log = (msg) => {
+const log = (msg: string): void => {
   const line = `[${new Date().toISOString()}] ${msg}`;
   console.log(line);
   fileLog.write(line);
@@ -135,7 +139,11 @@ const SERVER_STARTED_AT = Date.now();
 // LINE への push は「届くまで持ち越す」(回線断の間に送れなかった結果カードを取りこぼさない)。保存先は docker volume
 const lineQueue = createLineQueue({
   file: process.env.PENDING_LINE_FILE || '/var/lib/booking/pending-line.json',
-  push: (message) => pushResult(message, LINE),
+  // 送るもの(ファイルから読み戻した分も含む)が LINE のメッセージの形か確かめてから送る。違えば例外 = 送信の失敗と同じ扱い(持ち越して、古くなったら捨てる)
+  push: (message) => {
+    if (!isLineMessages(message)) throw new Error('LINE に送るメッセージの形が想定外です');
+    return pushResult(message, LINE);
+  },
   log,
 }).start();
 // 夜間(0:00〜8:00)の自動予約の成立カードは溜めて 8:00 にまとめて送る(本人依頼 2026-10-26。寝ている間に届いても見ないため)。
@@ -149,7 +157,7 @@ const morningDigest =
       })
     : null;
 
-function credentialsFor(person) {
+function credentialsFor(person: unknown): { userId: string | undefined; password: string | undefined; label: string } {
   const p = person === 'B' ? 'B' : 'A';
   return {
     userId: process.env[`SITE_USER_${p}`],
@@ -161,18 +169,29 @@ function credentialsFor(person) {
 // ---- 予約の実行(行列で 1 件ずつ。手動優先) ----
 const queue = createBookingQueue({ log });
 // token → セッション。終わったものも DONE_KEEP_MS の間は残す(結果画面・/status 用)
-const sessions = new Map();
-// session = { token, payload, label, kind: 'manual'|'auto', status: 'queued'|'starting'|'ready'|'done', message, result, startedAt, readyAt, finish(reason) }
+interface Session {
+  token: string;
+  payload: BookingPayload;
+  label: string;
+  kind: JobKind;
+  status: 'queued' | 'starting' | 'ready' | 'done';
+  message: string | undefined;
+  result: ReserveResult | null;
+  startedAt: number | null;
+  readyAt: number | null;
+  finish: ((reason: string) => void) | null;
+}
+const sessions = new Map<string, Session>();
 
-function slotText(p) {
-  const [y, m, d] = p.date.split('-').map(Number);
+function slotText(p: BookingPayload): string {
+  const [y = NaN, m = NaN, d = NaN] = p.date.split('-').map(Number);
   const dow = '日月火水木金土'[new Date(y, m - 1, d).getDay()];
   return `${PARK_NAMES[p.park] || p.park} ${m}/${d}(${dow}) ${p.startHour}:00-${Number(p.startHour) + 2}:00`;
 }
 
-function newSession(token, payload, kind) {
+function newSession(token: string, payload: BookingPayload, kind: JobKind): Session {
   const creds = credentialsFor(payload.person);
-  const s = {
+  const s: Session = {
     token,
     payload,
     label: creds.label,
@@ -189,8 +208,8 @@ function newSession(token, payload, kind) {
 }
 
 // ブラウザの起動オプション(予約の実行と、先に起こしておく warmer で同じものを使う)
-function launchOptions() {
-  const o = { headless: false, launchArgs: [`--window-size=${SCREEN_W},${SCREEN_H}`, '--window-position=0,0'], viewport: null };
+function launchOptions(): LaunchOptions {
+  const o: LaunchOptions = { headless: false, launchArgs: [`--window-size=${SCREEN_W},${SCREEN_H}`, '--window-position=0,0'], viewport: null };
   if (PROFILE_LOCAL) o.userDataDir = PROFILE_DIR; // ブラウザプロファイル(Cookie 等)を前回から引き継ぐ
   return o;
 }
@@ -209,18 +228,18 @@ const warmer = BROWSER_WARM
       log: (m) => log(`[warm] ${m}`),
     })
   : null;
-async function acquireWarmBrowser() {
+async function acquireWarmBrowser(): Promise<BrowserBundle | null> {
   if (!warmer) return null;
   try {
     return await warmer.acquire();
   } catch (e) {
-    log(`  [warm] 先に起こしたブラウザを受け取れませんでした(普通に起動します): ${e.message.split('\n')[0]}`);
+    log(`  [warm] 先に起こしたブラウザを受け取れませんでした(普通に起動します): ${firstLine(errorMessage(e))}`);
     return null;
   }
 }
 
 // 予約フロー本体(行列の中で呼ばれる)。extra は reserve() への追加オプション(自動予約の reservationList / beforeApply)
-async function runReserve(s, extra = {}) {
+async function runReserve(s: Session, extra: Pick<ReserveOptions, 'reservationList' | 'listAfter' | 'beforeApply'> & { stillVacant?: () => unknown } = {}): Promise<ReserveResult> {
   // stillVacant(自動予約のみ): 直近の空き照会にその枠がまだあれば true。false ならやり直し(高速経路 2 回目・UI 操作)を省いて taken で終える
   // (2026-10-26 16:24: 高速経路 2 回が都サイトの一時エラーで失敗 → UI 操作のやり直し 90 秒の間に照会は「枠が消えた」を見ていた)
   const { stillVacant, ...extraOptions } = extra;
@@ -232,18 +251,19 @@ async function runReserve(s, extra = {}) {
   s.message = 'ログインして枠を選んでいます…';
 
   // 人間に画面を渡す(reCAPTCHA v2 が出たときだけ呼ばれる)。人間の操作が終わる(画面が変わる)か、時間切れ/中止まで待つ
-  const handoff = ({ page, facility }) =>
-    new Promise((resolve) => {
+  const handoff = ({ page, facility }: HandoffInfo) =>
+    new Promise<void>((resolve) => {
+      const readyAt = Date.now();
       s.status = 'ready';
-      s.readyAt = Date.now();
+      s.readyAt = readyAt;
       s.message = '画面を表示しています';
       // ボタンを押した人がもう待機画面を閉じていても気づけるよう、LINE に「確認が必要です」カードを送る(失敗しても続行)
       if (LINE.token && LINE.to && PUBLIC_BASE) {
         const url = `${PUBLIC_BASE}/vnc?token=${encodeURIComponent(token)}`;
-        lineQueue.send(buildChallengeFlex({ slot, facility, label: s.label, url, minutes: HANDOFF_TIMEOUT_MS / 60000 }), '  reCAPTCHA の確認依頼');
+        void lineQueue.send(buildChallengeFlex({ slot, facility, label: s.label, url, minutes: HANDOFF_TIMEOUT_MS / 60000 }), '  reCAPTCHA の確認依頼');
       }
       let finished = false;
-      const finish = (reason) => {
+      const finish = (reason: string): void => {
         if (finished) return;
         finished = true;
         clearInterval(timer);
@@ -252,7 +272,7 @@ async function runReserve(s, extra = {}) {
       };
       s.finish = finish;
       const timer = setInterval(async () => {
-        if (Date.now() - s.readyAt > HANDOFF_TIMEOUT_MS) return finish('時間切れ');
+        if (Date.now() - readyAt > HANDOFF_TIMEOUT_MS) return finish('時間切れ');
         try {
           const head = await page.evaluate(() => document.documentElement.outerHTML.slice(0, 500));
           const id = head.match(/<!-- (\w+\.jsp) -->/)?.[1];
@@ -270,7 +290,7 @@ async function runReserve(s, extra = {}) {
   const slot = { park: payload.park, date: payload.date, startHour: Number(payload.startHour), people: Number(payload.people || 2), vacant };
   log(`予約フロー開始${s.kind === 'auto' ? '(自動予約)' : ''}: ${slotText(payload)} 予約者=${creds.label}`);
   const credentials = { userId: creds.userId, password: creds.password };
-  const browserOptions = {
+  const browserOptions: ReserveOptions = {
     ...launchOptions(),
     onChallenge: handoff,
     debugDir: DEBUG_DIR, // 失敗時のスクリーンショットと HTML(個人情報を含む。Pi の外に出さない)
@@ -281,7 +301,7 @@ async function runReserve(s, extra = {}) {
       return searchCache ? searchCache.current() : null;
     },
   };
-  let result;
+  let result: ReserveResult;
   try {
     // まず高速経路(ブラウザ内 fetch でログイン〜枠選択)。一時エラーなら全ブラウザ方式(UI 操作)で1回やり直す。
     // 環境変数 FAST_PATH=0 で高速経路を使わず、最初から UI 操作(人間らしい操作)で進める(reCAPTCHA の重さの比較用)
@@ -292,7 +312,7 @@ async function runReserve(s, extra = {}) {
     const warm1 = await acquireWarmBrowser();
     result = await reserve(slot, credentials, { ...browserOptions, fastInPage: useFast, warm: warm1 });
     // 試行の記録(auto-events の result)に載せる診断: 経路・先起こしの有無・所要・やり直しの理由(10/25 に遅い試行の原因が追えなかったため)
-    result.diag = { ...(result.diag || {}), path: useFast ? 'fast' : 'ui', warm: !!warm1, elapsedMs: result.elapsedMs };
+    result.diag = { ...result.diag, path: useFast ? 'fast' : 'ui', warm: !!warm1, elapsedMs: result.elapsedMs };
     if (useFast && result.status === 'error') {
       // 高速経路の error は、まず高速経路でもう一度(新しいセッション。約 30 秒)。都サイトの一時エラー(「データ通信を正しく行うことが
       // できませんでした」・セッション未認識)はやり直せば通ることが多く、UI 操作のやり直し(70〜120 秒)で枠が消えていた(2026-10-26 00:12 の実例)。
@@ -304,32 +324,32 @@ async function runReserve(s, extra = {}) {
       const goneMessage = 'その枠は空きではありませんでした(やり直す前の照会で消えていた)';
       if (goneNow()) {
         log(`  高速経路の結果が error だが、その後の空き照会で枠が消えているためやり直しません: ${result.message}`);
-        result = { status: 'taken', message: goneMessage, elapsedMs: result.elapsedMs, diag: { ...(result.diag || {}), firstError, firstMs, skippedRetry: 'gone' } };
+        result = { status: 'taken', message: goneMessage, elapsedMs: result.elapsedMs, diag: { ...result.diag, firstError, firstMs, skippedRetry: 'gone' } };
       } else {
         log(`  高速経路の結果が error のため、高速経路でもう一度: ${result.message}`);
         s.message = 'もう一度確かめています(高速経路)…';
         const warm2 = await acquireWarmBrowser();
         result = await reserve(slot, credentials, { ...browserOptions, fastInPage: true, warm: warm2 });
-        result.diag = { ...(result.diag || {}), path: 'fast2', warm: !!warm2, elapsedMs: result.elapsedMs, firstError, firstMs };
+        result.diag = { ...result.diag, path: 'fast2', warm: !!warm2, elapsedMs: result.elapsedMs, firstError, firstMs };
         if (result.status === 'error' && !firstApplySent && !result.diag?.applySent) {
           const secondError = result.message;
           const secondMs = result.elapsedMs;
           if (goneNow()) {
             log(`  高速経路が 2 回とも error だが、その後の空き照会で枠が消えているため UI 操作ではやり直しません: ${result.message}`);
-            result = { status: 'taken', message: goneMessage, elapsedMs: result.elapsedMs, diag: { ...(result.diag || {}), secondError, secondMs, skippedRetry: 'gone' } };
+            result = { status: 'taken', message: goneMessage, elapsedMs: result.elapsedMs, diag: { ...result.diag, secondError, secondMs, skippedRetry: 'gone' } };
           } else {
             log(`  高速経路が 2 回とも error のためブラウザ方式でやり直し: ${result.message}`);
             s.message = 'ブラウザでログインして枠を選んでいます(やり直し)…';
             const warm3 = await acquireWarmBrowser();
             result = await reserve(slot, credentials, { ...browserOptions, warm: warm3 });
-            result.diag = { ...(result.diag || {}), path: 'ui', warm: !!warm3, elapsedMs: result.elapsedMs, firstError, firstMs, secondError, secondMs };
+            result.diag = { ...result.diag, path: 'ui', warm: !!warm3, elapsedMs: result.elapsedMs, firstError, firstMs, secondError, secondMs };
           }
         }
       }
     }
   } catch (e) {
-    result = { status: 'error', message: e.message };
-    log(`予約フロー例外: ${e.message}`);
+    result = { status: 'error', message: errorMessage(e) };
+    log(`予約フロー例外: ${errorMessage(e)}`);
   }
   s.status = 'done';
   warmer?.resume(); // 予約が終わった合図(warmer はこれまで新しい Chromium を起こさない。先に起こした束が閉じられているかも確かめる)
@@ -343,7 +363,7 @@ async function runReserve(s, extra = {}) {
     autoRunner?.noteBooked(payload.person === 'B' ? 'B' : 'A', { date: payload.date, start: `${String(Number(payload.startHour)).padStart(2, '0')}:00`, park: payload.park });
     // 手で取れた日の「追加枠」も全部消す(同じ日は 1 件取れたら残りは取らない。2026-11-03。自動予約は auto-runner が同じことをする)
     if (WORKER_URL && SECRET) {
-      dropAllowedSlots(WORKER_URL, SECRET, [{ date: payload.date }]).catch((e) => log(`追加枠の削除を Worker に頼めませんでした: ${e.message}`));
+      dropAllowedSlots(WORKER_URL, SECRET, [{ date: payload.date }]).catch((e: unknown) => log(`追加枠の削除を Worker に頼めませんでした: ${errorMessage(e)}`));
     }
   }
   // 手動の結果は LINE にも送る(ボタンを押した本人以外にも分かるように)。自動予約のカードは auto-runner が送る
@@ -357,7 +377,7 @@ async function runReserve(s, extra = {}) {
 }
 
 // ---- フェーズ3 自動予約(AUTO_BOOKING=on|dry-run のとき起動) ----
-const AUTO_MODE = (() => {
+const AUTO_MODE = ((): 'on' | 'dry-run' | 'off' => {
   const v = String(process.env.AUTO_BOOKING || 'off').trim().toLowerCase();
   if (v === 'on' || v === '1') return 'on';
   if (v === 'dry-run' || v === 'dryrun') return 'dry-run';
@@ -366,13 +386,13 @@ const AUTO_MODE = (() => {
 const WORKER_URL = (process.env.WORKER_URL || process.env.BOOKING_PUBLIC_URL || '').replace(/\/$/, '');
 // フェーズ11: 予約が成立した直後に Worker へ「その人の Google カレンダーを同期して」と頼む(fire-and-forget。失敗してもログだけ。
 // Worker は毎時 0 分にも同じ同期をするので、ここが落ちても最大 1 時間遅れて載る)
-// 都サイトが混んで同期が空振りしたとき(予約一覧を取れない)は 3 分後にやり直す(3 回まで。src/calendar-sync-request.js。2026-11-22)
+// 都サイトが混んで同期が空振りしたとき(予約一覧を取れない)は 3 分後にやり直す(3 回まで。src/calendar-sync-request.ts。2026-11-22)
 const calendarSyncRequest = createCalendarSyncRequester({ trigger: (person, reason) => triggerCalendarSync(WORKER_URL, SECRET, person, { reason }), log });
-function requestCalendarSync(person, reason) {
+function requestCalendarSync(person: unknown, reason: string): void {
   if (!WORKER_URL || !SECRET || (person !== 'A' && person !== 'B')) return;
-  calendarSyncRequest(person, reason);
+  void calendarSyncRequest(person, reason);
 }
-let autoRunner = null;
+let autoRunner: AutoRunner | null = null;
 if (AUTO_MODE !== 'off') {
   if (!WORKER_URL || !SECRET) {
     log('自動予約: WORKER_URL と BOOKING_SIGNING_SECRET が必要です。起動しません');
@@ -382,11 +402,11 @@ if (AUTO_MODE !== 'off') {
     // 枠の出現・消滅・試行の記録(照会間隔の調整用。pc/auto-stats.sh で集計。'' で記録しない)
     const eventsFile = process.env.AUTO_EVENTS_FILE ?? '/var/lib/booking/auto-events.jsonl';
     const eventLog = eventsFile ? createEventLog({ file: eventsFile, log }) : null;
-    // 起動の記録: どの版のコード(code)が・どの設定(config)で動き始めたか。記録を改修の前後で比べるときの境目になる(src/boot-info.js)
+    // 起動の記録: どの版のコード(code)が・どの設定(config)で動き始めたか。記録を改修の前後で比べるときの境目になる(src/boot-info.ts)
     try {
       eventLog?.append({ at: Date.now(), type: 'boot', code: codeHash(), config: configSnapshot(), poll: (AUTO_BOOKING.POLL_SCHEDULE || []).map((w) => ({ from: w.FROM, to: w.TO, sec: Math.round(w.POLL_INTERVAL_MS / 1000), ...(w.DAY != null ? { day: w.DAY } : {}) })) });
     } catch (e) {
-      log(`起動の記録に失敗(動作には影響しません): ${e.message}`);
+      log(`起動の記録に失敗(動作には影響しません): ${errorMessage(e)}`);
     }
     autoRunner = createAutoRunner({
       mode: AUTO_MODE,
@@ -403,9 +423,9 @@ if (AUTO_MODE !== 'off') {
         cancel: (target) => cancelReservationViaWorker(WORKER_URL, SECRET, target),
         calendarSync: (person) => requestCalendarSync(person, 'auto-booked'),
       },
-      credentialsFor: (person) => {
+      credentialsFor: (person): LabeledCredentials | null => {
         const c = credentialsFor(person);
-        return c.userId && c.password ? c : null;
+        return c.userId && c.password ? { userId: c.userId, password: c.password, label: c.label } : null;
       },
       // 候補 1 件の予約実行(行列の中で呼ばれる)。手動と同じセッション扱いにして、reCAPTCHA v2 の /vnc も同じ仕組みで動くようにする
       // 手元の予約一覧が使えるとき、予約の前の一覧(昼間 4.5 秒)を省き、成立の後に見る(AUTO_SKIP_LIST=0 で従来どおり予約の前に見る。2026-11-19)
@@ -419,9 +439,9 @@ if (AUTO_MODE !== 'off') {
         // 2026-10-25 は渡さなかった: サーバーは枠選択 Ajax でも確認画面でも空きを検証せず(送った akiNum が 1 以上なら空きでないセルでも
         // 選べて確認画面に到達)、空きの検証は最後の「予約」送信だけで、先に取られていた回に「予約」を押したときの応答が未確認だったため。
         // 2026-10-26・11-01 の実例でその応答が分かった: 確認画面が再表示され onload に errorMsg「エラーが発生しました。(施設予約に失敗しました。)」。
-        // reserve.js はこれを taken にする(予約は入らず、ペナルティもない)。取られていた回は 20 秒 → 45 秒ほどかかるが、空いていた回が 5〜10 秒速くなる。
+        // reserve.ts はこれを taken にする(予約は入らず、ペナルティもない)。取られていた回は 20 秒 → 45 秒ほどかかるが、空いていた回が 5〜10 秒速くなる。
         // ログインと週データの同時要求は不可(週データが空で返る。2026-11-01 実測 2 回)
-        const payload = { park: c.park, date: c.date, startHour: Number(c.startHour), people: AUTO_BOOKING.PEOPLE, person: c.person, auto: 1, exp: slotExpiry(c.date, c.startHour), vacant: Number(c.count) >= 1 ? Number(c.count) : null };
+        const payload = { park: c.park, date: c.date, startHour: Number(c.startHour), people: AUTO_BOOKING.PEOPLE, person: c.person, auto: 1, exp: slotExpiry(c.date, Number(c.startHour)), vacant: Number(c.count) >= 1 ? Number(c.count) : null };
         const token = sign(payload, SECRET);
         const s = newSession(token, payload, 'auto');
         return runReserve(s, { reservationList: !skipList, listAfter: !!skipList, beforeApply, stillVacant });
@@ -445,8 +465,9 @@ if (AUTO_MODE !== 'off') {
 }
 
 // ---- HTML ----
-const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const page = (title, body) => `<!doctype html><html lang="ja"><head><meta charset="utf-8">
+const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = (t: unknown): string => str(t).replace(/[&<>"']/g, (c) => ESCAPES[c] ?? c);
+const page = (title: string, body: string): string => `<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>${esc(title)}</title>
 <style>
@@ -463,7 +484,7 @@ const page = (title, body) => `<!doctype html><html lang="ja"><head><meta charse
 </style></head><body>${body}</body></html>`;
 
 // noVNC 画面や結果画面を、準備が整う前に開いたときの表示(数秒後に自動で再読み込み)
-function preparingPage(s) {
+function preparingPage(s: Session): string {
   return page(
     '準備中',
     `<meta http-equiv="refresh" content="3">
@@ -476,10 +497,10 @@ function preparingPage(s) {
   );
 }
 
-function resultPage(s) {
-  const r = s.result || { status: 'error', message: s.message };
+function resultPage(s: Session): string {
+  const r: ReserveResult = s.result || { status: 'error', message: s.message };
   const ok = r.status === 'success';
-  const STATUS = {
+  const STATUS: Record<string, string> = {
     success: '予約が完了しました',
     abandoned: '予約は行われませんでした(操作が完了しなかったか、中止しました)',
     taken: '先に予約されていました',
@@ -498,7 +519,7 @@ function resultPage(s) {
   );
 }
 
-function vncPage(token, s) {
+function vncPage(token: string, s: Session): string {
   return `<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>予約サイトを操作</title>
@@ -541,19 +562,21 @@ function vncPage(token, s) {
 </script></body></html>`;
 }
 
-function simplePage(title, body, status = 200) {
+function simplePage(title: string, body: string, status = 200): [number, string] {
   return [status, page(title, `<div class="card"><h1>${esc(title)}</h1><div class="muted">${body}</div></div>`)];
 }
 
 // ---- HTTP ----
-function send(res, status, body, type = 'text/html; charset=utf-8') {
+function send(res: ServerResponse, status: number, body: string, type = 'text/html; charset=utf-8'): void {
   res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
   res.end(body);
 }
 
-function tokenOf(url) {
+// 署名が合っていても、中身が予約に使える形(公園・日付・開始時刻)でなければ無効なトークンとして扱う
+function tokenOf(url: URL): { token: string; payload: BookingPayload | null } {
   const token = url.searchParams.get('token') || '';
-  return { token, payload: verify(token, SECRET) };
+  const payload = verify(token, SECRET);
+  return { token, payload: isBookingPayload(payload) ? payload : null };
 }
 
 // ---- LINE の取消「はい」を引き受ける(2026-11-24) ----
@@ -565,46 +588,55 @@ const cancelRelay = createCancelRelay({
   log: (m) => log(`[取消] ${m}`),
 });
 const CANCEL_WAIT_MAX_MS = 25000;
-function handleCancelRelay(req, res) {
-  const chunks = [];
+function handleCancelRelay(req: IncomingMessage, res: ServerResponse): void {
+  const chunks: Buffer[] = [];
   let size = 0;
-  req.on('data', (c) => {
+  const header = (name: string): string | null => {
+    const v = req.headers[name];
+    return typeof v === 'string' ? v : null;
+  };
+  req.on('data', (c: Buffer) => {
     size += c.length;
     if (size <= 16384) chunks.push(c);
   });
   req.on('end', async () => {
-    const json = (status, body) => send(res, status, JSON.stringify(body), 'application/json');
+    const json = (status: number, body: unknown) => send(res, status, JSON.stringify(body), 'application/json');
     const body = Buffer.concat(chunks).toString('utf8');
-    const ok = size <= 16384 && verifySignedRequest(SECRET, { method: 'POST', path: '/cancel', body, ts: req.headers['x-booking-ts'], auth: req.headers['x-booking-auth'] });
+    const ok = size <= 16384 && verifySignedRequest(SECRET, { method: 'POST', path: '/cancel', body, ts: header('x-booking-ts'), auth: header('x-booking-auth') });
     if (!ok) {
       log('[取消] 署名が合わない依頼を断りました');
       return json(401, { status: 'unauthorized' });
     }
     if (!WORKER_URL) return json(503, { status: 'no_worker' });
-    let parsed;
+    let parsed: unknown;
     try {
-      parsed = JSON.parse(body);
+      parsed = parseJson(body);
     } catch {
       return json(400, { status: 'bad_request' });
     }
-    if (typeof parsed.data !== 'string' || !parsed.data) return json(400, { status: 'bad_request' });
-    const waitMs = Math.min(Math.max(Number(parsed.waitMs) || 0, 0), CANCEL_WAIT_MAX_MS);
+    const data = prop(parsed, 'data');
+    if (typeof data !== 'string' || !data) return json(400, { status: 'bad_request' });
+    const waitMs = Math.min(Math.max(Number(prop(parsed, 'waitMs')) || 0, 0), CANCEL_WAIT_MAX_MS);
     // 返事を受け取ってもらえなかった(Worker 側が先に切った)ときは、結果を push に切り替える
     res.on('close', () => {
-      if (!res.writableFinished) cancelRelay.wantPush(parsed.data);
+      if (!res.writableFinished) cancelRelay.wantPush(data);
     });
-    const r = await cancelRelay.request(parsed.data, waitMs);
+    const r = await cancelRelay.request(data, waitMs);
     log(`[取消] Worker に返答: ${r.status}`);
     json(200, r);
   });
 }
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const url = new URL(req.url ?? '', `http://${req.headers.host || 'localhost'}`);
   const p = url.pathname;
 
   if (p === '/healthz' || p === '/warmup') return send(res, 200, 'ok\n', 'text/plain');
   if (p === '/auto/status') {
+    // 同じ値を何度も読む所は、先に 1 回読んでおく(中身は書き換え前と同じ)
+    const ex = autoRunner?.exclusions() ?? null;
+    const list = autoRunner?.siteList() ?? null;
+    const running = queue.current();
     return send(
       res,
       200,
@@ -619,9 +651,9 @@ const server = http.createServer((req, res) => {
         now: Date.now(),
         intervalMs: autoRunner?.intervalMs ?? null,
         lastCycle: autoRunner?.lastCycle() ?? null,
-        // 先に起こしてあるブラウザの状態(src/browser-warmer.js。auto-check が表示する)
+        // 先に起こしてあるブラウザの状態(src/browser-warmer.ts。auto-check が表示する)
         warm: warmer ? warmer.status() : null,
-        // 検索の先取り(ブラウザの外。src/search-cache.js)で今使える公園
+        // 検索の先取り(ブラウザの外。src/search-cache.ts)で今使える公園
         searchCache: searchCache ? searchCache.status() : null,
         // 夜間に溜めている成立カード(8:00 にまとめて送る)
         nightHold: morningDigest ? morningDigest.status() : null,
@@ -629,14 +661,10 @@ const server = http.createServer((req, res) => {
         consecutiveFailures: autoRunner?.consecutiveFailures() ?? null,
         // 直近の照会で見えていた監視対象の空き(実枠テストで枠を選ぶときに見る)
         targets: autoRunner ? autoRunner.lastTargets().map((s) => ({ key: slotKey(s), ...s })) : null,
-        exclusions: autoRunner?.exclusions()
-          ? { dates: autoRunner.exclusions().dates.length, slots: autoRunner.exclusions().slots.length, allowSlots: (autoRunner.exclusions().allowSlots || []).length, at: autoRunner.exclusions().at }
-          : null,
+        exclusions: ex ? { dates: ex.dates.length, slots: ex.slots.length, allowSlots: (ex.allowSlots || []).length, at: ex.at } : null,
         // 手元の予約一覧(1 時間ごとに取り直し。既に予約のある日をログインせずに見送るのに使う)。件数と取った時刻、サイトと比べた結果(check。起動してからの回数)
-        siteList: autoRunner?.siteList()
-          ? { at: autoRunner.siteList().at, counts: Object.fromEntries(Object.entries(autoRunner.siteList().byPerson).map(([k, v]) => [k, v.length])), check: autoRunner.siteListCheck() }
-          : null,
-        queue: { running: queue.current() ? { kind: queue.current().kind, id: queue.current().id } : null, waiting: queue.waiting().map((j) => ({ kind: j.kind, id: j.id })) },
+        siteList: autoRunner && list ? { at: list.at, counts: Object.fromEntries(Object.entries(list.byPerson).map(([k, v]) => [k, v.length])), check: autoRunner.siteListCheck() } : null,
+        queue: { running: running ? { kind: running.kind, id: running.id } : null, waiting: queue.waiting().map((j) => ({ kind: j.kind, id: j.id })) },
       }),
       'application/json'
     );
@@ -649,13 +677,13 @@ const server = http.createServer((req, res) => {
     return fs.createReadStream(NOVNC_BUNDLE).pipe(res);
   }
 
-  // LINE の取消「はい」(Worker から署名付きで。2026-11-24)。Worker の 30 秒枠の外で最後まで取り消す(src/cancel-relay.js)
+  // LINE の取消「はい」(Worker から署名付きで。2026-11-24)。Worker の 30 秒枠の外で最後まで取り消す(src/cancel-relay.ts)
   if (p === '/cancel' && req.method === 'POST') return handleCancelRelay(req, res);
 
   if (!['/book', '/status', '/vnc', '/abort', '/result'].includes(p)) return send(res, 404, 'not found', 'text/plain');
 
   const { token, payload } = tokenOf(url);
-  const json = (status, body) => send(res, status, JSON.stringify(body), 'application/json');
+  const json = (status: number, body: unknown) => send(res, status, JSON.stringify(body), 'application/json');
   if (!payload) {
     if (p === '/status' || p === '/book') return json(403, { status: 'invalid' });
     return send(res, ...simplePage('このリンクは使えません', 'リンクの期限が切れているか、正しくありません。新しい通知のボタンから開いてください。', 403));
@@ -663,7 +691,7 @@ const server = http.createServer((req, res) => {
 
   if (p === '/book') {
     // 予約者はトークンに入っている(通知側が「<呼び名>で予約」ボタンごとに署名)。無いトークンは受け付けない
-    if (!['A', 'B'].includes(payload.person)) return json(400, { status: 'no_person' });
+    if (payload.person !== 'A' && payload.person !== 'B') return json(400, { status: 'no_person' });
     const existing = sessions.get(token);
     if (existing) {
       // 同じ枠で終わった処理があるとき: 予約が成立していれば「済み」(二重予約防止)。それ以外(中止・失敗)はやり直せる
@@ -699,11 +727,17 @@ const server = http.createServer((req, res) => {
 // ---- WebSocket → VNC(TCP 5900) 橋渡し ----
 const wss = new WebSocketServer({ noServer: true });
 server.on('upgrade', (req, socket, head) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  if (url.pathname !== '/websockify') return socket.destroy();
+  const url = new URL(req.url ?? '', `http://${req.headers.host || 'localhost'}`);
+  if (url.pathname !== '/websockify') {
+    socket.destroy();
+    return;
+  }
   const { token, payload } = tokenOf(url);
   const session = sessions.get(token);
-  if (!payload || !session || session.status !== 'ready') return socket.destroy();
+  if (!payload || !session || session.status !== 'ready') {
+    socket.destroy();
+    return;
+  }
   wss.handleUpgrade(req, socket, head, (ws) => {
     const vnc = net.connect(VNC_PORT, '127.0.0.1');
     const stream = createWebSocketStream(ws, { decodeStrings: false });

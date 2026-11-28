@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sign, verify, slotExpiry } from '../src/token.js';
+import { sign, verify, slotExpiry } from '../src/token.ts';
 
 const SECRET = 'test-secret';
 const payload = { park: '1050', date: '2026-09-17', startHour: 15, people: 2, person: 'A', exp: slotExpiry('2026-09-17', 15) };

@@ -189,7 +189,7 @@ docker compose ps                                                      # 3 サ�
 
 ## §7 実枠で通し → 運用開始
 
-1. (構築時の方法)署名付きの予約 URL を Pi 上で発行してスマホで開く: `docker compose exec booking node --input-type=module -e "import {sign,slotExpiry} from './src/token.js'; ..."`
+1. (構築時の方法)署名付きの予約 URL を Pi 上で発行してスマホで開く: `docker compose exec booking node --input-type=module -e "import {sign,slotExpiry} from './src/token.ts'; ..."`
    → 自動予約 → 結果。**運用開始後は LINE 通知カードの「<呼び名>で予約」ボタン(postback)がこの代わり**
 2. 予約サイトでテスト予約をキャンセル(テニスは利用日の 4 日前まで無料。LINE の「よやく」→「キャンセル」でも可)
 3. GitHub Secrets に `BOOKING_BASE_URL=https://<WorkerのURL>` を登録 → 次の空き通知から「予約」ボタンが付く
@@ -211,11 +211,14 @@ docker compose ps                                                      # 3 サ�
 - **ログ**: `docker compose logs` はコンテナを作り直すと消える。サーバーのログは `/var/lib/booking/logs/server-YYYY-MM-DD.log`(volume。30 日分。`LOG_KEEP_DAYS`。2026-11-24 に 7 → 30)にも残る(2026-10-25)。
   予約の試行の内訳(経路・所要・やり直しの理由)は `./auto-stats.sh 7 --list` の各行末〔…〕にも出る
 - **更新**: `cd ~/tennis-court-monitor/booking/pc && git pull && docker compose up -d --build`
+  **pull と再ビルドは必ずセットで**(2026-11-28 に booking/ を TypeScript にして、起動するファイルが `server/server.ts`・`server/register.ts` に変わった。
+  URL 登録(registrar)の起動コマンドは `docker-compose.yml` に、サーバーの起動コマンドはイメージの中にあるので、片方だけ新しいと起動できない)。
+  **前の版へ戻すとき**も同じ: イメージを戻すなら `git checkout <前のコミット>` で `docker-compose.yml` も前の版にしてから `docker compose up -d`
   予約の実行中(Chromium が開いている最中)に作り直すと、プロファイルに Chromium の「使用中」の印(SingletonLock)が残って以後ブラウザが起動できなくなるが、
   起動スクリプト(docker-entrypoint.sh)が始める前に消すので手当は不要(2026-10-25 15:56 の反映で発生し、同日に組み込み)。
   中断された予約は状態ファイルで「実行中」のまま残らない(起動時に消して、同じ枠が空いていればまた試す)
 - **所要(どこに何秒かかっているか)**: `./auto-stats.sh 60` の「所要(週ごと)」に、照会の所要(9〜24 時の中央値・遅いほうの 1 割)、成立率、予約の各段階(発見→開始・枠選択・確認画面・押すまで・応答・後片付け)、ログインと枠選択の通信の所要が週ごとに出る。「起動の記録」は新しい版を反映した境目(コードの印 `code` が変わった所)。改修の前後を比べるときはこの 2 つを見る(2026-11-24〜。それより前の週は照会と一部の段階が空欄)
-- **照会間隔の調整の材料**: `./auto-stats.sh 30 --list`(直近 30 日。枠がいつ出て・何分で消えて・取れたか/先を越されたかを時台別・間隔別に集計。記録は `/var/lib/booking/auto-events.jsonl`、中身の説明は `booking/src/auto-events.js`。2026-10-11〜)
+- **照会間隔の調整の材料**: `./auto-stats.sh 30 --list`(直近 30 日。枠がいつ出て・何分で消えて・取れたか/先を越されたかを時台別・間隔別に集計。記録は `/var/lib/booking/auto-events.jsonl`、中身の説明は `booking/src/auto-events.ts`。2026-10-11〜)
 - **OS の更新(方針 2026-09-13。予約中断のリスクは受け入れる判断)**: **毎朝 4:00(±10 分)に OS・カーネル・Docker をすべて自動更新**し、
   再起動が必要なら **4:30 に自動再起動**する(`unattended-upgrades`。設定は `apt/` と `systemd/apt-daily-upgrade-override.conf`、pi-init.sh §7 が置く)。
   Docker の更新ではコンテナが 20〜30 秒再起動する。監視(毎時)があるので、更新で朝から止まっていても 1 時間以内に LINE で分かる。

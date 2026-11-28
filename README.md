@@ -57,7 +57,7 @@ lib/state.ts                 前回結果(state.json)との差分検出
 lib/notify.ts                LINEへのpush通知(カード型Flex Message)
 lib/date.ts                  JST基準の日付ユーティリティ
 lib/auto-rules.ts            フェーズ3 自動予約の判断ルール(ペナルティ境界・除外日/除外枠・公園→時間帯の優先順・予約者・通知の振り分け・
-                             予定との重なり/隣接の判定)。Actions(check.ts)と Pi(booking/src/auto-runner.js)が同じコードを使う
+                             予定との重なり/隣接の判定)。Actions(check.ts)と Pi(booking/src/auto-runner.ts)が同じコードを使う
 lib/auto-client.ts           Worker の /auto/* を署名付きで呼ぶ(Actions は生存と除外一覧・A・B の予定の取得、Pi は heartbeat と除外枠の登録)
 lib/guard.ts                 外から来た値(JSON・Worker の応答)の中身を確かめる関数(確かめてから型を付ける)
 lib/types.ts                 lib/ 全体で使う型(空き枠・予定・除外一覧など)
@@ -72,21 +72,23 @@ docs/PROMPT_フェーズ3_自動予約.md フェーズ3 の要件表と実測デ
 docs/PROMPT.md               scrape.js実装時にClaude Codeへ渡した指示(記録用)
 
 booking/                     フェーズ2 予約支援 + フェーズ3 自動予約(自宅の Raspberry Pi 5 で動かす Docker コンテナ。lib/ を共用)
-  src/reserve.js             Playwright で ログイン→検索→枠選択→予約内容確認→「予約」→完了画面の解析。v2 が出たら人間へ引き渡し。
+  src/reserve.ts             Playwright で ログイン→検索→枠選択→予約内容確認→「予約」→完了画面の解析。v2 が出たら人間へ引き渡し。
                              完了画面に到達しなくても予約一覧で成立を確かめる(verifyByList)。
                              reservationList/beforeApply オプションでログイン直後に予約一覧を見て件数の上限を判定(フェーズ3)
-  src/site-inpage.js         高速経路: ブラウザ内 fetch でログイン〜枠選択(UI 操作を省く)。withList で予約一覧も取る
-  src/reservation-list.js    予約の確認一覧(prwha1000)の解析と照合(Worker の parseReservations と同じ)
-  src/token.js               LINE ボタン用の署名付きトークン(枠情報+予約者+有効期限、HMAC)
-  src/cancel-token.js        フェーズ1.6 の「キャンセル」postback data を Pi 側で作る(Worker と同形式。自動予約の成功カード用)
-  src/result-flex.js         LINE に push するカード(予約結果 / 🔐 確認が必要です)。自動予約の表記とキャンセルボタンにも対応
-  src/line-queue.js          回線断で送れなかった LINE カードを保存して 1 分ごとに再送(最長 6 時間)
-  src/booking-queue.js       予約実行の行列(1 件ずつ。手動ボタンを自動予約より優先)
-  src/auto-state.js          自動予約の状態ファイル(既知の枠・試行記録・自分が取った枠。/var/lib/booking/auto-state.json)
-  src/auto-runner.js         フェーズ3 の中核: 1 分おきの空き照会 → 差分 → 振り分け → 行列へ → 結果カード。Worker への heartbeat
-  server/server.mjs          Web アプリ(/book は Worker 向け JSON、/vnc は reCAPTCHA 時の noVNC 画面、/status /result /abort、/auto/status)。
+  src/site-inpage.ts         高速経路: ブラウザ内 fetch でログイン〜枠選択(UI 操作を省く)。withList で予約一覧も取る
+  src/reservation-list.ts    予約の確認一覧(prwha1000)の解析と照合(Worker の parseReservations と同じ)
+  src/token.ts               LINE ボタン用の署名付きトークン(枠情報+予約者+有効期限、HMAC)
+  src/cancel-token.ts        フェーズ1.6 の「キャンセル」postback data を Pi 側で作る(Worker と同形式。自動予約の成功カード用)
+  src/result-flex.ts         LINE に push するカード(予約結果 / 🔐 確認が必要です)。自動予約の表記とキャンセルボタンにも対応
+  src/line-queue.ts          回線断で送れなかった LINE カードを保存して 1 分ごとに再送(最長 6 時間)
+  src/booking-queue.ts       予約実行の行列(1 件ずつ。手動ボタンを自動予約より優先)
+  src/auto-state.ts          自動予約の状態ファイル(既知の枠・試行記録・自分が取った枠。/var/lib/booking/auto-state.json)
+  src/auto-runner.ts         フェーズ3 の中核: 1 分おきの空き照会 → 差分 → 振り分け → 行列へ → 結果カード。Worker への heartbeat
+  src/types.ts / guard.ts    booking/ で使う型と、外から来た値(状態ファイル・Worker の応答・トークンの中身)を確かめる関数
+  src/site-globals.d.ts      都サイトの画面が持つ変数・フォームの型(ブラウザの中で動く関数用。型だけ)
+  server/server.ts           Web アプリ(/book は Worker 向け JSON、/vnc は reCAPTCHA 時の noVNC 画面、/status /result /abort、/auto/status)。
                              WebSocket 橋渡しも内蔵。AUTO_BOOKING=on|dry-run で自動予約ループを起動
-  server/register.mjs        Tunnel の現在の URL を 4 分ごとに Worker へ登録
+  server/register.ts         Tunnel の現在の URL を 4 分ごとに Worker へ登録
   scripts/reserve-cli.mjs    予約実行を手元から動かす CLI(--dry-run で予約直前まで)
   scripts/auto-tick.mjs      自動予約の照会・振り分けを手元で 1 周期だけ動かす(予約しない。モック可)
   scripts/explore-flow.mjs   予約フローの調査スクリプト(本人ログイン。確定は押さない)
@@ -135,13 +137,13 @@ worker/                      フェーズ1.5 予約確認ボット + 1.6 予約�
   .dev.vars.example          ローカル用環境変数のキー名一覧(値は書かない)
 ```
 
-### lib/・check.ts・worker/ は TypeScript(2026-11-28)
+### lib/・check.ts・worker/・booking/ は TypeScript(2026-11-28)
 
-`lib/` の共通部品・`check.ts`・`worker/`(LINE ボット)は TypeScript(`.ts`)です。AI や人が直すときに、書き間違いを実行前に見つけるためです。
+`lib/` の共通部品・`check.ts`・`worker/`(LINE ボット)・`booking/`(Pi の自動予約)は TypeScript(`.ts`)です。AI や人が直すときに、書き間違いを実行前に見つけるためです。
 
 - **ビルドは不要**: Node(22.18 以降。Actions は 22、Pi のイメージは 24)が型を消してそのまま動かします。読み込む側は `import { PARKS } from './lib/config.ts'` のように **拡張子 `.ts` まで書きます**(`package.json` の `"type": "module"` で、リポジトリ直下と `lib/` は ESM)
-- **まとめて確認**: `npm run verify`(型チェック → 検査 → テスト。`lib/`・`check.ts`・`worker/` が対象)。直したら必ず回します
-- **型チェック**: `npm run typecheck`(`tsc --noEmit`。設定は `tsconfig.json` と、Worker 用の `worker/tsconfig.json`)。`strict` に加えて `noUncheckedIndexedAccess`(配列から取った値は「無いかもしれない」)なども有効です
+- **まとめて確認**: `npm run verify`(型チェック → 検査 → テスト。`lib/`・`check.ts`・`worker/`・`booking/` が対象)。直したら必ず回します。先に `worker/` と `booking/` でも `npm install` が要ります
+- **型チェック**: `npm run typecheck`(`tsc --noEmit`。設定は `tsconfig.json` と、Worker 用の `worker/tsconfig.json`、Pi 用の `booking/tsconfig.json`)。`strict` に加えて `noUncheckedIndexedAccess`(配列から取った値は「無いかもしれない」)なども有効です
 - **検査**: `npm run lint`(oxlint。設定は `.oxlintrc.json`)。次の書き方を止めます
   - **`any`**: 書いた `any` と、`JSON.parse` などから紛れ込む `any` の両方
   - **型の言い張り**: `as 型` と `!`。型は「確かめた結果」として付けます
@@ -158,7 +160,14 @@ worker/                      フェーズ1.5 予約確認ボット + 1.6 予約�
     - この 2 つを直すと **Worker の次の deploy にも効きます**。Pi だけ・Worker だけに反映した間は中身が食い違うので、直したら両方に反映します
     - この 2 つには Node 専用の機能(`fs`・`crypto` など)を書きません(Worker は Node ではないので、型チェックが止めます)
     - 分けたままのもの: 公園の台帳(`worker/src/courts.ts` と `lib/config.ts`)・枠キー(`slotKeyOf` と `slotKey`)・同じ値の定数は、ずれたら `worker/test/lib-sync.test.mjs` が落ちます。署名は道具が違う(Worker は Web Crypto、lib は Node の crypto)ので別々で、`worker/test/auto.test.mjs` が両向きで確かめます
-- `booking/` と `test/`・`worker/test/` はまだ JavaScript です(`lib/`・`worker/src/` は `import` で読みます)。`lib/notify.ts` だけは `booking/src/token.js` を `require` で読みます(読めない環境でも通知を止めないため)
+- **booking/(Pi の自動予約)も同じ決まり**(2026-11-28): `booking/src/` と `booking/server/` は全部 `.ts` です
+  - 起動は `node server/server.ts`(`booking/docker-entrypoint.sh`)。URL の登録は `node server/register.ts`(`booking/pc/docker-compose.yml`)。ビルドの手順は増えません
+  - 型チェックの設定は `booking/tsconfig.json`(Node の型に加えて、ブラウザの型も読む。`page.evaluate(…)` に渡す関数はサイトの画面の中で動くため)。Playwright の型は公式のもの(`booking/node_modules`)、`ws` の型は直下の `@types/ws` を使います
+  - 外から来る値(状態ファイル `auto-state.json`・持ち越しのカード・Worker の合図の応答・予約ボタンのトークンの中身・空き照会のモック)は `booking/src/guard.ts` の関数で確かめます。共通の型は `booking/src/types.ts`
+  - **ブラウザの中で動く関数**(`src/site-inpage.ts` と、`page.evaluate(() => …)` の中): 関数ごとブラウザへ送るので、外の関数(`guard.ts` など)は呼べません。サイトの JSON の確認は関数の中に書いてあります。サイトの画面が持つ変数の型は `src/site-globals.d.ts`
+  - `npm run verify` は booking の型チェック・検査・テスト(`npm run test:booking`)も回します
+  - **Pi への反映は「pull と再ビルドをセットで」**: 起動するファイル名が変わったので、pull だけ・再ビルドだけでは動きません(`booking/pc/README.md`)
+- `test/`・`worker/test/`・`booking/test/`・`booking/scripts/` はまだ JavaScript です(`.ts` を `import` で読みます)。`lib/notify.ts` だけは `booking/src/token.ts` を `require` で読みます(読めない環境でも通知を止めないため)
 
 ## セットアップ手順
 
@@ -474,7 +483,7 @@ npx wrangler tail --format pretty
 
 | 場所 | 役割 |
 |---|---|
-| Pi(`booking/src/auto-runner.js`) | 定期的に(9〜12 時・14〜15 時・16〜20 時・0〜1 時は 1 分、12 時台・20〜24 時と毎月 22 日の 0 時台は 30 秒、7〜9 時・13 時台・15 時台は 2 分、深夜 1〜2 時は 3 分、2〜7 時は 10 分): 空き照会(`lib/scrape.ts`、ログイン不要)→ 監視条件 → 前回との差分 → Worker に heartbeat(応答で除外日・除外枠を受け取る。KV には書かない)→ `lib/auto-rules.ts` で振り分け → 予約の行列へ。行列は 1 件ずつ実行し、LINE の予約ボタン(手動)を優先 |
+| Pi(`booking/src/auto-runner.ts`) | 定期的に(9〜12 時・14〜15 時・16〜20 時・0〜1 時は 1 分、12 時台・20〜24 時と毎月 22 日の 0 時台は 30 秒、7〜9 時・13 時台・15 時台は 2 分、深夜 1〜2 時は 3 分、2〜7 時は 10 分): 空き照会(`lib/scrape.ts`、ログイン不要)→ 監視条件 → 前回との差分 → Worker に heartbeat(応答で除外日・除外枠を受け取る。KV には書かない)→ `lib/auto-rules.ts` で振り分け → 予約の行列へ。行列は 1 件ずつ実行し、LINE の予約ボタン(手動)を優先 |
 | Actions(`check.ts`) | 3 分おき(従来どおり): 新しい空きのうち、Worker の `/auto/state` で Pi の自動予約が生きて動いていれば **自動予約の対象(利用日 ≥ 今日+4 日)は通知しない**。Pi が止まっていれば従来どおり通知。除外日・除外枠は通知しない。通知する枠が残ったら Worker の `/auto/plans` で **A・B の予定(都の予約 + テニスベア)を取り、時間が重なる枠は通知しない。接する枠は同じ公園のものだけ通知**(2026-09-27 追加。予定が取れなければ全部通知) |
 | Worker(`worker/src/auto.ts`) | KV に 除外日・除外枠・追加枠 を持つ。Pi の生存はトンネル越しに Pi の `/auto/status` を直接聞いて判定。「せってい」で設定メニューのカード。キャンセル成功時にその枠を除外枠に記録。Pi の求めに応じてその人のテニスベアの予定を返す(`/auto/tennisbear`。隣接の判定用)。Actions の求めに応じて A・B の予定(都の予約 + テニスベア)を 1 本にして返す(`/auto/plans`。空き通知の絞り込み用。2026-09-27) |
 
@@ -584,7 +593,7 @@ cd booking && node scripts/auto-tick.mjs --mock ../test/mock-slots.json --all-ne
 ### 気をつけること
 
 - 高速経路のログイン直後に予約一覧(prwha1000)を 1 回取ってから空き検索に進む(サイトの画面遷移の順としては自然だが、実機で「検索結果画面が想定外」が出たら
-  `site-inpage.js` の 2.5 の位置を枠選択の後ろに動かす)。UI 操作の経路でもログイン直後にブラウザ内 fetch で一覧を取る
+  `site-inpage.ts` の 2.5 の位置を枠選択の後ろに動かす)。UI 操作の経路でもログイン直後にブラウザ内 fetch で一覧を取る
 - 空き照会(ログイン不要)は Actions では 1 回 24 リクエスト(4 公園 × (トップ + 検索 + 4 週))。Pi は既定(2026-11-08〜)で「空いている枠だけ返る一覧 JSON」を公園ごとに 1 本取る(4 リクエスト・1〜2 秒。`AUTO_SCRAPE_LIST=0` で公園 × 週のセッションを持ち続けて週だけ 16 本同時に取る方式、さらに `AUTO_SCRAPE_WEEKS=0` で `AUTO_SCRAPE_CONCURRENCY` 公園ずつ並行、既定 3)。
   次の照会は「前回の開始から間隔ぶん後」。照会が間隔を超えたら 15 秒だけ空けて次へ。
   **間隔は時間帯(JST)で変える**(`AUTO_BOOKING.POLL_SCHEDULE`): 9:00〜12:00・14:00〜15:00・16:00〜20:00・0:00〜1:00 は 1 分、12:00〜13:00・20:00〜24:00 と毎月 22 日の 0:00〜1:00 は 30 秒、7:00〜9:00・13:00〜14:00・15:00〜16:00 は 2 分、1:00〜2:00 は 3 分、2:00〜7:00 は 10 分(2026-11-21 時点。1 日約 1,310 回。経緯は `lib/config.ts` のコメントと要件定義書 §13.4'''''')。
@@ -840,7 +849,7 @@ LINE の決まり(変えられないこと):
 
 - 合言葉の台帳は `lib/quick-reply.ts` が唯一の定義(ひらがなの合言葉 `text`・ボタン表示 `label`)。Worker は `worker/src/commands.ts` 経由でこれを読み、各モジュールの `COMMAND_TEXT` 類はそこから re-export
 - `worker/src/line.ts` の `replyMessages` / `pushMessages` が、送る配列の最後のメッセージに `quickReply` を付けます(Worker からの全送信に自動で付く)。合言葉の受け付けは今までどおり(ボタンもひらがなを送るので、判定に変更なし)
-- Pi の成立カードなど(`booking/src/result-flex.js` の `pushResult`)と GitHub Actions の空き通知(`lib/notify.ts`)も同じ `lib/quick-reply.ts` を読みます(2026-11-28 に 1 か所へまとめた。それまでは Worker と lib に同じ一覧が 1 つずつあった)。**ボタンを変えるときは `lib/quick-reply.ts` だけを直し、Worker の deploy と Pi の再ビルドの両方をします**(片方だけだと、送り主によってボタンが違う)
+- Pi の成立カードなど(`booking/src/result-flex.ts` の `pushResult`)と GitHub Actions の空き通知(`lib/notify.ts`)も同じ `lib/quick-reply.ts` を読みます(2026-11-28 に 1 か所へまとめた。それまでは Worker と lib に同じ一覧が 1 つずつあった)。**ボタンを変えるときは `lib/quick-reply.ts` だけを直し、Worker の deploy と Pi の再ビルドの両方をします**(片方だけだと、送り主によってボタンが違う)
 - 既存のカードの見た目・ボタンは変えていません(「LINE で見せるものの作り方」の方針どおり)
 
 ### 有効化の手順(2026-11-06 に実施済み。コードを変えたときの再確認手順)

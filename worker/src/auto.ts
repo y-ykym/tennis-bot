@@ -390,7 +390,7 @@ export async function removeAllowedSlot(env: Env, key: string, now: number = Dat
   return saveExclusions(env, ex, now);
 }
 // 予約が取れた日の「追加枠」を消す(2026-10-25 は同じ日時だけ。2026-11-03 本人指示で「同じ日は 1 件取れたら残りの追加枠を全部消す」に)。
-//   slots の要素: { date } → その日の追加枠を公園・時間帯を問わず全部消す(Pi と server.mjs はこちら)。{ date, start } → その日時だけ(古い Pi からの互換)
+//   slots の要素: { date } → その日の追加枠を公園・時間帯を問わず全部消す(Pi と server.ts はこちら)。{ date, start } → その日時だけ(古い Pi からの互換)
 export async function dropAllowedSlotsAt(env: Env, slots: readonly unknown[] | null | undefined, now: number = Date.now()): Promise<Exclusions> {
   const ex = await loadExclusions(env, now);
   // slots は Pi のリクエスト本文なので、項目を確かめながら読む(date・start は「あるかどうか」だけを見る)

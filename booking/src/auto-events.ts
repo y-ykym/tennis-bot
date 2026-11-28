@@ -20,25 +20,27 @@
 //                   endAt: 結果, sitePollMs: 結果の時点の直近の照会の所要(都サイトの速さの目安) }
 //     notified    成立カードを送り終えた { key, ms(結果からの所要。乗り換えの取消などの後片付け込み), swapped? }(2026-11-24 から)
 //     poll_failed 空き照会の失敗         { consecutive, message }
-//     poll_stats  照会の 1 時間ぶんのまとめ { hourAt, n, ok, failed, partial, medMs, p90Ms, maxMs, intervalSec }(2026-11-24 から。src/poll-stats.js)
-//     boot        起動                   { code: コードの印, config: 動きを切り替える設定, poll: 照会間隔の表 }(2026-11-24 から。src/boot-info.js。版の境目)
+//     poll_stats  照会の 1 時間ぶんのまとめ { hourAt, n, ok, failed, partial, medMs, p90Ms, maxMs, intervalSec }(2026-11-24 から。src/poll-stats.ts)
+//     boot        起動                   { code: コードの印, config: 動きを切り替える設定, poll: 照会間隔の表 }(2026-11-24 から。src/boot-info.ts。版の境目)
 //   量の目安: 1 日 40〜90 行(照会は 1 時間ごとのまとめだけ)
 // ============================================================
 import fs from 'node:fs';
 import path from 'node:path';
+import { errorMessage, parseJson } from './guard.ts';
+import type { EventLog, Log } from './types.ts';
 
-export function createEventLog({ file, log = () => {} }) {
+export function createEventLog({ file, log = () => {} }: { file: string; log?: Log }): EventLog & { file: string } {
   let warned = false;
   return {
     file,
-    append(obj) {
+    append(obj: Record<string, unknown>) {
       try {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.appendFileSync(file, `${JSON.stringify(obj)}\n`);
       } catch (e) {
         if (!warned) {
           warned = true;
-          log(`[auto] 記録ファイルに書けません(${file}): ${e.message}`);
+          log(`[auto] 記録ファイルに書けません(${file}): ${errorMessage(e)}`);
         }
       }
     },
@@ -46,18 +48,18 @@ export function createEventLog({ file, log = () => {} }) {
 }
 
 // テスト・集計用: ファイルを読んで配列で返す(壊れた行は飛ばす)
-export function readEvents(file) {
-  let text;
+export function readEvents(file: string): unknown[] {
+  let text: string;
   try {
     text = fs.readFileSync(file, 'utf8');
   } catch {
     return [];
   }
-  const out = [];
+  const out: unknown[] = [];
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     try {
-      out.push(JSON.parse(line));
+      out.push(parseJson(line));
     } catch {
       /* 途中で切れた行など */
     }

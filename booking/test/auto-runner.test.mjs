@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createAutoRunner, nextDelayMs, pollIntervalAt, backoffIntervalMs, backoffCapAt, MIN_GAP_MS, DAY_REMAINING_TTL_MS, AUTH_PAUSE_MS, TB_PLANS_TTL_MS, PARTIAL_CARRY_MAX_MS, SITE_LIST_REFRESH_MS, SITE_LIST_RETRY_MS, SITE_LIST_MAX_AGE_MS } from '../src/auto-runner.js';
-import { createEventLog, readEvents } from '../src/auto-events.js';
-import { createAutoState } from '../src/auto-state.js';
-import { createBookingQueue } from '../src/booking-queue.js';
-import { verifyCancelToken } from '../src/cancel-token.js';
+import { createAutoRunner, nextDelayMs, pollIntervalAt, backoffIntervalMs, backoffCapAt, MIN_GAP_MS, DAY_REMAINING_TTL_MS, AUTH_PAUSE_MS, TB_PLANS_TTL_MS, PARTIAL_CARRY_MAX_MS, SITE_LIST_REFRESH_MS, SITE_LIST_RETRY_MS, SITE_LIST_MAX_AGE_MS } from '../src/auto-runner.ts';
+import { createEventLog, readEvents } from '../src/auto-events.ts';
+import { createAutoState } from '../src/auto-state.ts';
+import { createBookingQueue } from '../src/booking-queue.ts';
+import { verifyCancelToken } from '../src/cancel-token.ts';
 
 import { AUTO_BOOKING } from '../../lib/config.ts';
 // このファイルのテストの多くは土日の日付で「上限 1 件」の動きを見ているので、土日祝の上限もここでは 1 件に固定する。
@@ -1115,7 +1115,7 @@ test('stillVacant(2026-11-01): book に渡す関数は、直近の照会にそ�
   assert.equal(probe(), true, '照会の失敗では「消えた」と判断しない');
 });
 
-test('候補には空き照会の面数(count)が付いて book に渡る(2026-11-01: server.mjs が vacant として高速経路に渡し、週データの再確認を飛ばす)', async () => {
+test('候補には空き照会の面数(count)が付いて book に渡る(2026-11-01: server.ts が vacant として高速経路に渡し、週データの再確認を飛ばす)', async () => {
   const seen = [];
   const h = harness({ book: async (c) => { seen.push(c.count); return { status: 'taken', message: 'x' }; } });
   await h.runner.tick();

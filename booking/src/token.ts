@@ -11,25 +11,27 @@
 // Node 標準の crypto だけで動く(lib/notify.ts からも booking/server からも同じコードを使う)。
 // ============================================================
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { isObject, parseJson } from './guard.ts';
 
-const b64u = (buf) => Buffer.from(buf).toString('base64url');
+const b64u = (buf: string | Buffer) => Buffer.from(buf).toString('base64url');
 
-function hmac(data, secret) {
+function hmac(data: string, secret: string): Buffer {
   return createHmac('sha256', secret).update(data).digest();
 }
 
-export function sign(payload, secret) {
+export function sign(payload: object, secret: string): string {
   if (!secret) throw new Error('署名用の秘密鍵(BOOKING_SIGNING_SECRET)が未設定です');
   const body = b64u(JSON.stringify(payload));
   return `${body}.${b64u(hmac(body, secret))}`;
 }
 
-export function verify(token, secret, now = Date.now()) {
+// 戻り値は署名を確かめただけの中身(項目の型は確かめていない。使う側が src/guard.ts の isBookingPayload などで確かめる)
+export function verify(token: unknown, secret: string | undefined, now: number = Date.now()): Record<string, unknown> | null {
   if (!secret || typeof token !== 'string') return null;
   const [body, sig] = token.split('.');
   if (!body || !sig) return null;
-  let expected;
-  let given;
+  let expected: Buffer;
+  let given: Buffer;
   try {
     expected = hmac(body, secret);
     given = Buffer.from(sig, 'base64url');
@@ -37,19 +39,19 @@ export function verify(token, secret, now = Date.now()) {
     return null;
   }
   if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
-  let payload;
+  let payload: unknown;
   try {
-    payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    payload = parseJson(Buffer.from(body, 'base64url').toString('utf8'));
   } catch {
     return null;
   }
-  if (!payload || typeof payload !== 'object') return null;
+  if (!isObject(payload)) return null;
   if (typeof payload.exp === 'number' && payload.exp * 1000 < now) return null;
   return payload;
 }
 
 // 枠の利用開始時刻(JST)を有効期限にする(それを過ぎたボタンは意味がない)
-export function slotExpiry(date, startHour) {
-  const [y, m, d] = date.split('-').map(Number);
+export function slotExpiry(date: string, startHour: number | string): number {
+  const [y = NaN, m = NaN, d = NaN] = date.split('-').map(Number);
   return Math.floor(Date.UTC(y, m - 1, d, Number(startHour) - 9, 0, 0) / 1000);
 }

@@ -2,7 +2,7 @@
 #   booking    予約支援サーバー本体(../Dockerfile。自宅回線から予約サイトへ出る → reCAPTCHA v3 で通る → 「予約」まで自動)
 #              フェーズ3 の自動予約(1 分おきの空き照会 → 予約)も同じコンテナの中で動く(.env の AUTO_BOOKING で on / dry-run / off)
 #   tunnel     Cloudflare Tunnel(quick tunnel)。外(スマホ)から booking に届く URL を作る。URL は起動ごとに変わる
-#   registrar  tunnel の現在の URL を玄関の Worker に 4 分ごとに登録する(server/register.mjs)
+#   registrar  tunnel の現在の URL を玄関の Worker に 4 分ごとに登録する(server/register.ts)
 #
 # 使い方(この pc/ ディレクトリで):
 #   cp .env.example .env   →  .env に値を書く(パスワード等。ファイルは gitignore 済み)
@@ -71,7 +71,7 @@ services:
       SCREEN_H: '1000'
     volumes:
       - profile:/tmp/profile
-      - state:/var/lib/booking # 回線断で送れなかった LINE カードの持ち越し(src/line-queue.js)と自動予約の状態(src/auto-state.js)
+      - state:/var/lib/booking # 回線断で送れなかった LINE カードの持ち越し(src/line-queue.ts)と自動予約の状態(src/auto-state.ts)
     ports:
       - '127.0.0.1:8080:8080' # PC 自身からの確認用(http://localhost:8080/warmup)。外からは tunnel 経由
     shm_size: 1g
@@ -91,7 +91,7 @@ services:
     image: tennis-booking:local
     restart: unless-stopped
     logging: *default-logging
-    command: node server/register.mjs
+    command: node server/register.ts
     env_file: .env
     environment:
       TUNNEL_METRICS_URL: http://tunnel:2000

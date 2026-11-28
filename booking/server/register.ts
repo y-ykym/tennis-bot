@@ -12,28 +12,31 @@
 // PC が落ちると登録が止まり、Worker 側の TTL で自然に消える(「繋がりません」案内に切り替わる)。
 // ============================================================
 import { createHmac } from 'node:crypto';
+import { errorMessage, prop } from '../src/guard.ts';
 
 const WORKER_URL = (process.env.WORKER_URL || '').replace(/\/$/, '');
 const SECRET = process.env.BOOKING_SIGNING_SECRET || '';
 const METRICS = (process.env.TUNNEL_METRICS_URL || 'http://tunnel:2000').replace(/\/$/, '');
 const INTERVAL = Number(process.env.REGISTER_INTERVAL_MS || 240000);
 
-const log = (m) => console.log(`[${new Date().toISOString()}] [register] ${m}`);
+const log = (m: string) => console.log(`[${new Date().toISOString()}] [register] ${m}`);
 
 if (!WORKER_URL || !SECRET) {
   console.error('WORKER_URL と BOOKING_SIGNING_SECRET を設定してください');
   process.exit(1);
 }
 
-async function currentTunnelUrl() {
+async function currentTunnelUrl(): Promise<string> {
   const res = await fetch(`${METRICS}/quicktunnel`, { signal: AbortSignal.timeout(5000) });
   if (!res.ok) throw new Error(`metrics HTTP ${res.status}`);
-  const { hostname } = await res.json();
-  if (!hostname) throw new Error('hostname が未確定');
+  // cloudflared の応答 {"hostname": "..."}。文字列で入っていなければ「未確定」と同じ扱い(15 秒後にやり直す)
+  const body: unknown = await res.json();
+  const hostname = prop(body, 'hostname');
+  if (typeof hostname !== 'string' || !hostname) throw new Error('hostname が未確定');
   return `https://${hostname}`;
 }
 
-async function register(url) {
+async function register(url: string): Promise<void> {
   const auth = createHmac('sha256', SECRET).update(url).digest('base64url');
   const res = await fetch(`${WORKER_URL}/booking/register`, {
     method: 'POST',
@@ -44,9 +47,9 @@ async function register(url) {
   if (res.status !== 204) throw new Error(`Worker HTTP ${res.status} ${await res.text()}`);
 }
 
-let lastUrl = null;
-let retryTimer = null;
-async function tick() {
+let lastUrl: string | null = null;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+async function tick(): Promise<void> {
   try {
     const url = await currentTunnelUrl();
     await register(url);
@@ -54,7 +57,7 @@ async function tick() {
     lastUrl = url;
   } catch (e) {
     // 起動直後はトンネルの URL 確定前で失敗しがちなので、失敗したら 15 秒後に早めにやり直す
-    log(`登録に失敗(15秒後に再試行): ${e.message}`);
+    log(`登録に失敗(15秒後に再試行): ${errorMessage(e)}`);
     clearTimeout(retryTimer);
     retryTimer = setTimeout(tick, 15000);
   }

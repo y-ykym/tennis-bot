@@ -1,8 +1,8 @@
-// src/search-cache.js(検索結果の hidden をブラウザの外で前もって取る。2026-11-21)と、reserve.js の mergeSearches のテスト。通信は偽のセッションで置き換える
+// src/search-cache.ts(検索結果の hidden をブラウザの外で前もって取る。2026-11-21)と、reserve.ts の mergeSearches のテスト。通信は偽のセッションで置き換える
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSearchCache } from '../src/search-cache.js';
-import { mergeSearches, sessionHasSearched } from '../src/reserve.js';
+import { createSearchCache } from '../src/search-cache.ts';
+import { mergeSearches, sessionHasSearched } from '../src/reserve.ts';
 
 const TOP = "<html><!-- pawab2000.jsp --><script>var gRsvWTransUserLoginAction = '/web/rsvWTransUserLoginAction.do';</script></html>";
 const week = (park, inst) =>

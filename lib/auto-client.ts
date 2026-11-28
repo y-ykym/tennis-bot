@@ -115,7 +115,7 @@ function dropAllowedSlots(base: string, secret: string, slots: { date: string }[
 
 // 乗り換え(2026-11-22): 上位の公園を予約できた後、Pi が古い予約の取消を頼む。POST /auto/cancel { person, date, start, park, id? }
 // → { status: 'success'|'not_found'|'mismatch'|'failed'|'unknown'|'penalty'|'auth_error', reservation? }。Worker が都のサイトにログインして取り消し、
-// 成功したら除外枠にも載せる。通信の失敗は throw(呼び出し側 booking/src/auto-runner.js が 1 回だけやり直す)
+// 成功したら除外枠にも載せる。通信の失敗は throw(呼び出し側 booking/src/auto-runner.ts が 1 回だけやり直す)
 const CANCEL_TIMEOUT_MS = 60000;
 async function cancelReservationViaWorker(base: string, secret: string, target: unknown): Promise<CancelResponse> {
   return expectShape(await call(base, secret, 'POST', '/auto/cancel', target, { timeoutMs: CANCEL_TIMEOUT_MS }), isCancelResponse, '/auto/cancel');
@@ -152,7 +152,7 @@ async function fetchPlans(base: string, secret: string): Promise<PlansResponseWi
 }
 
 // fetchPlans と同じ GET /auto/plans だが、失敗は throw する(Pi が A・B の都の予約一覧を手元に持つのに使う。2026-11-19。
-// 呼び出し側 booking/src/auto-runner.js の refreshSiteList が理由をログに出して、従来どおりログインして数える動きに戻る)
+// 呼び出し側 booking/src/auto-runner.ts の refreshSiteList が理由をログに出して、従来どおりログインして数える動きに戻る)
 // 応答が空(null)のときは null のまま返す(呼び出し側が「予定が返らなかった」として扱う)
 async function fetchPlansOrThrow(base: string, secret: string): Promise<PlansResponse | null> {
   const data = await call(base, secret, 'GET', '/auto/plans', undefined, { timeoutMs: PLANS_TIMEOUT_MS });

@@ -18,17 +18,23 @@
 // 取れなかった公園は current() に出ないだけで、予約の手続きは従来どおりその場で検索する(遅くなるだけで止まらない)。
 // 都サイトへの通信の数は以前と同じ(8 分ごとに公園の数だけ検索。トップは公園ごとに 1 回ずつ増える)。
 // ============================================================
-import { createHttpSession } from './site-http.js';
+import { createHttpSession } from './site-http.ts';
+import type { HttpSession } from './site-http.ts';
+import { firstLine, prop, str } from './guard.ts';
+import type { Log, SearchEntry, TimerHandle, Timers } from './types.ts';
 
-const jstTodayIso = (ms) => new Date(ms + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+// 取れた時刻つきの検索結果
+type CachedSearch = SearchEntry & { at: number };
+
+const jstTodayIso = (ms: number) => new Date(ms + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
 const dec = new TextDecoder('shift_jis');
-const pageId = (html) => (html.slice(0, 500).match(/<!-- (\w+\.jsp) -->/) || [])[1] || null;
-const hiddenValue = (html, name) => (html.match(new RegExp(`name="${name}"[^>]*value="([^"]*)"`)) || [])[1] ?? null;
-const decodeEntities = (s) =>
+const pageId = (html: string) => (html.slice(0, 500).match(/<!-- (\w+\.jsp) -->/) || [])[1] || null;
+const hiddenValue = (html: string, name: string) => (html.match(new RegExp(`name="${name}"[^>]*value="([^"]*)"`)) || [])[1] ?? null;
+const decodeEntities = (s: string) =>
   s.replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
-// src/site-inpage.js の hiddenFields と同じ(ブラウザの中で取ったものと同じ値になるように)
-function hiddenFields(html) {
-  const o = {};
+// src/site-inpage.ts の hiddenFields と同じ(ブラウザの中で取ったものと同じ値になるように)
+function hiddenFields(html: string): Record<string, string> {
+  const o: Record<string, string> = {};
   const re = /<input[^>]*type="hidden"[^>]*>/g;
   let m;
   while ((m = re.exec(html)) !== null) {
@@ -38,8 +44,8 @@ function hiddenFields(html) {
   return o;
 }
 
-// 1 公園分: 新しいセッションで トップ → 検索。src/site-inpage.js の prefetchInPage と同じ送信内容
-export async function fetchSearch(session, park, date) {
+// 1 公園分: 新しいセッションで トップ → 検索。src/site-inpage.ts の prefetchInPage と同じ送信内容
+export async function fetchSearch(session: Pick<HttpSession, 'fetch'>, park: string, date: string): Promise<SearchEntry> {
   const top = await session.fetch('/web/index.jsp');
   const topHtml = dec.decode(await top.arrayBuffer());
   if (top.status !== 200 || !topHtml.includes('rsvWTransUserLoginAction')) throw new Error(`トップページが想定外 (HTTP ${top.status}, ${pageId(topHtml) || '不明'})`);
@@ -77,43 +83,53 @@ export function createSearchCache({
   maxAgeMs = 20 * 60 * 1000, // 取り直しが 1 回失敗しても使える長さ。これより古ければ使わない(予約の手続きがその場で検索する)
   now = Date.now,
   timers = { setTimeout, clearTimeout },
+}: {
+  parks?: string[];
+  makeSession?: () => Pick<HttpSession, 'fetch'>;
+  log?: Log;
+  refreshMs?: number;
+  retryMs?: number;
+  maxAgeMs?: number;
+  now?: () => number;
+  timers?: Timers;
 } = {}) {
   const list = parks.map((p) => String(p || '').trim()).filter(Boolean);
-  const entries = new Map(); // park → { park, instCd, facility, fields, date, at }
-  let timer = null;
-  let inflight = null;
+  const entries = new Map<string, CachedSearch>(); // park → { park, instCd, facility, fields, date, at }
+  let timer: TimerHandle | null = null;
+  let inflight: Promise<boolean> | null = null;
   let stopped = true;
   let lastSummary = '';
   let refreshed = 0;
   let failures = 0;
 
-  const fresh = (e, t) => e && e.date === jstTodayIso(t) && t - e.at <= maxAgeMs;
-  function current() {
+  const fresh = (e: CachedSearch, t: number) => e && e.date === jstTodayIso(t) && t - e.at <= maxAgeMs;
+  function current(): Record<string, CachedSearch> {
     const t = now();
-    const out = {};
+    const out: Record<string, CachedSearch> = {};
     for (const [p, e] of entries) if (fresh(e, t)) out[p] = e;
     return out;
   }
 
-  function refresh() {
+  function refresh(): Promise<boolean> {
     if (inflight) return inflight;
     inflight = (async () => {
       const date = jstTodayIso(now());
-      const errors = [];
+      const errors: string[] = [];
       await Promise.all(
         list.map(async (park) => {
           try {
             const e = await fetchSearch(makeSession(), park, date);
             entries.set(park, { ...e, at: now() });
           } catch (e) {
-            errors.push(`${park}: ${String(e && e.message ? e.message : e).split('\n')[0]}`);
+            const m = prop(e, 'message');
+            errors.push(`${park}: ${firstLine(str(m ? m : e))}`);
           }
         })
       );
       refreshed++;
       if (errors.length) failures++;
       // 毎回は書かない(1 日 180 回)。取れている公園の顔ぶれが変わったときと、失敗したときだけ
-      const have = Object.keys(current()).sort().join('/');
+      const have = Object.keys(current()).toSorted().join('/');
       const summary = `${have}|${errors.length ? 'ng' : 'ok'}`;
       if (errors.length) log(`検索の先取り(別の通信): 取れなかった公園あり(${errors.join(' / ')})。使えるのは ${have || 'なし'}。無い公園は予約のときにその場で検索します`);
       else if (summary !== lastSummary) log(`検索の先取り(別の通信): ${have || 'なし'} を取得(以後 ${Math.round(refreshMs / 60000)} 分ごと。WARM_SEARCH_HTTP=0 でブラウザの中での先取りに戻す)`);
@@ -125,11 +141,11 @@ export function createSearchCache({
     return inflight;
   }
 
-  function schedule(ms) {
+  function schedule(ms: number): void {
     if (timer) timers.clearTimeout(timer);
     timer = timers.setTimeout(tick, ms);
   }
-  async function tick() {
+  async function tick(): Promise<void> {
     timer = null;
     if (stopped) return;
     let ok = false;
@@ -140,12 +156,12 @@ export function createSearchCache({
     }
     if (!stopped) schedule(ok ? refreshMs : retryMs);
   }
-  function start() {
+  function start(): void {
     if (!stopped || list.length === 0) return;
     stopped = false;
-    tick();
+    void tick();
   }
-  function stop() {
+  function stop(): void {
     stopped = true;
     if (timer) timers.clearTimeout(timer);
     timer = null;
@@ -153,7 +169,7 @@ export function createSearchCache({
   const status = () => {
     const cur = current();
     const ats = Object.values(cur).map((e) => e.at);
-    return { parks: Object.keys(cur).sort(), want: list.length, oldestAt: ats.length ? Math.min(...ats) : null, refreshed, failures };
+    return { parks: Object.keys(cur).toSorted(), want: list.length, oldestAt: ats.length ? Math.min(...ats) : null, refreshed, failures };
   };
   return { start, stop, refresh, current, status };
 }

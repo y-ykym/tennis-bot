@@ -1,7 +1,7 @@
-// src/poll-stats.js(照会の所要を 1 時間ごとにまとめる)のテスト
+// src/poll-stats.ts(照会の所要を 1 時間ごとにまとめる)のテスト
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createPollStats, median } from '../src/poll-stats.js';
+import { createPollStats, median } from '../src/poll-stats.ts';
 
 const H = 3_600_000;
 

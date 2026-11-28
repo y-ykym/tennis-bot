@@ -10,9 +10,10 @@
     "test:logic": "MOCK_SLOTS_FILE=test/mock-slots.json node check.ts --dry-run",
     "test": "node --test \"test/**/*.test.mjs\"",
     "test:worker": "npm --prefix worker test",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p worker",
-    "lint": "oxlint --type-aware lib check.ts worker/src",
-    "verify": "npm run typecheck && npm run lint && npm test && npm run test:worker"
+    "test:booking": "npm --prefix booking test",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p worker && tsc --noEmit -p booking",
+    "lint": "oxlint --type-aware lib check.ts worker/src booking/src booking/server",
+    "verify": "npm run typecheck && npm run lint && npm test && npm run test:worker && npm run test:booking"
   },
   "dependencies": {
     "japanese-holidays": "^1.0.10"
@@ -21,6 +22,7 @@
     "@cloudflare/workers-types": "^5.20261128.1",
     "@line/bot-sdk": "^11.4.0",
     "@types/node": "^22.20.7",
+    "@types/ws": "^8.18.2",
     "oxlint": "^1.95.0",
     "oxlint-tsgolint": "^7.0.2009",
     "typescript": "^7.0.2"

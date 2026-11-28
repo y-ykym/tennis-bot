@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createBookingQueue } from '../src/booking-queue.js';
+import { createBookingQueue } from '../src/booking-queue.ts';
 
 const deferred = () => {
   let resolve;

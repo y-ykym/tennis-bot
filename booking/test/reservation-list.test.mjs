@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseReservations, findReservation, isReservationListPage, pageIdOf } from '../src/reservation-list.js';
+import { parseReservations, findReservation, isReservationListPage, pageIdOf } from '../src/reservation-list.ts';
 
 // Worker 側と同じ画面(prwha1000)の見本。個人情報はダミー化済み
 const fixture = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../../worker/test/fixtures/reservation-list.html'), 'utf8');

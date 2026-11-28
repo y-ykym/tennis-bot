@@ -15,7 +15,7 @@
 //     onConfirm: null,       半自動用。予約内容確認画面(人数入力後)で呼ばれ、人間の操作が終わるまで待つ関数。
 //                            渡すと「予約」は押さない(人間が押す)。({ page, facility, dateLabel, slot, people })
 //     fastInPage: false,     高速経路(ブラウザ内版・推奨)。トップを開いたブラウザの中で fetch によりログイン〜枠選択を行い、
-//                            予約内容確認画面の POST まで進める(src/site-inpage.js)。UI 操作の待ちを省く
+//                            予約内容確認画面の POST まで進める(src/site-inpage.ts)。UI 操作の待ちを省く
 //     channel: undefined,    'chrome' で Google Chrome 安定版を使う(既定は環境変数 BROWSER_CHANNEL)。無ければ Chromium
 //     userDataDir: null,     渡すとそのディレクトリをブラウザプロファイルとして使う(Cookie 等を持ち越す)
 //     launchArgs: [],        Chromium の起動引数(例: ['--window-size=600,1000'])
@@ -24,10 +24,10 @@
 //     listAfter: false,      予約が成立した後に、その人の予約一覧(prwha1000)を開いて結果に reservationsAfter として付ける(2026-11-19)。
 //                            予約の前の一覧(reservationList)を省いたとき、同じ日に 2 件入っていないかを呼び出し側が確かめるのに使う。
 //                            成立の後なので取り合いには影響しない。取れなければ付けない(結果は success のまま)
-//     searches: null,        ブラウザの外で取っておいた検索結果 { [公園コード]: { instCd, facility, fields, date } }(src/search-cache.js)。
+//     searches: null,        ブラウザの外で取っておいた検索結果 { [公園コード]: { instCd, facility, fields, date } }(src/search-cache.ts)。
 //                            その公園の分があれば、高速経路はログイン後の検索 1 往復を省く(先に起こしたブラウザの先取りと同じ扱い)
 //     warm: null,            launchBrowserForReserve() で先に起こしてあるブラウザ { browser, context, page, setPhase, close, topLoadedAt }。
-//                            渡すと起動を省き、fastInPage で topLoadedAt が新しければトップページの読み込みも省く(src/browser-warmer.js。2026-10-25)。
+//                            渡すと起動を省き、fastInPage で topLoadedAt が新しければトップページの読み込みも省く(src/browser-warmer.ts。2026-10-25)。
 //                            渡したブラウザはこの関数が閉じる
 //     beforeApply: null,     (フェーズ3)予約一覧を見た直後に呼ぶ ({ reservations }) → null なら続行、{ status, message } を返すと
 //                            そこで中止し、その status の結果を返す(利用日ごとの 2 件上限の判定に使う。予約は送らない)
@@ -58,16 +58,19 @@
 //   画面構造・実機確認の記録は docs/site-notes.md「フェーズ2 追加調査」「予約フローの実機確認結果」。
 // ============================================================
 import { chromium } from 'playwright';
-import { inPageFlow, submitApplyForm, fetchReservationListInPage } from './site-inpage.js';
-import { parseReservations, findReservation, isReservationListPage, pageIdOf } from './reservation-list.js';
+import { inPageFlow, submitApplyForm, fetchReservationListInPage } from './site-inpage.ts';
+import { parseReservations, findReservation, isReservationListPage, pageIdOf } from './reservation-list.ts';
 import fs from 'node:fs';
 import path from 'node:path';
+import { errorMessage, firstLine, str } from './guard.ts';
+import type { Browser, BrowserContext, BrowserContextOptions, LaunchOptions as ChromiumLaunchOptions, Page } from 'playwright';
+import type { BrowserBundle, LaunchOptions, Log, MaybeCredentials, Phase, Prefetched, Reservation, ReserveDiag, ReserveOptions, ReserveResult, ReserveSlot, ReserveStatus, SearchEntry } from './types.ts';
 
 const BASE_URL = 'https://kouen.sports.metro.tokyo.lg.jp';
 // 今日の日付(JST、YYYY-MM-DD)。先取りした検索が今日のものかの判定に使う
 const jstTodayIso = () => new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
 // 開始時刻(時) → セル id(td#YYYYMMDD_NN)の時間帯インデックス NN
-const HOUR_TO_TZ = { 9: '10', 11: '20', 13: '30', 15: '40', 17: '50', 19: '60' };
+const HOUR_TO_TZ: Record<number, string> = { 9: '10', 11: '20', 13: '30', 15: '40', 17: '50', 19: '60' };
 // 種目: テニス（人工芝）
 const PURPOSE_VALUE = '1000_1030';
 // ログイン済み画面にだけある「ログアウト」リンク(ドロップダウン内で非表示のこともあるので attached で判定)
@@ -82,16 +85,18 @@ const STEP_TIMEOUT = Number(process.env.STEP_TIMEOUT_MS) || 30000;
 const APPLY_TIMEOUT = Number(process.env.APPLY_TIMEOUT_MS) || 60000;
 
 export class ReserveError extends Error {
-  constructor(status, message) {
+  declare status: ReserveStatus;
+  declare declined?: boolean; // 自分の判断での見送り(失敗画面を残さない目印)
+  constructor(status: ReserveStatus, message: string) {
     super(message);
     this.status = status;
   }
 }
 
-// ブラウザを起動し、予約に使うコンテキストとページを用意する。reserve() の中と、先に起こしておく src/browser-warmer.js の両方から使う。
+// ブラウザを起動し、予約に使うコンテキストとページを用意する。reserve() の中と、先に起こしておく src/browser-warmer.ts の両方から使う。
 // 返り値 { browser, context, page, setPhase, close }
 //   setPhase('top' | 'confirm' | 'ui'): 読み込みを止めるものを切り替える(下の route を参照)
-export async function launchBrowserForReserve(options = {}, log = () => {}) {
+export async function launchBrowserForReserve(options: LaunchOptions = {}, log: Log = () => {}): Promise<BrowserBundle> {
   const { headless = true } = options;
   // ブラウザ本体: BROWSER_CHANNEL=chrome なら Google Chrome 安定版(reCAPTCHA の判定が素の Chromium より穏やかになる見込み)。
   // 入っていない環境では Playwright 同梱の Chromium に戻す
@@ -101,30 +106,32 @@ export async function launchBrowserForReserve(options = {}, log = () => {}) {
   //   IGNORE_DEFAULT_ARGS Playwright 既定の起動引数から外すもの(空白区切り)
   const envArgs = (process.env.CHROME_ARGS || '').split(/\s+/).filter(Boolean);
   const ignoreDefaultArgs = (process.env.IGNORE_DEFAULT_ARGS || '').split(/\s+/).filter(Boolean);
-  const launchBase = { headless, args: ['--lang=ja-JP', ...envArgs, ...(options.launchArgs || [])] };
+  const launchBase: ChromiumLaunchOptions = { headless, args: ['--lang=ja-JP', ...envArgs, ...(options.launchArgs || [])] };
   if (ignoreDefaultArgs.length) launchBase.ignoreDefaultArgs = ignoreDefaultArgs;
-  const contextBase = {
-    // viewport: null を渡すとウィンドウサイズに従う(noVNC で画面ごと配信するとき用)
-    viewport: 'viewport' in options ? options.viewport : { width: 1000, height: 900 },
+  // viewport: null を渡すとウィンドウサイズに従う(noVNC で画面ごと配信するとき用)。指定が無ければ 1000x900
+  const viewportOpt: Pick<BrowserContextOptions, 'viewport'> = !('viewport' in options) ? { viewport: { width: 1000, height: 900 } } : options.viewport !== undefined ? { viewport: options.viewport } : {};
+  const contextBase: BrowserContextOptions = {
+    ...viewportOpt,
     locale: 'ja-JP',
     timezoneId: 'Asia/Tokyo',
   };
   // userDataDir を渡すとプロファイル(Cookie 等)を持ち越す永続コンテキストで起動する(src/profile-store.js で保存・復元)
-  const launchWith = async (ch) => {
+  const launchWith = async (ch: string | undefined): Promise<{ browser: Browser | null; context: BrowserContext }> => {
+    const channelOpt = ch ? { channel: ch } : {};
     if (options.userDataDir) {
-      const ctx = await chromium.launchPersistentContext(options.userDataDir, { ...launchBase, ...contextBase, channel: ch || undefined });
+      const ctx = await chromium.launchPersistentContext(options.userDataDir, { ...launchBase, ...contextBase, ...channelOpt });
       return { browser: ctx.browser(), context: ctx };
     }
-    const br = await chromium.launch({ ...launchBase, channel: ch || undefined });
+    const br = await chromium.launch({ ...launchBase, ...channelOpt });
     return { browser: br, context: await br.newContext(contextBase) };
   };
-  let browser;
-  let context;
+  let browser: Browser | null;
+  let context: BrowserContext;
   try {
     ({ browser, context } = await launchWith(channel));
   } catch (e) {
     if (!channel) throw e;
-    log(`${channel} を起動できないため同梱の Chromium を使います: ${e.message.split('\n')[0]}`);
+    log(`${channel} を起動できないため同梱の Chromium を使います: ${firstLine(errorMessage(e))}`);
     ({ browser, context } = await launchWith(undefined));
   }
   log(`ブラウザ: ${browser?.version?.() ?? '(persistent)'}${channel ? ` (channel=${channel})` : ''}${options.userDataDir ? ' プロファイル持ち越し' : ''}${envArgs.length || ignoreDefaultArgs.length ? ' 起動オプション指定あり' : ''}`);
@@ -138,7 +145,7 @@ export async function launchBrowserForReserve(options = {}, log = () => {}) {
   //                  Google の reCAPTCHA はそのまま読む(2026-10-25 実測: DOMContentLoaded 12.8 秒 → 6.5 秒)
   //   phase 'ui'      UI 操作の経路: 何も足さない(画面の見た目と JS をそのまま使う)
   // ※reCAPTCHA(google.com / gstatic.com)は止めない(画像選択のチャレンジが表示できなくなる)
-  let phase = 'ui';
+  let phase: Phase = 'ui';
   const blocked = { assets: 0, pageFiles: 0 }; // 止めた数(assets: 画像等、pageFiles: JS・CSS)。ログで効いているか確かめる用
   await context.route('**/*', (route) => {
     const type = route.request().resourceType();
@@ -162,7 +169,7 @@ export async function launchBrowserForReserve(options = {}, log = () => {}) {
     context,
     page,
     blocked,
-    setPhase: (p) => {
+    setPhase: (p: Phase) => {
       phase = p;
     },
     close: async () => {
@@ -173,7 +180,7 @@ export async function launchBrowserForReserve(options = {}, log = () => {}) {
 }
 
 // 画面種別(<!-- xxx.jsp --> コメント)
-async function pageId(page) {
+async function pageId(page: Page): Promise<string | null> {
   const head = await page.evaluate(() => document.documentElement.outerHTML.slice(0, 500));
   return head.match(/<!-- (\w+\.jsp) -->/)?.[1] ?? null;
 }
@@ -181,7 +188,7 @@ async function pageId(page) {
 // 「予約」を押した後に完了画面へ行かなかったとき、予約の確認一覧(prwha1000)を開いて実際に入ったかを確かめる。
 // 2026-09-13 21:32 に「確認画面のまま」で終わったが実は成立していた(回線が不安定な夜)。画面遷移だけで成否を決めない。
 // ログイン済みの同じブラウザで form1 を一覧の action に向けて送る(ログアウトと同じやり方)。見つかれば予約を返す、無ければ null
-async function verifyByList(page, slot, facility, log) {
+async function verifyByList(page: Page, slot: ReserveSlot, facility: string, log: Log): Promise<Reservation | null> {
   try {
     await Promise.all([
       page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
@@ -200,13 +207,13 @@ async function verifyByList(page, slot, facility, log) {
     log(`一覧で確認: ${list.length} 件中 ${hit ? `該当あり(予約番号 ${hit.id})` : '該当なし'}`);
     return hit;
   } catch (e) {
-    log(`一覧で確認: 失敗 (${e.message.split('\n')[0]})`);
+    log(`一覧で確認: 失敗 (${firstLine(errorMessage(e))})`);
     return null;
   }
 }
 
 // 予約が成立した後に、同じブラウザで予約の確認一覧(prwha1000)を開いて解析する(options.listAfter)。開けなければ null
-async function listAfterSuccess(page, log) {
+async function listAfterSuccess(page: Page, log: Log): Promise<Reservation[] | null> {
   try {
     if ((await pageId(page)) !== 'prwha1000.jsp') {
       await Promise.all([
@@ -226,16 +233,16 @@ async function listAfterSuccess(page, log) {
     log(`予約一覧(予約後): ${list.length} 件`);
     return list;
   } catch (e) {
-    log(`予約一覧(予約後): 失敗 (${e.message.split('\n')[0]})`);
+    log(`予約一覧(予約後): 失敗 (${firstLine(errorMessage(e))})`);
     return null;
   }
 }
 
-async function hidden(page, name) {
-  return page.$eval(`input[name="${name}"]`, (e) => e.value).catch(() => null);
+async function hidden(page: Page, name: string): Promise<string | null> {
+  return page.$eval(`input[name="${name}"]`, (e: HTMLInputElement) => e.value).catch(() => null);
 }
 
-async function saveDebug(page, debugDir, label) {
+async function saveDebug(page: Page, debugDir: string | null | undefined, label: string): Promise<void> {
   if (!debugDir || page.isClosed()) return;
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
   const base = path.join(debugDir, `${stamp}-${label}`);
@@ -255,7 +262,7 @@ async function saveDebug(page, debugDir, label) {
 
 // 予約内容確認画面で「目に見える reCAPTCHA(v2 チェックボックス)」が要求されているかを判定する。
 // v3(バッジのみ)なら false。判定材料: 促し文「チェックを入れて…」、badge の外にある可視の anchor iframe、g-recaptcha 枠の可視化
-async function recaptchaChallenge(page) {
+async function recaptchaChallenge(page: Page): Promise<{ promptShown: boolean; boxVisible: boolean }> {
   return page.evaluate(() => {
     const promptShown = /チェックを入れて/.test(document.body.innerText || '');
     let boxVisible = false;
@@ -269,15 +276,15 @@ async function recaptchaChallenge(page) {
 }
 
 // "2026-09-17" → { ymd: "20260917", label: "9月17日" }
-function dateParts(date) {
+function dateParts(date: string): { ymd: string; label: string } {
   const [y, m, d] = date.split('-').map(Number);
   return { ymd: `${y}${String(m).padStart(2, '0')}${String(d).padStart(2, '0')}`, label: `${m}月${d}日` };
 }
 
 // 完了画面(prwec1000)の表を「項目名 → 値」に
-async function parseResultTable(page) {
+async function parseResultTable(page: Page): Promise<Record<string, string>> {
   return page.$$eval('table tr', (rows) => {
-    const out = {};
+    const out: Record<string, string> = {};
     for (const r of rows) {
       const th = r.querySelector('th');
       const td = r.querySelector('td');
@@ -288,33 +295,38 @@ async function parseResultTable(page) {
 }
 
 // 先取り(prefetched)の中に、このブラウザのセッションで行った検索が 1 つでもあるか
-export function sessionHasSearched(prefetched) {
+export function sessionHasSearched(prefetched: Prefetched | null | undefined): boolean {
   return !!(prefetched && (prefetched.search || Object.keys(prefetched.searches || {}).length > 0));
 }
 
 // 先に起こしたブラウザの先取り(prefetched。無ければ null)に、ブラウザの外で取っておいた検索結果(searches)を足して返す。
 // 今日の日付で取れていて中身のある公園だけを使う。足すものが無ければ prefetched をそのまま返す
-export function mergeSearches(prefetched, searches, today) {
-  const extra = searches && typeof searches === 'object' ? Object.fromEntries(Object.entries(searches).filter(([, v]) => v && v.instCd && v.fields && v.date === today)) : {};
+export function mergeSearches<P extends Prefetched | null | undefined>(prefetched: P, searches: Record<string, SearchEntry | null | undefined> | null | undefined, today: string): P | Prefetched {
+  const extra: Record<string, SearchEntry> = {};
+  if (searches && typeof searches === 'object') {
+    for (const [k, v] of Object.entries(searches)) if (v && v.instCd && v.fields && v.date === today) extra[k] = v;
+  }
   if (Object.keys(extra).length === 0) return prefetched;
-  return { loginFields: null, loginRecaptcha: false, search: null, ...(prefetched || {}), searches: { ...(prefetched?.searches || {}), ...extra } };
+  return { loginFields: null, loginRecaptcha: false, search: null, ...prefetched, searches: { ...prefetched?.searches, ...extra } };
 }
 
-export async function reserve(slot, credentials, options = {}) {
+export async function reserve(slot: ReserveSlot, credentials: MaybeCredentials | null | undefined, options: ReserveOptions = {}): Promise<ReserveResult> {
   const { dryRun = false, log = () => {}, debugDir = null, onConfirm = null, fastInPage = false, reservationList = false, beforeApply = null } = options;
   const started = Date.now();
   // (フェーズ3)ログイン直後に取った予約一覧。結果に付けて返す(呼び出し側が手放した枠の検出に使う)
-  let reservationsBefore = null;
-  // 診断(結果に diag として付ける。server.mjs が経路・先起こしの有無を足し、auto-runner が記録に残す)
-  const diag = {};
+  let reservationsBefore: Reservation[] | null = null;
+  // 診断(結果に diag として付ける。server.ts が経路・先起こしの有無を足し、auto-runner が記録に残す)
+  const diag: ReserveDiag = {};
   // message は記録(auto-events.jsonl)・ログ・LINE の結果カードに出るので、利用者番号・氏名を必ず伏せる(redactPersonal)
-  // lastDone: 最後に作った結果。finally のログアウトの所要(logoutMs)と全体の所要(totalMs)を、後からその diag に足すために控える
-  let lastDone = null;
-  const done = (status, message, extra = {}) => (lastDone = { status, message: redactPersonal(message, credentials), elapsedMs: Date.now() - started, diag: { ...diag }, ...(reservationsBefore ? { reservationsBefore } : {}), ...extra });
+  // last.done: 最後に作った結果。finally のログアウトの所要(logoutMs)と全体の所要(totalMs)を、後からその diag に足すために控える
+  // (箱に入れて持つ: 関数の中からの代入を型チェックが追えるように)
+  type Done = ReserveResult & { message: string; elapsedMs: number; diag: ReserveDiag };
+  const last: { done: Done | null } = { done: null };
+  const done = (status: ReserveStatus, message: string, extra: Omit<ReserveResult, 'status' | 'message' | 'elapsedMs' | 'diag'> = {}): Done => (last.done = { status, message: redactPersonal(message, credentials), elapsedMs: Date.now() - started, diag: { ...diag }, ...(reservationsBefore ? { reservationsBefore } : {}), ...extra });
   // 予約一覧 HTML を解析して控え、beforeApply に見せる。中止の指示があれば ReserveError で抜ける(予約は送らない)
   // 本物の一覧画面でなければ(障害時のお知らせページ・セッション切れのホーム等)件数も手放し判定も信用できないので、ここで中止する
   // (2026-10-08 08:03 に「0 件」を信じて自動予約した 4 枠を除外枠に誤登録した)
-  const inspectList = async (html) => {
+  const inspectList = async (html: string): Promise<void> => {
     if (!isReservationListPage(html)) {
       const title = String(html || '').match(/<title>([\s\S]*?)<\/title>/)?.[1]?.replace(/\s+/g, ' ').trim();
       throw new ReserveError('error', `サイトの一時エラー: 予約一覧の画面が想定外です (${pageIdOf(html) || title || '不明'})。件数の確認ができないため見送りました`);
@@ -348,6 +360,8 @@ export async function reserve(slot, credentials, options = {}) {
     await discardWarm();
     return done('error', `枠の指定が不正です (${JSON.stringify(slot)})`);
   }
+  // ここから下で使う利用者情報(上で両方あることを確かめた)
+  const login = { userId: credentials.userId, password: credentials.password };
   const { ymd, label: dateLabel } = dateParts(slot.date);
   const cellId = `${ymd}_${tz}`;
   const people = String(slot.people || 2);
@@ -359,7 +373,11 @@ export async function reserve(slot, credentials, options = {}) {
   const { page, setPhase } = bundle;
   if (warm) {
     log(`ブラウザ: 先に起こしてあったものを使用(トップページ ${warm.topLoadedAt ? `${Math.round((Date.now() - warm.topLoadedAt) / 1000)} 秒前に読み込み済み` : '未読み込み'})`);
-    if (warm.blocked) for (const k of Object.keys(warm.blocked)) warm.blocked[k] = 0; // 待機中(読み直し)に止めた分は数えない
+    if (warm.blocked) {
+      // 待機中(読み直し)に止めた分は数えない
+      warm.blocked.assets = 0;
+      warm.blocked.pageFiles = 0;
+    }
     diag.warmAgeSec = warm.topLoadedAt ? Math.round((Date.now() - warm.topLoadedAt) / 1000) : null; // 先に起こしてから何秒たって使ったか
   }
   setPhase(fastInPage ? 'top' : 'ui');
@@ -368,9 +386,9 @@ export async function reserve(slot, credentials, options = {}) {
   // ブラウザの正体やトークンの偽装はしない(検出回避ではなく、実際に自然に操作する)。
   // options.humanize=false で従来どおりの機械操作(速度比較用)
   const humanize = options.humanize !== false;
-  const rand = (a, b) => a + Math.random() * (b - a);
-  const pause = (a = 250, b = 700) => (humanize ? page.waitForTimeout(rand(a, b)) : Promise.resolve());
-  async function humanClick(selector) {
+  const rand = (a: number, b: number) => a + Math.random() * (b - a);
+  const pause = (a = 250, b = 700): Promise<void> => (humanize ? page.waitForTimeout(rand(a, b)) : Promise.resolve());
+  async function humanClick(selector: string): Promise<void> {
     if (!humanize) return page.click(selector);
     const el = page.locator(selector).first();
     await el.scrollIntoViewIfNeeded().catch(() => {});
@@ -381,7 +399,7 @@ export async function reserve(slot, credentials, options = {}) {
     await pause(150, 450);
     await el.click();
   }
-  async function humanType(selector, text) {
+  async function humanType(selector: string, text: string): Promise<void> {
     if (!humanize) return page.fill(selector, String(text));
     await humanClick(selector);
     for (const ch of String(text)) await page.keyboard.type(ch, { delay: rand(60, 160) });
@@ -391,7 +409,7 @@ export async function reserve(slot, credentials, options = {}) {
   //   - 「予約申込処理を行います」(最終確認)   → OK(dryRun のときはここまで来ない)
   //   - 「…ペナルティが付与されますが…」(3日以内の枠を選んだときの注意) → OK(予約する意思は確定している)
   //   - それ以外(エラーの alert 等)           → 閉じて、文言を控えておく(結果の説明に使う)
-  const alerts = [];
+  const alerts: string[] = [];
   page.on('dialog', async (d) => {
     const msg = d.message();
     if (d.type() === 'confirm' && (/予約申込処理を行います/.test(msg) || /ペナルティが付与されますが/.test(msg))) {
@@ -407,9 +425,9 @@ export async function reserve(slot, credentials, options = {}) {
 
   let loggedIn = false;
   let applySent = false;
-  let facility = slot.park;
+  let facility: string = slot.park;
   // 完了画面に到達しなかったときの成功判定(一覧で確認できたら success)
-  const successByList = async (hit) => {
+  const successByList = async (hit: Reservation): Promise<ReserveResult> => {
     log(`予約完了(一覧で確認) 予約番号=${hit.id} (${Date.now() - started}ms)`);
     const afterStarted = Date.now();
     const after = options.listAfter ? await listAfterSuccess(page, log) : null; // 画面はもう一覧なので読み直すだけ
@@ -434,11 +452,11 @@ export async function reserve(slot, credentials, options = {}) {
       log(`トップページ${topFresh ? '(先に読み込み済み)' : ''} (${Date.now() - started}ms, 止めた読み込み JS/CSS ${bundle.blocked?.pageFiles ?? '-'} 件)`);
       if (!(await page.$('[onclick*="gRsvWTransUserLoginAction"]'))) {
         // 何を受け取ったかを残す(サイトの 502・メンテナンス・IP による応答差の切り分け用)
-        const diag = await page
+        const seen = await page
           .evaluate(() => `${document.title} | ${document.body?.innerText.replace(/\s+/g, ' ').slice(0, 160)}`)
           .catch(() => '(取得不可)');
         await saveDebug(page, debugDir, 'top-unexpected');
-        throw new ReserveError('error', `トップページにログインボタンがありません (HTTP ${topRes?.status() ?? '?'}, ${await pageId(page)}: ${diag})`);
+        throw new ReserveError('error', `トップページにログインボタンがありません (HTTP ${topRes?.status() ?? '?'}, ${await pageId(page)}: ${seen})`);
       }
       const vacant = slot.vacant == null || slot.vacant === '' ? null : Number(slot.vacant);
       // 先に起こしてあるブラウザが取っておいたログイン画面・検索(トップが新しいときだけ。読み直したらセッションが変わるので使わない)
@@ -447,18 +465,18 @@ export async function reserve(slot, credentials, options = {}) {
         // 日付が変わった直後(0:00〜次の読み直し)は検索条件が前日のまま。ログイン画面の先取りだけ使い、検索はやり直す(3 公園分 searches も)
         prefetched = { ...prefetched, search: null, searches: null };
       }
-      // ブラウザの外で取っておいた検索結果(options.searches。src/search-cache.js。2026-11-21)を足す。検索結果の hidden はセッションに依らないので、
+      // ブラウザの外で取っておいた検索結果(options.searches。src/search-cache.ts。2026-11-21)を足す。検索結果の hidden はセッションに依らないので、
       // 先に起こしたブラウザが無い・トップを読み直した場合でも使える(ログイン画面の先取りだけは、同じセッションのものでないと使えない)
       // 週データ JSON(空きの再確認。LINE の「よやく」ボタンなど、面数を渡されない予約で取る)は、そのセッションが一度も検索していないと
       // 「システム異常が発生しました」になる(どの公園の検索でもよい。2026-11-21 匿名で確認)。なので外で取った検索結果を使うのは、
       // 週データを取らない予約(自動予約)か、このブラウザが先取りで 1 回は検索しているときだけにする。それ以外は従来どおりその場で検索する
       // 記録用: このブラウザのセッション自身が、この公園を先取りで検索していたか(外で取った検索結果だけで進む回との比較用)
       const sessionSearchedPark = !!(prefetched?.searches?.[slot.park] || (prefetched?.search && prefetched.search.park === slot.park));
-      const weekSkippable = Number.isFinite(vacant) && vacant >= 1 && !!tz;
+      const weekSkippable = vacant !== null && Number.isFinite(vacant) && vacant >= 1 && !!tz;
       if (weekSkippable || sessionHasSearched(prefetched)) prefetched = mergeSearches(prefetched, options.searches, jstTodayIso());
       const r = await page.evaluate(inPageFlow, {
-        slot: { park: slot.park, date: slot.date, startHour: Number(slot.startHour), vacant: Number.isFinite(vacant) && vacant >= 1 ? vacant : null, tzoneNo: tz },
-        credentials,
+        slot: { park: slot.park, date: slot.date, startHour: Number(slot.startHour), vacant: vacant !== null && Number.isFinite(vacant) && vacant >= 1 ? vacant : null, tzoneNo: tz },
+        credentials: login,
         withList: reservationList,
         prefetched,
       });
@@ -470,7 +488,7 @@ export async function reserve(slot, credentials, options = {}) {
       }
       loggedIn = true;
       facility = r.facility || slot.park;
-      const skipped = [r.skippedLoginPage && 'ログイン画面', r.skippedSearch && '検索', r.skippedWeek && '週データ'].filter(Boolean);
+      const skipped = [r.skippedLoginPage && 'ログイン画面', r.skippedSearch && '検索', r.skippedWeek && '週データ'].filter((s) => typeof s === 'string');
       diag.topSkipped = !!topFresh;
       diag.skipped = skipped;
       diag.selectedAtMs = Date.now() - started;
@@ -485,23 +503,23 @@ export async function reserve(slot, credentials, options = {}) {
       // 1. トップ → ログイン画面
       const topRes = await page.goto(`${BASE_URL}/web/index.jsp`, { waitUntil: 'domcontentloaded' });
       if (!(await page.$('[onclick*="gRsvWTransUserLoginAction"]'))) {
-        const diag = await page
+        const seen = await page
           .evaluate(() => `${document.title} | ${document.body?.innerText.replace(/\s+/g, ' ').slice(0, 160)}`)
           .catch(() => '(取得不可)');
         await saveDebug(page, debugDir, 'top-unexpected');
-        throw new ReserveError('error', `トップページにログインボタンがありません (HTTP ${topRes?.status() ?? '?'}, ${await pageId(page)}: ${diag})`);
+        throw new ReserveError('error', `トップページにログインボタンがありません (HTTP ${topRes?.status() ?? '?'}, ${await pageId(page)}: ${seen})`);
       }
       await pause();
       await Promise.all([page.waitForNavigation({ waitUntil: 'domcontentloaded' }), humanClick('[onclick*="gRsvWTransUserLoginAction"]')]);
       if ((await pageId(page)) !== 'pawab2100.jsp') throw new ReserveError('error', `ログイン画面が想定外です (${await pageId(page)})`);
 
       // 2. ログイン(サイトの submitLogin() がパスワードの分解と reCAPTCHA v3 の処理を行う)
-      await humanType('input[name="userId"]', credentials.userId);
-      await humanType('input[name="password"]', credentials.password);
+      await humanType('input[name="userId"]', login.userId);
+      await humanType('input[name="password"]', login.password);
       await pause();
       // 入力エラーの alert(「利用者番号は半角数字で…」等)が出ると遷移しないので、alert を見たら即 auth_error にする
       const alertCount = alerts.length;
-      const alertSeen = new Promise((resolve) => {
+      const alertSeen = new Promise<'alert'>((resolve) => {
         const t = setInterval(() => {
           if (alerts.length > alertCount) {
             clearInterval(t);
@@ -511,7 +529,7 @@ export async function reserve(slot, credentials, options = {}) {
         setTimeout(() => clearInterval(t), STEP_TIMEOUT);
       });
       const outcome = await Promise.race([
-        Promise.all([page.waitForNavigation({ waitUntil: 'domcontentloaded' }), humanClick('[onclick*="submitLogin"]')]).then(() => 'nav'),
+        Promise.all([page.waitForNavigation({ waitUntil: 'domcontentloaded' }), humanClick('[onclick*="submitLogin"]')]).then(() => 'nav' as const),
         alertSeen,
       ]);
       if (outcome === 'alert') throw new ReserveError('auth_error', `ログインの入力が受け付けられませんでした: ${lastAlert()}`);
@@ -550,13 +568,13 @@ export async function reserve(slot, credentials, options = {}) {
           await page.fill('#daystart-home', slot.date);
           await page.selectOption('#purpose-home', PURPOSE_VALUE);
           await page.waitForFunction(
-            (code) => [...document.querySelectorAll('#bname-home option')].some((o) => o.value === code),
+            (code) => [...document.querySelectorAll<HTMLOptionElement>('#bname-home option')].some((o) => o.value === code),
             slot.park,
             { timeout: 15000 }
           );
           break;
         } catch (e) {
-          if (attempt >= 2) throw new ReserveError('error', `ホーム画面で公園の選択肢が出ませんでした: ${e.message.split('\n')[0]}`);
+          if (attempt >= 2) throw new ReserveError('error', `ホーム画面で公園の選択肢が出ませんでした: ${firstLine(errorMessage(e))}`);
           log('ホーム画面の読み込みに失敗したため読み直します');
           alerts.length = 0;
           // index.jsp を直接開くとログイン状態の画面に戻れないことがあるため、サイトの「ホーム」操作(form1 の POST)で読み直す
@@ -573,7 +591,7 @@ export async function reserve(slot, credentials, options = {}) {
       }
       await page.selectOption('#bname-home', slot.park);
       await page.waitForFunction(
-        (code) => document.querySelector('#bname')?.value === code && document.querySelector('#selectAreaBcd')?.value === code,
+        (code) => document.querySelector<HTMLSelectElement>('#bname')?.value === code && document.querySelector<HTMLInputElement>('#selectAreaBcd')?.value === code,
         slot.park
       );
       await pause();
@@ -589,13 +607,20 @@ export async function reserve(slot, credentials, options = {}) {
       // 5. 対象セル(id が数字始まりなので [id="..."] で指定)
       const cell = await page.$(`[id="${cellId}"]`);
       if (!cell) throw new ReserveError('error', `対象セル ${cellId} が週表示にありません`);
-      const vacant = await page.$eval(`[id="A_${cellId}"]`, (e) => e.value).catch(() => null);
+      const vacant = await page.$eval(`[id="A_${cellId}"]`, (e: HTMLInputElement) => e.value).catch(() => null);
       if (vacant === null || Number(vacant) < 1) {
         const alt = await cell.$eval('img', (e) => e.alt).catch(() => '不明');
         return done('taken', `その枠は空きではありませんでした(${alt})`);
       }
       await humanClick(`[id="${cellId}"]`);
-      await page.waitForFunction((id) => document.getElementById(`S_${id}`)?.value === '1', cellId, { timeout: 15000 });
+      await page.waitForFunction(
+        (id) => {
+          const el = document.getElementById(`S_${id}`);
+          return !!el && 'value' in el && el.value === '1';
+        },
+        cellId,
+        { timeout: 15000 }
+      );
       log(`枠を選択 (空き${vacant}面, ${Date.now() - started}ms)`);
 
       // 6. 「予約」→ 予約内容確認画面(prwea1000)
@@ -605,7 +630,7 @@ export async function reserve(slot, credentials, options = {}) {
     if ((await pageId(page)) !== 'prwea1000.jsp') {
       // 空き状況画面が返ってくる = サイトがセッション上の選択を認識しなかった(ロードバランサ配下の癖)可能性が高い。
       // 呼び出し側の再試行(新しいセッション)で回復する
-      const selected = await page.$eval(`[id="S_${cellId}"]`, (e) => e.value).catch(() => 'なし');
+      const selected = await page.$eval(`[id="S_${cellId}"]`, (e: HTMLInputElement) => e.value).catch(() => 'なし');
       const size = await hidden(page, 'selectSize');
       throw new ReserveError(
         'error',
@@ -613,11 +638,11 @@ export async function reserve(slot, credentials, options = {}) {
       );
     }
     // 表示内容が指定した枠と一致するか(別の枠を予約してしまわないための最終確認)
-    const heading = await page.$eval('h3', (e) => e.textContent.replace(/\s+/g, '')).catch(() => '');
+    const heading = await page.$eval('h3', (e) => (e.textContent ?? '').replace(/\s+/g, '')).catch(() => '');
     if ((await hidden(page, 'stimeZoneNo')) !== tz || !heading.includes(dateLabel)) {
       throw new ReserveError('error', `予約内容確認画面の枠が一致しません (${heading}, 時間帯=${await hidden(page, 'stimeZoneNo')})`);
     }
-    if (!(await page.$eval('#purpose0', (e) => e.value).catch(() => ''))) await page.selectOption('#purpose0', PURPOSE_VALUE);
+    if (!(await page.$eval('#purpose0', (e: HTMLSelectElement) => e.value).catch(() => ''))) await page.selectOption('#purpose0', PURPOSE_VALUE);
     await humanType('#peoples0', people);
     diag.filledAtMs = Date.now() - started; // 確認画面で人数を入れ終えた
     log(`予約内容確認画面: ${heading} 人数${people} (${Date.now() - started}ms)`);
@@ -658,17 +683,17 @@ export async function reserve(slot, credentials, options = {}) {
       alerts.length = 0; // ここまでの alert(トップページの Ajax 失敗など)は結果判定に混ぜない
       await pause();
       applySent = true; // ここから先は、途中で失敗しても予約が入っている可能性がある(一覧で確かめる)
-      diag.applySent = true; // server.mjs のやり直しの判断に使う(押した後の error は UI 操作でやり直さない)
+      diag.applySent = true; // server.ts のやり直しの判断に使う(押した後の error は UI 操作でやり直さない)
       diag.applyAtMs = Date.now() - started;
       await Promise.all([page.waitForNavigation({ timeout: APPLY_TIMEOUT, waitUntil: 'domcontentloaded' }), humanClick('#btn-go')]);
     }
     // 送信後の画面を判定する(成功 / 失敗の種類)。onChallenge があり v2 チェックボックスが出た場合は人間に渡してから再判定
-    const classify = async (afterHuman) => {
+    const classify = async (afterHuman: boolean): Promise<ReserveResult> => {
       if (diag.respondedAtMs == null) diag.respondedAtMs = Date.now() - started; // 「予約」の応答(次の画面)が返った。applyAtMs との差がサイトの処理時間
       const resultId = await pageId(page);
       if (resultId === 'prwec1000.jsp') {
         const t = await parseResultTable(page);
-        const title = await page.$eval('h3 .title', (e) => e.textContent.trim()).catch(() => facility);
+        const title = await page.$eval('h3 .title', (e) => (e.textContent ?? '').trim()).catch(() => facility);
         log(`予約完了 予約番号=${t['予約番号']} (${Date.now() - started}ms)`);
         const elapsedMs = Date.now() - started; // 成立までの所要(下の予約後の一覧は含めない)
         const after = options.listAfter ? await listAfterSuccess(page, log) : null;
@@ -721,15 +746,15 @@ export async function reserve(slot, credentials, options = {}) {
     return await classify(false);
   } catch (e) {
     // 見送り(beforeApply の中止)では画面を残さない。debug-out が見送りの画面で埋まり、本物の失敗が見分けにくかった(2026-11-16)
-    if (!e?.declined) await saveDebug(page, debugDir, 'error');
+    if (!(e instanceof ReserveError && e.declined)) await saveDebug(page, debugDir, 'error');
     // 「予約」を押した後のエラー(タイムアウト等)は、予約だけ入っている可能性があるので一覧で確かめる
     if (applySent && loggedIn && !page.isClosed()) {
       const hit = await verifyByList(page, slot, facility, log);
       if (hit) return await successByList(hit);
     }
     if (e instanceof ReserveError) return done(e.status, e.message);
-    const timeout = /Timeout|timeout/.test(e.message);
-    return done('error', `${timeout ? 'タイムアウト' : '想定外のエラー'}: ${e.message.split('\n')[0]}`);
+    const timeout = /Timeout|timeout/.test(errorMessage(e));
+    return done('error', `${timeout ? 'タイムアウト' : '想定外のエラー'}: ${firstLine(errorMessage(e))}`);
   } finally {
     // ログアウト(失敗しても結果には影響させない)。サイトの doAction() は submit 後に未定義関数を呼ぶ画面があるため submit だけ行う。
     // 待つのはログアウトの応答(ヘッダ)まで。画面の読み込み完了(load)を待つと毎回 15 秒で時間切れになり、
@@ -745,21 +770,21 @@ export async function reserve(slot, credentials, options = {}) {
           }),
         ]);
         log(`ログアウト (${Date.now() - logoutStarted}ms)`);
-        if (lastDone) lastDone.diag.logoutMs = Date.now() - logoutStarted;
+        if (last.done) last.done.diag.logoutMs = Date.now() - logoutStarted;
       } catch (e) {
-        log(`ログアウト失敗(無視): ${e.message.split('\n')[0]}`);
+        log(`ログアウト失敗(無視): ${firstLine(errorMessage(e))}`);
       }
     }
     await bundle.close();
-    if (lastDone) lastDone.diag.totalMs = Date.now() - started; // ログアウトとブラウザを閉じるまでを含む全体(次の候補が待つ時間)
+    if (last.done) last.done.diag.totalMs = Date.now() - started; // ログアウトとブラウザを閉じるまでを含む全体(次の候補が待つ時間)
   }
 }
 
 // 通知・ログ用の枠表記("亀戸中央公園 9/17(木) 15-17時" 相当は呼び出し側で公園名を足す)
 // 記録・ログ・LINE に出る文言から個人情報を伏せる(2026-11-19)。サイトの画面には利用者カードのモーダル「利用者番号：12345678 利用者氏名：○○ 様」が
 // 埋め込まれていて、画面の本文を理由として拾うとそのまま残る。利用者番号そのもの(credentials.userId)が混じっていればそれも伏せる
-export function redactPersonal(text, credentials = null) {
-  let out = String(text ?? '');
+export function redactPersonal(text: unknown, credentials: { userId?: string | number | null | undefined } | null = null): string {
+  let out = str(text ?? '');
   out = out.replace(/利用者番号\s*[：:]\s*\d+/g, '利用者番号：(伏せ)').replace(/利用者氏名\s*[：:]\s*.{0,30}?\s*様/g, '利用者氏名：(伏せ)');
   const id = String(credentials?.userId || '');
   if (id.length >= 4) out = out.split(id).join('(伏せ)');
@@ -772,11 +797,12 @@ export function redactPersonal(text, credentials = null) {
 // 「ご利用環境 × 対応ブラウザ …」なので、本文から理由を切り出すと誤る(2026-10-26 / 11-01 に「予約」後の
 // 「エラーが発生しました。(施設予約に失敗しました。)」= 先を越された が error と記録され、無駄にやり直していた)。
 // 戻り値: 文言(HTML エンティティと <BR> を戻したもの)。無ければ ''
-export function siteErrorMessage(html) {
+export function siteErrorMessage(html: string | null | undefined): string {
   // 文言の中に引用符は入らない前提で、引用符を含まない範囲だけを取る(通常の確認画面は errorMsg(&quot;&quot;, 0) と空なので '' になる)
   const m = String(html || '').match(/(?:errorMsg|showAlert)\((?:&quot;|["'])((?:(?!&quot;)[^"'\n]){0,200})(?:&quot;|["'])\s*[,)]/);
-  if (!m || !m[1].trim()) return '';
-  return m[1]
+  const text = m?.[1];
+  if (!text || !text.trim()) return '';
+  return text
     .replace(/&lt;BR\s*\/?&gt;|<BR\s*\/?>/gi, ' ')
     .replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/\s+/g, ' ').trim();

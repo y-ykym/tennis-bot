@@ -9,7 +9,7 @@
     "explore": "node scripts/explore-flow.mjs",
     "test": "node --test \"test/**/*.test.mjs\"",
     "build:novnc": "esbuild node_modules/@novnc/novnc/lib/rfb.js --bundle --format=esm --minify --outfile=server/public/rfb.js",
-    "server": "node server/server.mjs",
+    "server": "node server/server.ts",
     "auto-tick": "node scripts/auto-tick.mjs"
   },
   "dependencies": {

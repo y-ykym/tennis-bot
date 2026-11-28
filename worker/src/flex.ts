@@ -444,7 +444,7 @@ export function buildReservationFlex(people: PersonResult[], { today = jstTodayI
 
 // ---- フェーズ1.6 キャンセル ----
 
-// 確認カード・結果カードは 1 件の予約についてのカードなので、予約結果(booking/src/result-flex.js)と同じ表にする
+// 確認カード・結果カードは 1 件の予約についてのカードなので、予約結果(booking/src/result-flex.ts)と同じ表にする
 // (2026-11-10 本人指定。それまでは日付タイル + 名前ラベルだった)。予約者・日時・公園は太字(大事な情報)。
 //   gone: 取り消した予約の行(薄い灰 + 打ち消し線)
 function tableRow(k: string, v: string | null | undefined, { strong = false, gone = false, first = false }: { strong?: boolean; gone?: boolean; first?: boolean } = {}): FlexBox {

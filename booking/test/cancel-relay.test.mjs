@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createCancelRelay } from '../src/cancel-relay.js';
+import { createCancelRelay } from '../src/cancel-relay.ts';
 
 const tick = (ms) => new Promise((r) => setTimeout(r, ms));
 // runCancel を外から終わらせられるようにする

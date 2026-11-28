@@ -1,0 +1,13 @@
+{
+  // booking/(Pi の予約支援サーバー・自動予約)用の型チェックの設定。決まりはリポジトリ直下の tsconfig.json と同じ(いちばん厳しい設定)。
+  // 違うのは「動く場所」だけ: Node に加えて、ブラウザの中で実行する関数(src/site-inpage.ts・src/reserve.ts の page.evaluate)が
+  // あるので、ブラウザの型(dom)も読む。Playwright と ws の型は booking/node_modules と直下の node_modules から読む
+  // (型チェックの前に booking/ でも npm ci が要る)。
+  // 実行: リポジトリ直下で npm run typecheck(直下・worker・このファイルの 3 つを見る)
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "types": ["node"]
+  },
+  "include": ["src/**/*.ts", "server/**/*.ts", "../lib/japanese-holidays.d.ts"]
+}

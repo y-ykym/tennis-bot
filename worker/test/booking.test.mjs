@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { verifyBookingToken, registerAuth, handleBooking } from '../src/booking.ts';
 // 署名側(通知側)の実装と相互に検証できることを確認する
-import { sign, slotExpiry } from '../../booking/src/token.js';
+import { sign, slotExpiry } from '../../booking/src/token.ts';
 
 const SECRET = 'test-secret';
 // 利用日は遠い未来の固定日にする(exp = 利用開始時刻なので、日付が過ぎるとトークンが期限切れになりテストが落ちる。2026-09-17 に実際に落ちた)

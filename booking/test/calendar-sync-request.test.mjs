@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createCalendarSyncRequester } from '../src/calendar-sync-request.js';
+import { createCalendarSyncRequester } from '../src/calendar-sync-request.ts';
 
 const flush = () => new Promise((r) => setImmediate(r));
 function setup(results) {

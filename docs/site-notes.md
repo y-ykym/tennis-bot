@@ -39,14 +39,14 @@ lib/scrape.js はこの方式で実装している(Playwright不使用。依存�
 - 1 通信: トップ 5〜9 秒・ログイン画面 3〜4・ログイン 4〜5・予約一覧 5.5・検索 4〜5.5・**週 JSON 9.5〜10(最大)**・枠選択 3〜4.5・
   確認画面 POST 5.7(HTTP)/14.5(ブラウザ、reCAPTCHA 等の読み込み込み)。高速経路の dry-run は確認画面まで 66 秒
 - **トップページ(index.jsp)は飛ばせない**: Cookie 無しでいきなりログイン画面 POST を叩くとエラー画面(`pawfa1000.jsp`)
-- **週 JSON は飛ばせる**: 枠選択 Ajax に `startTime`・`endTime(=開始+200)`・`tzoneNo`(時間帯で固定。reserve.js の HOUR_TO_TZ)・
+- **週 JSON は飛ばせる**: 枠選択 Ajax に `startTime`・`endTime(=開始+200)`・`tzoneNo`(時間帯で固定。reserve.ts の HOUR_TO_TZ)・
   `akiNum`(照会時の面数)を渡せば通り、確認画面(`prwea1000.jsp`)に到達した。サーバーは `akiNum` を検証せず、応答の `akiNum` は
   入力 −1(選択)/+1(解除)を返すだけ(選択 3→2、解除 3→4 と返った)
 - **サーバーは枠選択 Ajax でも確認画面でも空きを検証しない**: 空きでないセル(`alt=予約あり`、面数 0)でも `akiNum=1` を送れば
   `selectNum: 1` で選べ、確認画面(`prwea1000.jsp`)に到達した(19:35 の dry-run)。`akiNum=0` を送ったときだけ
   `{"divFldFg":3,"selectNum":0,"selectState":0,"akiNum":0}` で断られる(19:12 の試行。これを「空きの検証」と誤解しかけた)。
   空きの検証は最後の「予約」送信(`rsvWInstRsvApplyAction`)だけと考えられる。その応答は未確認(本物の予約になるので試していない)。
-  → **週 JSON の省略は見送り**(先に取られていた回に「予約」まで押しに行くことになるため)。実装(`slot.vacant`)は残すが server.mjs は渡さない
+  → **週 JSON の省略は見送り**(先に取られていた回に「予約」まで押しに行くことになるため)。実装(`slot.vacant`)は残すが server.ts は渡さない
 - 確認画面からは `POST /web/rsvWOpeReservedApplyBackAction.do`(確認画面の hidden 一式)で週表示画面に戻れる(サイトの「キャンセル」と同じ)
 - ログアウトの `waitForNavigation`(load 待ち)は毎回 15 秒で時間切れになっていた(応答自体は 4.7 秒)。応答待ちに変更
 - **ブラウザでのページ読み込みの内訳(2026-10-25 19:45、Pi、画像・フォント・チャットボットは遮断済み)**:
@@ -57,8 +57,8 @@ lib/scrape.js はこの方式で実装している(Playwright不使用。依存�
     paw_errormsg/paw_doaction/paw_common/paw_l100/prwea1000 7.7〜8.0、Google の recaptcha api.js 0.4)で **DOMContentLoaded 12.8 秒**、
     さらに gstatic の recaptcha__ja.js(4.3 秒)が済んで `grecaptcha.execute` が使えるまで +4.3 秒。
     `checkTextValue`(予約ボタン)・`showConfirm`・`jQuery` はサイトの JS が要る。CSS 3 本と jquery-barcode を止めれば同時接続が空き約 3 秒の短縮見込み
-  - 反映: `reserve.js` の `launchBrowserForReserve` が phase('top' / 'confirm' / 'ui')で止めるものを切り替える。
-    ブラウザを先に起こしてトップまで開いておく `src/browser-warmer.js`(8 分おきに読み直し)も同日に追加
+  - 反映: `reserve.ts` の `launchBrowserForReserve` が phase('top' / 'confirm' / 'ui')で止めるものを切り替える。
+    ブラウザを先に起こしてトップまで開いておく `src/browser-warmer.ts`(8 分おきに読み直し)も同日に追加
   - 確認画面の JS のうち `paw_l100.js`(Cookie・検索条件の保存の補助。28 KB)は `prwea1000.js`・`paw_common.js`・`paw_bsui.js` から参照されない。
     止めると同じホストへの JS が 6 本になり同時接続(6 本)に収まる: **DOMContentLoaded 12.8 → 6.5 秒**(22:10 実測。`grecaptcha` も 0.7 秒で使えた)。
     必要なのは jquery・paw_bsui(showConfirm の modal 代替)・paw_errormsg・paw_doaction・paw_common(showAlert / chk*)・prwea1000(checkTextValue)
@@ -369,12 +369,12 @@ lib/scrape.js はこの方式で実装している(Playwright不使用。依存�
   GitHub Actions の共有 IP のスコアや初回コンテナ状態に左右される可能性がある
 - 結論の訂正: **DC IP でも大半は v3 で完全自動が成立する**。ただし時々 v2 が出て、その回は自動確定できない
 - 設計の含意: GitHub Actions での完全自動を主経路にし、**v2 が出た回だけ「サイトで手動」に切り替える**構成が現実的
-  (reserve.js は reCAPTCHA の JS を触らない。v2 が出たら送信せず rejected 相当で人間に委ねる)。
+  (reserve.ts は reCAPTCHA の JS を触らない。v2 が出たら送信せず rejected 相当で人間に委ねる)。
   noVNC は「v2 の回もスマホで完結させたい」場合のみ追加する重い選択肢
 
 ## 人間らしい操作版の検証(2026-09-03 夜、Actions dry-run 1件ずつ8回)
 
-reserve.js をマウス移動・1文字ずつ入力・操作間の小休止を入れる形にした(トークン・ブラウザの正体は偽装しない)。
+reserve.ts をマウス移動・1文字ずつ入力・操作間の小休止を入れる形にした(トークン・ブラウザの正体は偽装しない)。
 
 | 回 | reCAPTCHA | 所要 |
 |---|---|---|
@@ -406,7 +406,7 @@ reserve.js をマウス移動・1文字ずつ入力・操作間の小休止を�
 
 ## 高速経路(HTTP → ブラウザ引き渡し)の実測(2026-09-03 夜、ローカル dry-run)
 
-`booking/src/site-http.js` で HTTP のみでログイン〜枠選択(6リクエスト)を行い、Cookie とフォーム値をブラウザに移植して
+`booking/src/site-http.ts` で HTTP のみでログイン〜枠選択(6リクエスト)を行い、Cookie とフォーム値をブラウザに移植して
 予約内容確認画面への POST だけをブラウザで行う方式。
 
 | 区間 | 所要 |
@@ -425,7 +425,7 @@ reserve.js をマウス移動・1文字ずつ入力・操作間の小休止を�
 - Node 側 HTTP → ブラウザへ Cookie 移植の方式は、Cloud Run 上では予約内容確認画面への POST が
   「システム異常が発生しました」(週表示画面に戻され selectSize=0)で失敗した(ローカルでは成功)。
   Node の fetch とブラウザの通信が別の出口(IP)になり、サイトの LB がセッションを別ノードに振ったとみられる
-- 対策: `src/site-inpage.js`。トップページを開いたブラウザの中で fetch によりログイン〜枠選択を行い、DOM に作ったフォームで
+- 対策: `src/site-inpage.ts`。トップページを開いたブラウザの中で fetch によりログイン〜枠選択を行い、DOM に作ったフォームで
   確認画面へ POST する(通信主体をブラウザ1つに統一)。Cloud Run 上で **署名URL → 予約者選択 → 確認画面(人数入力済み)まで 38秒**
   (内訳: ブラウザ起動+トップ表示 約8秒、fetch 6回 約21秒、確認画面 POST 約5秒)。noVNC の WebSocket 橋渡しは RFB 3.8 の応答で確認
 - Cloud Run の URL で `/healthz` は Google 側が 404 を返す(コンテナに届かない)。`/warmup` は届く
@@ -509,7 +509,7 @@ reserve.js をマウス移動・1文字ずつ入力・操作間の小休止を�
 - 従来コードはこれを `error: 完了画面に到達しませんでした` と判定したが、**利用者が「よやく」で確認すると 9/21 19:00 亀戸中央の予約が入っていた**(都からの完了メールも届いた)
 - 推定: 予約の POST はサーバーに届いて成立し、応答(完了画面)が回線の乱れで届かないか、ブラウザ側が確認画面の再描画を先に見た。
   どちらにせよ **画面遷移だけで成否を決めてはいけない**
-- 対策(reserve.js `verifyByList`): 完了画面に到達しなかったとき・「予約」押下後の例外時は、同じログイン済みブラウザで
+- 対策(reserve.ts `verifyByList`): 完了画面に到達しなかったとき・「予約」押下後の例外時は、同じログイン済みブラウザで
   `form1.action = /web/rsvWGetCancelRsvDataAction.do` を submit して予約の確認一覧(prwha1000)を開き、日付・開始時刻・公園が一致する行があれば
   `success`(予約番号は一覧から。`verifiedByList: true`)。無ければ従来どおりの判定
 
@@ -691,7 +691,7 @@ selectEventName / selectApplyNum / fieldCnt` に値を入れ、`availableTZoneNo
 - 同じ 3 通信を今の高速経路(ブラウザ内 fetch、先取りあり)は 15.6〜16.5 秒(11/17 16:46〜16:47 の本番ログ)。**差は 4〜5 秒**
 - 11/8 02:40 の素の HTTP は 1 通信 0.4〜1.6 秒だった。**昼間は 2.2〜4.5 秒で、遅いのは主に都サイト自体**(「ブラウザが遅い」は夜の数字からの言い過ぎ)
 - **判断: 見送り**(本人決定)。得が 4〜5 秒に対し、「予約」を本番の先起こしブラウザで押す試験が要り、reCAPTCHA の点数への悪影響を本人が避けたい。
-  作りかけた本体(reserve.js の httpFirst・`HTTP_FIRST=1`)は入れていない。計測スクリプトと `booking/src/site-http.js`(Cookie を持ち回るセッション)だけ残す
+  作りかけた本体(reserve.ts の httpFirst・`HTTP_FIRST=1`)は入れていない。計測スクリプトと `booking/src/site-http.ts`(Cookie を持ち回るセッション)だけ残す
 - 16:44 の 1 回目は「ログイン → 検索」の順(先取りなし)で、検索結果画面(prwrc2000)の `selectBldCd` が空で返った(1 回だけ。原因未確定)。
   「検索 → ログイン画面 → ログイン」の順(本番の先取りと同じ)では通った。`--no-prefetch` で再現を試せる
 - 副産物: **ログイン直後の予約一覧(件数の上限判定・手放しの検出)は昼間で 1 通信 4.5 秒**。同日に入れた「手元の予約一覧」(1 時間ごと)で代えれば
@@ -760,11 +760,11 @@ selectEventName / selectApplyNum / fieldCnt` に値を入れ、`availableTZoneNo
 
 ## 5. 上の 4. を本番に入れて、実際の予約で確認(2026-11-21 14:22、Pi の本番ブラウザ、本人 A。本人依頼)
 
-- 反映(d3450fbb3 → 2678d264d): 検索の hidden は `booking/src/search-cache.js` が公園ごとに別セッション・同時に取り(8 分ごと。4 公園で 6〜11 秒)、
+- 反映(d3450fbb3 → 2678d264d): 検索の hidden は `booking/src/search-cache.ts` が公園ごとに別セッション・同時に取り(8 分ごと。4 公園で 6〜11 秒)、
   先に起こしたブラウザの先取りは **検索 1 公園(先頭の 1160)+ ログイン画面 の 2 往復**(以前は 5 往復)。先起こしの所要は 20〜37 秒 → 10 秒
 - **週データ JSON は、セッションが一度も検索していないと取れない**(匿名で確認: トップだけのセッション → `{"ErrManager":{"message":"システム異常が発生しました。"}}`。
   別の公園(1050)だけ検索したセッションなら 1040 の週データが取れた)。LINE の「よやく」ボタンの予約(面数を渡さないので週データで空きを確かめる)のために、
-  ブラウザでも 1 公園は検索しておく。外で取った hidden を使うのは「週データを取らない予約」か「ブラウザが先取りで検索済み」のときだけ(reserve.js)
+  ブラウザでも 1 公園は検索しておく。外で取った hidden を使うのは「週データを取らない予約」か「ブラウザが先取りで検索済み」のときだけ(reserve.ts)
 - **実際の予約**: 予約支援サーバーの `/book`(LINE の「よやく」ボタンと同じ入口。署名付きトークンを Pi の中で作って POST)で 猿江 11/27(金) 9:00〜11:00 を予約 → **成立**(2,600 円)。
   ブラウザのセッションが検索していたのは大島(1160)だけで、猿江の hidden は外で取ったもの。ログ: 「先取りで省略: ログイン画面・検索」、枠選択まで 16.0 秒
   (ログイン・週データ・枠選択の 3 往復)・確認画面 24.9 秒・完了 36.3 秒。reCAPTCHA v2 は出ず

@@ -2,12 +2,12 @@
 // 予約に使うブラウザを先に起こし、トップページまで開いて待たせておく(「枠が出てから予約を押すまで」の短縮。2026-10-25)
 //
 //   const warmer = createBrowserWarmer({ launch, topUrl, prefetch, log, refreshMs, maxAgeMs, retryMs, now, timers })
-//     launch     async () => bundle   reserve.js の launchBrowserForReserve(...) を呼ぶ関数。bundle = { page, context, browser, setPhase, close, ... }
+//     launch     async () => bundle   reserve.ts の launchBrowserForReserve(...) を呼ぶ関数。bundle = { page, context, browser, setPhase, close, ... }
 //     topUrl     先に開いておくページ(都サイトのトップ)
 //     prefetch   async (bundle) => any  トップを開いた後に呼ぶ(省略可)。返り値を bundle.prefetched に入れる(ログイン画面と検索の先取り。
-//                src/site-inpage.js の prefetchInPage)。失敗(例外か { ok: false })なら bundle.prefetched = null のまま使う。30 秒で打ち切る
+//                src/site-inpage.ts の prefetchInPage)。失敗(例外か { ok: false })なら bundle.prefetched = null のまま使う。30 秒で打ち切る
 //     refreshMs  トップを読み直す間隔(既定 8 分。都サイトのセッションは放置 10 分で切れる。docs/site-notes.md)
-//     maxAgeMs   これより古いトップは「新しい」とみなさない(既定 9 分。reserve.js 側の判定と同じ)
+//     maxAgeMs   これより古いトップは「新しい」とみなさない(既定 9 分。reserve.ts 側の判定と同じ)
 //     retryMs    起動や読み込みに失敗したあと次に試すまでの基本(既定 1 分。連続失敗で 2 倍ずつ、最大 10 分)
 //     now / timers  テスト用の差し替え(Date.now / { setTimeout, clearTimeout })
 //
@@ -27,9 +27,11 @@
 //
 // 予約の行列は直列なので、同時に使われる bundle は常に 1 つ。
 // ============================================================
-
-
 import { isSiteNoticePage, siteNoticeError } from '../../lib/site-notice.ts';
+import { errorMessage, firstLine } from './guard.ts';
+import type { BrowserBundle, Log, Prefetched, TimerHandle, Timers } from './types.ts';
+
+type WarmState = 'idle' | 'launching' | 'ready' | 'refreshing' | 'handed' | 'stopped';
 
 export function createBrowserWarmer({
   launch,
@@ -44,13 +46,26 @@ export function createBrowserWarmer({
   prefetchTimeoutMs = 30 * 1000,
   now = Date.now,
   timers = { setTimeout, clearTimeout },
-} = {}) {
-  let state = 'idle';
-  let bundle = null; // 今持っている(まだ渡していない)ブラウザ
-  let handed = null; // 渡してまだ閉じられていないブラウザ(予約の実行中)
+}: {
+  launch: () => Promise<BrowserBundle>;
+  topUrl: string;
+  prefetch?: ((bundle: BrowserBundle) => Promise<Prefetched | null | undefined>) | null;
+  log?: Log;
+  refreshMs?: number;
+  maxAgeMs?: number;
+  retryMs?: number;
+  maxRetryMs?: number;
+  relaunchDelayMs?: number;
+  prefetchTimeoutMs?: number;
+  now?: () => number;
+  timers?: Timers;
+}) {
+  let state: WarmState = 'idle';
+  let bundle: BrowserBundle | null = null; // 今持っている(まだ渡していない)ブラウザ
+  let handed: BrowserBundle | null = null; // 渡してまだ閉じられていないブラウザ(予約の実行中)
   let busy = false; // acquire() 〜 resume() の間 = 予約がブラウザを使っている(warmer のものか自前かを問わず)
-  let inflight = null; // 起動または読み直しの Promise(acquire はこれを待つ)
-  let timer = null;
+  let inflight: Promise<void> | null = null; // 起動または読み直しの Promise(acquire はこれを待つ)
+  let timer: TimerHandle | null = null;
   let launched = 0;
   let failures = 0;
   let launchFailures = 0;
@@ -60,14 +75,14 @@ export function createBrowserWarmer({
     if (timer) timers.clearTimeout(timer);
     timer = null;
   };
-  const schedule = (fn, ms) => {
+  const schedule = (fn: () => void, ms: number): void => {
     clearTimer();
     timer = timers.setTimeout(fn, ms);
   };
   const retryDelay = () => Math.min(retryMs * 2 ** Math.max(0, failures - 1), maxRetryMs);
-  const isGone = (b) => !b || b.page.isClosed() || (b.browser && typeof b.browser.isConnected === 'function' && !b.browser.isConnected());
+  const isGone = (b: BrowserBundle | null): boolean => !b || b.page.isClosed() || (!!b.browser && typeof b.browser.isConnected === 'function' && !b.browser.isConnected());
 
-  async function loadTop(b) {
+  async function loadTop(b: BrowserBundle): Promise<void> {
     b.setPhase('top');
     await b.page.goto(topUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
     if (!(await b.page.$('[onclick*="gRsvWTransUserLoginAction"]'))) {
@@ -79,24 +94,24 @@ export function createBrowserWarmer({
     b.topLoadedAt = now();
     b.prefetched = null;
     if (prefetch) {
-      let to = null;
+      let to: TimerHandle | null = null;
       try {
-        const timeout = new Promise((_, rej) => {
+        const timeout = new Promise<never>((_, rej) => {
           to = timers.setTimeout(() => rej(new Error(`${Math.round(prefetchTimeoutMs / 1000)} 秒で打ち切り`)), prefetchTimeoutMs);
         });
         const r = await Promise.race([prefetch(b), timeout]);
         if (r && r.ok !== false) b.prefetched = r;
         else log(`先取りできませんでした(予約時に取り直します): ${(r && r.message) || '不明'}`);
       } catch (e) {
-        log(`先取りに失敗(予約時に取り直します): ${e.message.split('\n')[0]}`);
+        log(`先取りに失敗(予約時に取り直します): ${firstLine(errorMessage(e))}`);
       } finally {
         if (to) timers.clearTimeout(to);
       }
     }
   }
-  const prefetchSummary = (b) => (b.prefetched ? `、先取り: ログイン画面${b.prefetched.loginFields ? 'あり' : 'なし'}・検索${Object.keys(b.prefetched.searches || {}).join('/') || (b.prefetched.search ? b.prefetched.search.park : 'なし')}` : '');
+  const prefetchSummary = (b: BrowserBundle): string => (b.prefetched ? `、先取り: ログイン画面${b.prefetched.loginFields ? 'あり' : 'なし'}・検索${Object.keys(b.prefetched.searches || {}).join('/') || (b.prefetched.search ? b.prefetched.search.park : 'なし')}` : '');
 
-  async function discard(b, why) {
+  async function discard(b: BrowserBundle | null, why?: string): Promise<void> {
     if (!b) return;
     try {
       await b.close();
@@ -107,12 +122,12 @@ export function createBrowserWarmer({
   }
 
   // 起動してトップまで開く。失敗したら閉じて、しばらくしてやり直す(予約中は起こさない。resume() で再開)
-  function prepare() {
+  function prepare(): Promise<void> {
     if (stopped || inflight || bundle) return inflight || Promise.resolve();
     state = 'launching';
     const started = now();
     inflight = (async () => {
-      let b = null;
+      let b: BrowserBundle | null = null;
       try {
         try {
           b = await launch();
@@ -139,7 +154,7 @@ export function createBrowserWarmer({
         // 都サイトの「お知らせ」ページでも他の失敗と同じ待ち方にする(1 分 → 2 倍ずつ → 最大 10 分)。
         // お知らせは 1〜2 回で消える短い不調が大半で、最初から 10 分待つとその間の予約が遅い経路になる(2026-11-11)
         const wait = retryDelay();
-        log(`先に起こせませんでした(${failures} 回目): ${e.message.split('\n')[0]}。${busy ? '予約が終わってから' : `${Math.round(wait / 1000)} 秒後に`}やり直します`);
+        log(`先に起こせませんでした(${failures} 回目): ${firstLine(errorMessage(e))}。${busy ? '予約が終わってから' : `${Math.round(wait / 1000)} 秒後に`}やり直します`);
         if (!stopped && !busy) schedule(prepare, wait);
       } finally {
         inflight = null;
@@ -149,7 +164,7 @@ export function createBrowserWarmer({
   }
 
   // トップページを読み直してセッションを保つ。失敗したら閉じて起こし直す
-  function refresh() {
+  function refresh(): Promise<void> {
     if (stopped || !bundle || inflight) return inflight || Promise.resolve();
     state = 'refreshing';
     const b = bundle;
@@ -162,7 +177,7 @@ export function createBrowserWarmer({
       } catch (e) {
         failures++;
         bundle = null;
-        await discard(b, `トップページを読み直せませんでした: ${e.message.split('\n')[0]}`);
+        await discard(b, `トップページを読み直せませんでした: ${firstLine(errorMessage(e))}`);
         state = 'idle';
         if (!stopped && !busy) schedule(prepare, retryDelay());
       } finally {
@@ -172,7 +187,7 @@ export function createBrowserWarmer({
     return inflight;
   }
 
-  async function acquire() {
+  async function acquire(): Promise<BrowserBundle | null> {
     if (stopped) return null;
     busy = true; // ここから resume() まで、warmer は新しい Chromium を起こさない
     clearTimer(); // 予約中に読み直し・起こし直しが走らないように
@@ -207,14 +222,14 @@ export function createBrowserWarmer({
   }
 
   // 予約が終わった合図。手放した束が閉じられているのを確かめてから、少し置いて次を起こす
-  function resume() {
+  function resume(): void {
     busy = false;
     if (stopped) return;
     if (handed && !isGone(handed)) {
       // reserve() は finally で閉じるのでここには来ないはず。閉じられていなければ閉じる(閉じないとプロファイルを掴んだまま)
       const b = handed;
       handed = null;
-      discard(b, '予約が終わっても閉じられていなかったため').finally(() => {
+      void discard(b, '予約が終わっても閉じられていなかったため').finally(() => {
         if (!stopped && !bundle && !inflight) schedule(prepare, relaunchDelayMs);
       });
       return;
@@ -225,12 +240,12 @@ export function createBrowserWarmer({
     else if (bundle && !timer) schedule(refresh, refreshMs);
   }
 
-  function start() {
+  function start(): void {
     stopped = false;
-    prepare();
+    void prepare();
   }
 
-  async function stop() {
+  async function stop(): Promise<void> {
     stopped = true;
     clearTimer();
     if (inflight) await inflight.catch(() => {});

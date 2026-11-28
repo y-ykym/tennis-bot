@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { createBrowserWarmer } from '../src/browser-warmer.js';
+import { createBrowserWarmer } from '../src/browser-warmer.ts';
 
 // 偽の時計とタイマー(時間を進めると期限の来たタイマーが順に動く)
 function fakeClock() {

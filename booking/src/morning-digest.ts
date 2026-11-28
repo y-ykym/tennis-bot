@@ -14,6 +14,9 @@
 // ============================================================
 import fs from 'node:fs';
 import path from 'node:path';
+import { errorMessage, parseJson, readPendingList } from './guard.ts';
+import type { PendingItem } from './guard.ts';
+import type { Log, TimerHandle, Timers } from './types.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const JST_MS = 9 * 60 * 60 * 1000;
@@ -27,17 +30,26 @@ export function createMorningDigest({
   quietFromMin = 0,
   quietToMin = 8 * 60,
   maxPerPush = 5,
-} = {}) {
-  let timer = null;
-  let nextFlushAt = null;
+}: {
+  file?: string;
+  send: (messages: unknown[], what: string) => Promise<unknown>;
+  log?: Log;
+  now?: () => number;
+  timers?: Timers;
+  quietFromMin?: number;
+  quietToMin?: number;
+  maxPerPush?: number;
+}) {
+  let timer: TimerHandle | null = null;
+  let nextFlushAt: number | null = null;
 
-  const jstMinutes = (t) => Math.floor(((t + JST_MS) % DAY_MS) / 60000);
-  const inQuiet = (t) => {
+  const jstMinutes = (t: number) => Math.floor(((t + JST_MS) % DAY_MS) / 60000);
+  const inQuiet = (t: number): boolean => {
     const m = jstMinutes(t);
     return m >= quietFromMin && m < quietToMin;
   };
   // 次の「静かな時間の終わり」(8:00 JST)の時刻(ms)
-  const nextQuietEnd = (t) => {
+  const nextQuietEnd = (t: number): number => {
     const jst = t + JST_MS;
     const dayStart = jst - (jst % DAY_MS);
     let end = dayStart + quietToMin * 60000;
@@ -45,34 +57,35 @@ export function createMorningDigest({
     return end - JST_MS;
   };
 
-  function load() {
+  // 溜めた分を読む。配列でなければ空、形の違う 1 件({ at, what, message } でないもの)は捨てる
+  function load(): PendingItem[] {
     try {
-      return file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
+      return file && fs.existsSync(file) ? readPendingList(parseJson(fs.readFileSync(file, 'utf8'))) : [];
     } catch {
       return [];
     }
   }
-  function save(list) {
+  function save(list: PendingItem[]): void {
     if (!file) return;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, JSON.stringify(list));
     } catch (e) {
-      log(`夜間のカードの置き場に書けません(${file}): ${e.message}`);
+      log(`夜間のカードの置き場に書けません(${file}): ${errorMessage(e)}`);
     }
   }
 
-  function arm() {
+  function arm(): void {
     const at = nextQuietEnd(now());
     if (timer) timers.clearTimeout(timer);
     nextFlushAt = at;
     timer = timers.setTimeout(() => {
       timer = null;
-      flush().catch((e) => log(`夜間のカードのまとめ送信に失敗: ${e.message}`));
+      flush().catch((e: unknown) => log(`夜間のカードのまとめ送信に失敗: ${errorMessage(e)}`));
     }, Math.max(1000, at - now()));
   }
 
-  function hold(message, what) {
+  function hold(message: unknown, what: string): boolean {
     if (!inQuiet(now())) return false;
     const list = load();
     list.push({ at: now(), what, message });
@@ -82,7 +95,7 @@ export function createMorningDigest({
     return true;
   }
 
-  async function flush() {
+  async function flush(): Promise<number> {
     if (inQuiet(now())) {
       arm();
       return 0;
@@ -102,21 +115,21 @@ export function createMorningDigest({
         await send(chunk.map((x) => x.message), label);
         sent += chunk.length;
       } catch (e) {
-        log(`${label}の送信でエラー: ${e.message}`);
+        log(`${label}の送信でエラー: ${errorMessage(e)}`);
       }
     }
     log(`夜間に溜めたカード ${sent} 件を送りました`);
     return sent;
   }
 
-  function start() {
+  function start(): void {
     const list = load();
     if (list.length === 0) return;
     if (inQuiet(now())) arm();
-    else flush().catch((e) => log(`夜間のカードのまとめ送信に失敗: ${e.message}`));
+    else flush().catch((e: unknown) => log(`夜間のカードのまとめ送信に失敗: ${errorMessage(e)}`));
   }
 
-  function stop() {
+  function stop(): void {
     if (timer) timers.clearTimeout(timer);
     timer = null;
   }

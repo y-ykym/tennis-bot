@@ -15,13 +15,27 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 const SEP = '|';
 const SIG_BYTES = 16;
 
-const compact = (s) => String(s).replace(/[-:]/g, '');
-const expandDate = (s) => `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
-const expandTime = (s) => `${s.slice(0, 2)}:${s.slice(2, 4)}`;
-const sigOf = (secret, body) => createHmac('sha256', secret).update(body).digest().subarray(0, SIG_BYTES).toString('base64url');
+const compact = (s: string) => String(s).replace(/[-:]/g, '');
+const expandDate = (s: string) => `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+const expandTime = (s: string) => `${s.slice(0, 2)}:${s.slice(2, 4)}`;
+const sigOf = (secret: string, body: string) => createHmac('sha256', secret).update(body).digest().subarray(0, SIG_BYTES).toString('base64url');
 
 // payload = { kind:'c'|'y', person:'A'|'B', id, date:'YYYY-MM-DD', start:'HH:MM', end:'HH:MM', facility, penaltyDay, exp(unix秒) }
-export function signCancelToken(secret, payload) {
+export interface CancelTokenPayload {
+  kind: string; // 'c' | 'y'
+  person: string; // 'A' | 'B'
+  id: string;
+  date: string;
+  start: string;
+  end: string;
+  facility: string;
+  penaltyDay?: number | null;
+  exp: number;
+}
+type NineFields = [string, string, string, string, string, string, string, string, string];
+const isNineFields = (f: string[]): f is NineFields => f.length === 9;
+
+export function signCancelToken(secret: string, payload: CancelTokenPayload): string {
   if (!secret) throw new Error('署名鍵が未設定です');
   const { kind, person, id, date, start, end, facility, penaltyDay, exp } = payload;
   if (!['c', 'y'].includes(kind)) throw new Error('kind が不正です');
@@ -39,7 +53,7 @@ export function signCancelToken(secret, payload) {
 }
 
 // 検証(テスト・確認用。本番で検証するのは Worker)。署名不正 → null、正しければ payload(期限切れなら expired: true)
-export function verifyCancelToken(secret, token, now = Date.now()) {
+export function verifyCancelToken(secret: string, token: unknown, now: number = Date.now()): (CancelTokenPayload & { expired: boolean }) | null {
   if (!secret || typeof token !== 'string') return null;
   const dot = token.lastIndexOf('.');
   if (dot < 0) return null;
@@ -48,7 +62,7 @@ export function verifyCancelToken(secret, token, now = Date.now()) {
   const expected = Buffer.from(sigOf(secret, body));
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
   const f = body.split(SEP);
-  if (f.length !== 9) return null;
+  if (!isNineFields(f)) return null;
   const [kind, person, id, date, start, end, facility, penaltyDay, exp] = f;
   if (!['c', 'y'].includes(kind) || !['A', 'B'].includes(person)) return null;
   if (!/^\d{8}$/.test(date) || !/^\d{4}$/.test(start) || !/^\d{4}$/.test(end) || !/^\d+$/.test(exp)) return null;

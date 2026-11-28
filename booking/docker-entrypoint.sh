@@ -5,7 +5,7 @@
 #   node   : /book(自動遷移)と noVNC の画面配信(WebSocket 橋渡し)
 set -eu
 
-# 引数があればそれを実行する(例: docker compose の registrar サービス `node server/register.mjs`)。仮想ディスプレイは不要
+# 引数があればそれを実行する(例: docker compose の registrar サービス `node server/register.ts`)。仮想ディスプレイは不要
 if [ "$#" -gt 0 ]; then
   exec "$@"
 fi
@@ -35,4 +35,4 @@ fi
 x11vnc -storepasswd "$VNC_PASSWORD" /tmp/vncpass >/dev/null 2>&1
 x11vnc -display "$DISPLAY" -rfbauth /tmp/vncpass -rfbport 5900 -localhost -forever -shared -noxdamage -nopw -quiet -bg -o /tmp/x11vnc.log
 
-exec node server/server.mjs
+exec node server/server.ts

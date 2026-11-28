@@ -15,8 +15,8 @@
 // 確認画面は HTML を受け取るだけで、JS も reCAPTCHA も動かさない。確認画面までは仮押さえにならない。本番のブラウザ・プロファイルには触らない。
 // ログインを 1 回するので、続けて何度も回さない。利用者番号・パスワード・Cookie・画面の中身(氏名など)は表示しない。
 // ============================================================
-import { createHttpSession } from '../src/site-http.js';
-import { inPageFlow, prefetchInPage } from '../src/site-inpage.js';
+import { createHttpSession } from '../src/site-http.ts';
+import { inPageFlow, prefetchInPage } from '../src/site-inpage.ts';
 
 const argv = process.argv.slice(2);
 const opt = (name, dflt) => {

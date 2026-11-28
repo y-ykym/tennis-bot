@@ -6,7 +6,7 @@
 #   ./auto-stats.sh 14         直近 14 日
 #   ./auto-stats.sh 30 --list  取れなかった枠の一覧も出す
 # Mac から: ssh pi '~/tennis-court-monitor/booking/pc/auto-stats.sh 30 --list'
-# 記録の中身は booking/src/auto-events.js の冒頭。Pi に jq は無いので python3 で読む
+# 記録の中身は booking/src/auto-events.ts の冒頭。Pi に jq は無いので python3 で読む
 # ============================================================
 set -u
 cd "$(dirname "$0")"

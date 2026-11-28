@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createFileLog } from '../src/file-log.js';
+import { createFileLog } from '../src/file-log.ts';
 
 test('JST の日付ごとのファイルに追記し、日付が変わったら切り替え、7 日より古いものを消す', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'file-log-'));

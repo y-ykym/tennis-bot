@@ -1,5 +1,5 @@
 // ============================================================
-// フェーズ3 自動予約の中核(Pi の予約支援サーバーの中で動く。server/server.mjs から起動)
+// フェーズ3 自動予約の中核(Pi の予約支援サーバーの中で動く。server/server.ts から起動)
 //
 //   定期的に(AUTO_BOOKING.POLL_INTERVAL_MS と POLL_SCHEDULE。9〜12 時・14〜15 時・16〜20 時・0〜1 時は 1 分、12 時台・20〜24 時は 30 秒、7〜9 時・13 時台・15 時台は 2 分、1〜2 時は 3 分、2〜7 時は 10 分。
 //   30 秒未満にはしない。「前回の開始から間隔ぶん後」に次を始め、照会自体が間隔を超えたときは MIN_GAP_MS だけ空けて次を始める):
@@ -7,7 +7,7 @@
 //     → Worker に「生きている」合図(heartbeat)を送り、応答で除外日・除外枠を受け取る
 //     → lib/auto-rules.ts で振り分け(ペナルティ期間・除外日・除外枠は見送り。ただし「せってい」で 1 枠ずつ選んだ「追加枠」は対象。追加枠は 1 日の上限・場所の判定も掛けない)、
 //       利用日ごとに公園→時間帯の優先順に並べる
-//     → 候補を 1 件ずつ予約の行列(booking-queue.js)に入れる。行列は 1 件ずつ実行し、手動(LINE ボタン)を優先する
+//     → 候補を 1 件ずつ予約の行列(booking-queue.ts)に入れる。行列は 1 件ずつ実行し、手動(LINE ボタン)を優先する
 //     → 一時エラー(error)で終わった枠は、直近の照会でまだ空いていれば待たずにその場でもう一度予約する(ERROR_RETRY_NOW_MAX=1 回。2026-11-08)
 //     → それでも error で終わった枠が ERROR_RETRY_AFTER_MS(5 分)後もまだ空いていれば、同じ流れで再挑戦する(ERROR_RETRY_MAX=2 回まで。2026-11-06)
 //     → 行列に他の枠が待っているときは、error の枠をすぐ捨てずに行列の後ろへ戻す(ERROR_REQUEUE_MAX=2 回まで。2026-11-22)
@@ -27,7 +27,7 @@
 //     失敗のうち「先に取られた(taken)」「サイトが断った(duplicate)」は LINE の通数を節約するためカードを送らずログのみ(人が何もできない失敗)。
 //     ログインできない・reCAPTCHA で拒否・サイトのエラーは放置すると自動予約が全部止まるのでカードで知らせる
 //     予約一覧に「自分が自動予約した枠」が無ければ、サイトで手放したとみなして Worker に除外枠として登録する
-//     (一覧が本物の画面でなければ reserve.js が先に中止するので、ここには本物の一覧しか来ない。2026-10-10 に追加)
+//     (一覧が本物の画面でなければ reserve.ts が先に中止するので、ここには本物の一覧しか来ない。2026-10-10 に追加)
 //
 //   乗り換え(2026-11-22 本人指示): その日が既に上限まで埋まっていても、候補がいまの予約より優先順の高い公園(大島 → 猿江 → 木場 → 亀戸)で、
 //     時間が重ならなければ、候補を先に予約してから、優先順のいちばん低い予約を Worker(POST /auto/cancel)に頼んで取り消す。
@@ -58,15 +58,101 @@
 //   ログには利用者番号・パスワード・鍵・Cookie を出さない。見送りの理由は必ず出す
 // ============================================================
 import fs from 'node:fs';
-import { signCancelToken } from './cancel-token.js';
-import { buildResultFlex } from './result-flex.js';
-import { createPollStats } from './poll-stats.js';
+import { signCancelToken } from './cancel-token.ts';
+import { buildResultFlex } from './result-flex.ts';
+import { createPollStats } from './poll-stats.ts';
 
 import { AUTO_BOOKING, PARKS } from '../../lib/config.ts';
 import { scrapeAvailability, createPersistentScraper, createListScraper } from '../../lib/scrape.ts';
 import { isTargetSlot } from '../../lib/filter.ts';
 import { jstTodayIso, jstEndOfDaySec, jstHHMM, daysBetween } from '../../lib/date.ts';
 import { slotKey, parkOf, planAutoBooking, classifySlot, isFreeCancelLastDay, isPenaltyPeriod, startHHMM, findPlaceConflict, maxPerDayFor, pickUpgradeVictim, personFor } from '../../lib/auto-rules.ts';
+import { errorMessage, isArrayOf, isExclusionSlot, isSlotArray, isString, isUnknownArray, parseJson, prop, str, toError } from './guard.ts';
+import type { CancelResponse, Person, PollScheduleRow, SiteError, Slot, SlotList, SlotRef } from '../../lib/types.ts';
+import type {
+  AutoStateStore,
+  BeforeApply,
+  BookFn,
+  Candidate,
+  DayReservation,
+  EventLog,
+  ExclusionsCopy,
+  FlexMessage,
+  LabeledCredentials,
+  ListedReservation,
+  Log,
+  QueueApi,
+  Reservation,
+  ReserveResult,
+  ScrapeFn,
+  SiteList,
+  TennisbearCache,
+  TickSummary,
+  TimerHandle,
+  WorkerApi,
+} from './types.ts';
+
+// 直近の照会の要約(/auto/status と Worker への合図に載せる)
+interface LastCycle {
+  at: number | null;
+  ms: number | null;
+  error: string | null;
+  newSlots: number;
+}
+// 手元の一覧とサイトの一覧を比べた結果
+interface SiteListCheck {
+  checks: number;
+  mismatches: number;
+  lastMismatchAt: number | null;
+  lastMismatch: { onlySite: string[]; onlyLocal: string[] } | null;
+}
+export type AutoMode = 'on' | 'dry-run';
+
+export interface AutoRunnerOptions {
+  mode?: AutoMode;
+  scrape: ScrapeFn;
+  queue: QueueApi;
+  state: AutoStateStore;
+  worker: WorkerApi;
+  book: BookFn;
+  credentialsFor: (person: Person) => LabeledCredentials | null;
+  notify?: (message: FlexMessage, what: string) => Promise<unknown>;
+  notifyVacancy?: (slots: Slot[]) => Promise<unknown>;
+  signingSecret?: string;
+  log?: Log;
+  now?: () => number;
+  pollMs?: number;
+  forgetFile?: string | null;
+  skipListCheck?: boolean;
+  upgrade?: boolean;
+  crossUpgrade?: boolean;
+  sleep?: (ms: number) => Promise<unknown>;
+  eventLog?: EventLog | null;
+}
+
+// createAutoRunner の戻り値
+export interface AutoRunner {
+  tick: () => Promise<TickSummary>;
+  start: () => AutoRunner;
+  stop: () => void;
+  mode: AutoMode;
+  active: boolean;
+  intervalMs: number;
+  effectiveMode: () => AutoMode | 'paused';
+  remoteEnabled: () => boolean;
+  remoteNotify: () => boolean;
+  exclusions: () => ExclusionsCopy | null;
+  lastCycle: () => LastCycle;
+  lastTargets: () => Slot[];
+  dayRemaining: Map<string, { remaining: number; at: number }>;
+  tbPlans: Map<string, TennisbearCache>;
+  refreshSiteList: () => Promise<boolean>;
+  siteList: () => SiteList | null;
+  noteBooked: (person: string, booked: { date: string; start: string; park?: string | null }) => boolean;
+  siteListCheck: () => SiteListCheck;
+  consecutiveFailures: () => number;
+  backoffMs: (normalMs: number) => number;
+}
 
 // 除外一覧はこれより古いものを使わない(Worker に繋がらない間は、これを過ぎたら予約しない)
 const EXCLUSIONS_MAX_AGE_MS = 30 * 60 * 1000;
@@ -74,21 +160,21 @@ const EXCLUSIONS_MAX_AGE_MS = 30 * 60 * 1000;
 const NO_RETRY_STATUSES = new Set(['queued', 'running', 'success']);
 // error(都サイトの一時エラー・タイムアウト)で終わった枠が、そのあとも空いたまま見えていれば、これだけ経ってから再挑戦する。回数は ERROR_RETRY_MAX まで
 // (2026-11-06。11/5 12:46 の大島は「予約」押下後 90 秒無応答で error になった後、34 分も空いたままだったのに二度と挑戦しなかった。
-//  記録のある 3 週間で同じ取りこぼしが 3 回(6 分・34 分・95 分)。押した直後のやり直しは server.mjs が二重予約よけで止めているが、
+//  記録のある 3 週間で同じ取りこぼしが 3 回(6 分・34 分・95 分)。押した直後のやり直しは server.ts が二重予約よけで止めているが、
 //  数分後の再挑戦は予約直前の一覧(beforeApply)で入っていないことを確かめてから押すので安全)
 export const ERROR_RETRY_AFTER_MS = 5 * 60 * 1000;
 export const ERROR_RETRY_MAX = 2;
 // error で終わった直後に、待たずにその場でやり直す回数(2026-11-08 本人指示)。
 // 直近 1 週間の失敗 3 件は全部「予約」押下後に都サイトが応答しなかったもの(90 秒無応答・pawfa1000 のデータ通信エラー・確認画面のまま)で、
 // 空きは 179 件中 119 件が 2 分以内に消えるため、5 分後の再挑戦では大半が間に合わない。error は予約が入っていない
-// (reserve.js が押した後の error では予約一覧で未成立を確かめて error にしている)ので、やり直しの前に一覧を見直す処理は入れない。
+// (reserve.ts が押した後の error では予約一覧で未成立を確かめて error にしている)ので、やり直しの前に一覧を見直す処理は入れない。
 // 直近の照会で枠が消えていれば taken 相当なのでやり直さない
 export const ERROR_RETRY_NOW_MAX = 1;
 // error で終わった枠を、行列の後ろへ戻してもう一度挑戦する回数(2026-11-22 本人指示)。
 // 22 日 0 時の先着受付で亀戸 9 枠が並んだとき、都サイトの 502 で 1 枠に 1〜5 分かかり、error の枠はそのまま捨てられた。
 // 同時に空き照会も 502 で止まり(15 分の間隔あけ)、5 分後の再挑戦(tick 側)も動けず、25 分後に 9 枠とも消えていた。
 // 戻すのは「他の枠が行列で待っている」ときだけ(先に他の枠の 1 回目を済ませる。行列が空なら従来どおり 5 分後の再挑戦に任せる)。
-// 予約が入っていないことは reserve.js が error の前に確かめているので、戻しても二重にはならない
+// 予約が入っていないことは reserve.ts が error の前に確かめているので、戻しても二重にはならない
 export const ERROR_REQUEUE_MAX = 2;
 // 照会が間隔より長くかかったとき、次の照会までに最低これだけ空ける
 export const MIN_GAP_MS = 15 * 1000;
@@ -128,14 +214,14 @@ export const BACKOFF_STEPS_MS = [3 * 60 * 1000, 5 * 60 * 1000, 10 * 60 * 1000, 1
 export const NOTICE_BACKOFF_STEPS_MS = [3 * 60 * 1000];
 
 // 連続失敗の回数に応じた照会間隔。閾値未満なら通常の間隔(normalMs)。max があれば広げてもそれまで(22 日 0 時台。2026-11-22)
-export function backoffIntervalMs(consecutiveFailures, normalMs, { after = BACKOFF_AFTER, steps = BACKOFF_STEPS_MS, max = Infinity } = {}) {
+export function backoffIntervalMs(consecutiveFailures: number, normalMs: number, { after = BACKOFF_AFTER, steps = BACKOFF_STEPS_MS, max = Infinity }: { after?: number; steps?: number[]; max?: number } = {}): number {
   if (consecutiveFailures < after) return normalMs;
-  const step = steps[Math.min(consecutiveFailures - after, steps.length - 1)];
+  const step = steps[Math.min(consecutiveFailures - after, steps.length - 1)] ?? NaN; // steps が空のときは書き換え前と同じく NaN
   return Math.max(Math.min(step, max), normalMs);
 }
 
 // その時刻(JST)の POLL_SCHEDULE の行に MAX_BACKOFF_MS があれば、それが間隔を広げる上限(無ければ Infinity)。当たる行の選び方は pollIntervalAt と同じ
-export function backoffCapAt(nowMs, schedule = AUTO_BOOKING.POLL_SCHEDULE) {
+export function backoffCapAt(nowMs: number, schedule: PollScheduleRow[] | null | undefined = AUTO_BOOKING.POLL_SCHEDULE): number {
   if (!schedule || schedule.length === 0) return Infinity;
   const hhmm = jstHHMM(nowMs);
   const day = new Date(nowMs + 9 * 3600 * 1000).getUTCDate();
@@ -148,13 +234,13 @@ export function backoffCapAt(nowMs, schedule = AUTO_BOOKING.POLL_SCHEDULE) {
 }
 
 // 次の照会までの待ち時間: 「前回の開始 + 間隔」を目標にし、既に過ぎていれば MIN_GAP_MS だけ空ける
-export function nextDelayMs({ startedAt, finishedAt, intervalMs, minGapMs = MIN_GAP_MS }) {
+export function nextDelayMs({ startedAt, finishedAt, intervalMs, minGapMs = MIN_GAP_MS }: { startedAt: number; finishedAt: number; intervalMs: number; minGapMs?: number }): number {
   return Math.max(startedAt + intervalMs - finishedAt, minGapMs);
 }
 
 // その時刻(JST)に使う照会間隔。AUTO_BOOKING.POLL_SCHEDULE の時間帯(FROM <= 時刻 < TO)に当たればその間隔、当たらなければ baseIntervalMs。
 // DAY(JST の日。1〜31)がある行はその日だけ当たる。上から順に見て最初に当たった行を使うので、日付つきの行は先に書く(2026-11-21)
-export function pollIntervalAt(nowMs, baseIntervalMs, schedule = AUTO_BOOKING.POLL_SCHEDULE) {
+export function pollIntervalAt(nowMs: number, baseIntervalMs: number, schedule: PollScheduleRow[] | null | undefined = AUTO_BOOKING.POLL_SCHEDULE): number {
   if (!schedule || schedule.length === 0) return baseIntervalMs;
   const hhmm = jstHHMM(nowMs);
   const day = new Date(nowMs + 9 * 3600 * 1000).getUTCDate();
@@ -173,8 +259,8 @@ const SILENT_STATUSES = new Set(['capped', 'conflict', 'skipped', 'dry_run', 'ta
 export function createAutoRunner({
   mode = 'dry-run',
   scrape, // async () => Slot[]
-  queue, // booking-queue.js
-  state, // auto-state.js
+  queue, // booking-queue.ts
+  state, // auto-state.ts
   worker, // { heartbeat(payload) → Promise<{ dates, slots, allowSlots? }>, addExcludedSlots(slots) → Promise, dropAllowedSlots?([{ date }]) → Promise,
   //         tennisbear?(person) → Promise<{ configured, events }>,
   //         plans?() → Promise<{ plans:[{ person, source, date, start, end, park }], failed:[…] }>(A・B の都の予約一覧を手元に持つのに使う。2026-11-19),
@@ -196,35 +282,35 @@ export function createAutoRunner({
   // 名義を替えた乗り換え(2026-11-26 本人指示): 上位の公園の空きが、いまの予約と同じ時間で乗り換えられないとき、もう一人の名義で
   // 先に取ってから、元の名義の低い方の予約を取り消す。false で止める(server は AUTO_UPGRADE_CROSS=0。upgrade=false でも止まる)
   crossUpgrade = true,
-  sleep = (ms) => new Promise((r) => setTimeout(r, ms)), // 取消のやり直しの前の待ち(テストで差し替える)
-  eventLog = null, // auto-events.js の { append(obj) }。枠の出現・消滅・試行の記録(照会間隔の調整用)。無ければ記録しない
-}) {
+  sleep = (ms: number) => new Promise((r) => setTimeout(r, ms)), // 取消のやり直しの前の待ち(テストで差し替える)
+  eventLog = null, // auto-events.ts の { append(obj) }。枠の出現・消滅・試行の記録(照会間隔の調整用)。無ければ記録しない
+}: AutoRunnerOptions): AutoRunner {
   const interval = Math.max(Number(pollMs) || AUTO_BOOKING.POLL_INTERVAL_MS, AUTO_BOOKING.MIN_POLL_INTERVAL_MS);
   const active = mode === 'on';
-  let timer = null;
+  let timer: TimerHandle | null = null;
   let running = false;
-  let exclusions = null; // { dates, slots, allowSlots, at }(allowSlots = 「せってい」の追加枠。2026-10-25。10-15〜10-25 は日単位の allowDates)
+  let exclusions: ExclusionsCopy | null = null; // { dates, slots, allowSlots, at }(allowSlots = 「せってい」の追加枠。2026-10-25。10-15〜10-25 は日単位の allowDates)
   // 「追加枠」に新しく入った枠キー。次の照会で既知から外し、その時点で空いていれば「新しく出た空き」として予約しに行く
   // (追加した時点で既に空いている枠は、差分では「新しい」にならず取りに行かないため。2026-10-25)
-  const freshAllowKeys = new Set();
+  const freshAllowKeys = new Set<string>();
   let remoteEnabled = true; // LINE の「じどうおふ」で false(Worker の応答で更新)
   let remoteNotify = true; // LINE の「つうちおふ」で false(予約直前に対象外になった枠の空き通知カードを送らない)
-  const effectiveMode = () => (mode === 'on' && !remoteEnabled ? 'paused' : mode);
+  const effectiveMode = (): AutoMode | 'paused' => (mode === 'on' && !remoteEnabled ? 'paused' : mode);
   const bookingEnabled = () => mode === 'on' && remoteEnabled;
-  let lastCycle = { at: null, ms: null, error: null, newSlots: 0 };
+  let lastCycle: LastCycle = { at: null, ms: null, error: null, newSlots: 0 };
   let consecutiveFailures = 0; // 空き照会の連続失敗回数(成功で 0 に戻る。間隔を広げる判断に使う)
   let lastFailureWasNotice = false; // 直近の失敗が都サイトの「お知らせ」ページだったか(広げる上限を 3 分にする)
   const backoffOpts = (atMs = now()) => ({ ...(lastFailureWasNotice ? { steps: NOTICE_BACKOFF_STEPS_MS } : {}), max: backoffCapAt(atMs) });
-  let lastTargets = []; // 直近の照会で見えていた監視対象の枠(/auto/status で確認できる)
-  let lastAllSlots = []; // 直近の照会の全枠(一部の公園×週が取れなかったとき、その分を補うのに使う)
-  const parkFreshAt = new Map(); // 公園名 → その公園の全週をきちんと取れた最後の照会の時刻
+  let lastTargets: Slot[] = []; // 直近の照会で見えていた監視対象の枠(/auto/status で確認できる)
+  let lastAllSlots: Slot[] = []; // 直近の照会の全枠(一部の公園×週が取れなかったとき、その分を補うのに使う)
+  const parkFreshAt = new Map<string, number>(); // 公園名 → その公園の全週をきちんと取れた最後の照会の時刻
   // 利用日ごとの残り枚数(予約一覧を見た結果から)。DAY_REMAINING_TTL_MS を過ぎたら忘れて、次はまた一覧を見て数える
   // (本人が LINE やサイトで取り消した後に「まだ 1 件ある」と思い込み続けないため)
-  const dayRemaining = new Map(); // date → { remaining, at }
-  const authFailedAt = new Map();
-  const requeued = new Map(); // 枠ごとの「行列の後ろへ戻した」回数(ERROR_REQUEUE_MAX まで。再起動で消えてよい) // person → ログインが拒否された時刻
-  const tbPlans = new Map(); // person → { configured, events, at }(テニスベアの予定。隣接の判定用)
-  const remainingFor = (date) => {
+  const dayRemaining = new Map<string, { remaining: number; at: number }>(); // date → { remaining, at }
+  const authFailedAt = new Map<string, number>();
+  const requeued = new Map<string, number>(); // 枠ごとの「行列の後ろへ戻した」回数(ERROR_REQUEUE_MAX まで。再起動で消えてよい) // person → ログインが拒否された時刻
+  const tbPlans = new Map<string, TennisbearCache>(); // person → { configured, events, at }(テニスベアの予定。隣接の判定用)
+  const remainingFor = (date: string): number | null => {
     const r = dayRemaining.get(date);
     if (!r) return null;
     if (now() - r.at > DAY_REMAINING_TTL_MS) {
@@ -235,41 +321,46 @@ export function createAutoRunner({
   };
   // 手元に持っている A・B の都の予約一覧(SITE_LIST_REFRESH_MS ごとに取り直す)。
   // { at(取りに行った時刻), byPerson: { A: [{ date, start, park, addedAt? }], B: [...] } }。addedAt は自動予約の成立で足した分
-  let siteList = null;
-  let siteListInflight = null;
+  let siteList: SiteList | null = null;
+  let siteListInflight: Promise<boolean> | null = null;
   let siteListNextAt = 0; // 次に取り直す時刻
-  const usableSiteList = () => (siteList && now() - siteList.at <= SITE_LIST_MAX_AGE_MS ? siteList : null);
+  const usableSiteList = (): SiteList | null => (siteList && now() - siteList.at <= SITE_LIST_MAX_AGE_MS ? siteList : null);
   // その人のその日の予約の件数(手元の一覧から)。一覧が無い・古ければ null
-  const listedCount = (person, date) => {
+  const listedCount = (person: string, date: string): number | null => {
     const l = usableSiteList();
     return l ? (l.byPerson[person] || []).filter((r) => r.date === date).length : null;
   };
   // 名義を替えた乗り換えで、本来の予約者(personFor)でない方の名義で取った、その日の予約(2026-11-26)。その日の件数・場所の判定に数える。
   // 自分の予約の記録(state.own)のうち、手元の一覧が使えるならそこにまだある分だけ(LINE やサイトで取り消した分は数えない)
-  function crossOwnOn(date) {
+  function crossOwnOn(date: string): DayReservation[] {
     const main = personFor(date);
     const l = usableSiteList();
     return state
       .own()
       .filter((o) => o.date === date && o.person && o.person !== main)
-      .filter((o) => !l || !l.byPerson[o.person] || l.byPerson[o.person].some((r) => r.date === o.date && r.start === o.start && String(r.park ?? '') === String(o.park ?? '')))
-      .map((o) => ({ date: o.date, start: o.start, end: o.end || '', park: o.park, facility: o.facility || '', person: o.person, id: o.id || undefined }));
+      .filter((o) => {
+        const list = l && o.person ? l.byPerson[o.person] : undefined;
+        return !l || !list || list.some((r) => r.date === o.date && r.start === o.start && String(r.park ?? '') === String(o.park ?? ''));
+      })
+      .map((o) => ({ date: o.date, start: o.start ?? null, end: o.end || '', park: o.park ?? null, facility: o.facility || '', person: o.person ?? null, id: o.id || undefined }));
   }
   // LINE での取消(Worker が除外枠に reason: 'cancel' で載せる)と、手放しの検出('released')を手元の一覧に反映する(2026-11-19)。
   // 除外枠は「その 公園・日・開始時刻 の予約が at の時点で無くなった」印なので、それより前から手元にある同じ枠の予約を外す。
   // (取り直しが取消の前に始まっていて、取消の後に「まだある」一覧を返すことがある → 一覧の時刻 < 取消の時刻 なので外れる。
   //  取消の後に同じ枠を取り直した予約は、手元に入った時刻の方が新しいので残る)
   // 「その日は上限」の記憶(ログイン直後の一覧から。60 分)も、その日の分は忘れる(取消した日の別の枠をすぐ取りに行けるように)
-  function applyCancels() {
-    if (!siteList || !exclusions) return;
+  function applyCancels(): void {
+    const sl = siteList;
+    if (!sl || !exclusions) return;
     for (const x of exclusions.slots || []) {
-      if (!x?.date || !x.start || x.at == null) continue;
-      for (const [person, list] of Object.entries(siteList.byPerson)) {
-        const keep = list.filter((r) => !(r.date === x.date && r.start === x.start && String(r.park ?? '') === String(x.park ?? '') && x.at > (r.addedAt ?? siteList.at)));
+      const at = x.at; // Worker が付けた時刻。数値でなければ(無ければ)この枠は見ない
+      if (!x.date || !x.start || typeof at !== 'number') continue;
+      for (const [person, list] of Object.entries(sl.byPerson)) {
+        const keep = list.filter((r) => !(r.date === x.date && r.start === x.start && String(r.park ?? '') === String(x.park ?? '') && at > (r.addedAt ?? sl.at)));
         if (keep.length === list.length) continue;
-        siteList.byPerson[person] = keep;
+        sl.byPerson[person] = keep;
         const mem = dayRemaining.get(x.date);
-        if (mem && mem.at < x.at) dayRemaining.delete(x.date);
+        if (mem && mem.at < at) dayRemaining.delete(x.date);
         log(`手元の予約一覧から外しました(取消または手放し): ${person} ${x.date} ${x.start} ${x.facility || x.park}`);
       }
     }
@@ -278,17 +369,17 @@ export function createAutoRunner({
   // LINE 経由の予約・取消をその場で反映できていれば一致するはず。食い違いは「サイトで直接操作した」か「反映もれ」で、
   // ログと記録(site_list_diff)に残す。予約直前の一覧の確認を省いてよいかの判断材料(食い違いが出ないことを数日見る)。
   // 比べないもの: 取り直しを始めた後に手元へ足した予約(サイトの一覧が成立前のことがある)・昨日までの予約(日付が変われば一覧から消える)
-  const siteListCheck = { checks: 0, mismatches: 0, lastMismatchAt: null, lastMismatch: null };
-  function compareSiteList(before, startedAt) {
+  const siteListCheck: SiteListCheck = { checks: 0, mismatches: 0, lastMismatchAt: null, lastMismatch: null };
+  function compareSiteList(before: SiteList | null, startedAt: number): void {
     if (!before || !siteList) return;
     const today = jstTodayIso(now());
-    const keyOf = (person, r) => `${person} ${r.date} ${r.start} ${parkOf(r.park)?.name || r.park || '別の場所'}`;
-    const keysOf = (l, skip) => {
-      const out = new Set();
+    const keyOf = (person: string, r: ListedReservation) => `${person} ${r.date} ${r.start} ${parkOf(r.park)?.name || r.park || '別の場所'}`;
+    const keysOf = (l: SiteList, skip: (r: ListedReservation) => boolean): Set<string> => {
+      const out = new Set<string>();
       for (const [person, list] of Object.entries(l.byPerson)) for (const r of list) if (r.date >= today && !skip(r)) out.add(keyOf(person, r));
       return out;
     };
-    const addedLater = (r) => r.addedAt != null && r.addedAt >= startedAt;
+    const addedLater = (r: ListedReservation) => r.addedAt != null && r.addedAt >= startedAt;
     const had = keysOf(before, addedLater);
     const has = keysOf(siteList, addedLater);
     const onlySite = [...has].filter((k) => !had.has(k)); // サイトにあって手元に無かった(サイトで直接取った・予約の反映もれ)
@@ -301,29 +392,29 @@ export function createAutoRunner({
     log(`手元の予約一覧がサイトと食い違っていました(サイトの内容に合わせました)${onlySite.length ? `。手元に無かった予約: ${onlySite.join(' / ')}` : ''}${onlyLocal.length ? `。手元にだけあった予約: ${onlyLocal.join(' / ')}` : ''}`);
     event('site_list_diff', { onlySite, onlyLocal });
   }
-  // LINE のボタンでの手動予約が成立したとき、server.mjs が呼ぶ(2026-11-19)。次の取り直しを待たずに手元の一覧へ足す
-  function noteBooked(person, { date, start, park }) {
+  // LINE のボタンでの手動予約が成立したとき、server.ts が呼ぶ(2026-11-19)。次の取り直しを待たずに手元の一覧へ足す
+  function noteBooked(person: string, { date, start, park }: { date: string; start: string; park?: string | null }): boolean {
     if (!siteList || !person || !date || !start) return false;
     const list = (siteList.byPerson[person] ||= []);
     if (list.some((r) => r.date === date && r.start === start && String(r.park ?? '') === String(park ?? ''))) return false;
-    list.push({ date, start, end: startHHMM(Number(start.slice(0, 2)) + 2), park: park ?? null, facility: parkOf(park)?.name || '', addedAt: now() });
+    list.push({ date, start, end: startHHMM(Number(start.slice(0, 2)) + 2) ?? '', park: park ?? null, facility: parkOf(park)?.name || '', addedAt: now() });
     log(`手元の予約一覧に足しました(手動予約の成立): ${person} ${date} ${start} ${parkOf(park)?.name || park}`);
     return true;
   }
   // 取り直し。照会ループが待たずに呼ぶ(失敗しても予約は従来どおり動く)。戻り値は取れたかどうか
-  function refreshSiteList() {
+  function refreshSiteList(): Promise<boolean> {
     if (typeof worker.plans !== 'function') return Promise.resolve(false);
     if (siteListInflight) return siteListInflight;
     const startedAt = now();
     siteListNextAt = startedAt + SITE_LIST_REFRESH_MS;
     siteListInflight = (async () => {
       try {
-        const res = await worker.plans();
+        const res = await worker.plans?.();
         if (!res || !Array.isArray(res.plans)) throw new Error('Worker から予定が返らなかった');
         // 都の予約が 1 人分でも取れていなければ使わない(取れなかった人を「0 件」と読むと毎回ログインするだけだが、誰の分かが応答から分からない)
-        const failed = (Array.isArray(res.failed) ? res.failed : []).filter((f) => /都の予約|配線/.test(String(f)));
+        const failed = (isUnknownArray(res.failed) ? res.failed : []).filter((f) => /都の予約|配線/.test(str(f)));
         if (failed.length) throw new Error(`取れなかった分: ${failed.join('、')}`);
-        const byPerson = {};
+        const byPerson: Record<string, ListedReservation[]> = {};
         for (const p of res.plans) {
           if (p?.source !== 'site' || !p.person || !p.date) continue;
           (byPerson[p.person] ||= []).push({ date: p.date, start: p.start || '', end: p.end || '', park: p.park ?? null, facility: p.facility || '' });
@@ -341,15 +432,15 @@ export function createAutoRunner({
         compareSiteList(before, startedAt);
         // 自動予約の控え(state.own)のうち、サイトに無くなった枠を外して除外枠へ(LINE やサイトで取り消した分。2026-11-26)。
         //   それまでは次の自動予約の成立で一覧を見るまで控えに残っていた。取り直しを始めた後に成立した分は、一覧に無くても外さない
-        for (const person of new Set(state.own().map((o) => o.person).filter(Boolean))) {
+        for (const person of new Set(state.own().map((o) => o.person).filter((p): p is string => !!p))) {
           await detectReleased(person, byPerson[person] || [], jstTodayIso(now()), { bookedBefore: startedAt });
         }
-        log(`手元の予約一覧を更新: ${Object.keys(byPerson).sort().map((k) => `${k} ${byPerson[k].length} 件`).join('・') || '予約なし'}(次は ${Math.round(SITE_LIST_REFRESH_MS / 60000)} 分後。既に予約のある日はログインせずに見送る)`);
+        log(`手元の予約一覧を更新: ${Object.keys(byPerson).toSorted().map((k) => `${k} ${byPerson[k]?.length} 件`).join('・') || '予約なし'}(次は ${Math.round(SITE_LIST_REFRESH_MS / 60000)} 分後。既に予約のある日はログインせずに見送る)`);
         return true;
       } catch (e) {
         siteListNextAt = startedAt + SITE_LIST_RETRY_MS;
         const l = usableSiteList();
-        log(`手元の予約一覧を更新できませんでした(${e.message})。${l ? `${Math.round((now() - l.at) / 60000)} 分前の一覧で続け` : '一覧が無い間は従来どおりログインして数え'}、${Math.round(SITE_LIST_RETRY_MS / 60000)} 分後にもう一度取ります`);
+        log(`手元の予約一覧を更新できませんでした(${errorMessage(e)})。${l ? `${Math.round((now() - l.at) / 60000)} 分前の一覧で続け` : '一覧が無い間は従来どおりログインして数え'}、${Math.round(SITE_LIST_RETRY_MS / 60000)} 分後にもう一度取ります`);
         return false;
       } finally {
         siteListInflight = null;
@@ -358,8 +449,8 @@ export function createAutoRunner({
     return siteListInflight;
   }
 
-  const describe = (s) => `${s.date} ${s.time || `${startHHMM(s.startHour)}-`} ${s.facility || parkOf(s.park)?.name || s.park}`;
-  const event = (type, data) => {
+  const describe = (s: SlotRef): string => `${s.date} ${s.time || `${startHHMM(s.startHour)}-`} ${s.facility || parkOf(s.park)?.name || s.park}`;
+  const event = (type: string, data: Record<string, unknown>): void => {
     if (!eventLog) return;
     try {
       eventLog.append({ at: now(), type, ...data });
@@ -367,47 +458,55 @@ export function createAutoRunner({
       /* 記録の失敗で予約を止めない */
     }
   };
-  // 照会の所要を 1 時間ごとにまとめて記録する(poll_stats。1 日 24 行。src/poll-stats.js)
+  // 照会の所要を 1 時間ごとにまとめて記録する(poll_stats。1 日 24 行。src/poll-stats.ts)
   const pollStats = createPollStats({ emit: (o) => event('poll_stats', o) });
   // 試行状態の更新と記録(running は記録しない)
-  const attempt = (c, status, message, extra = {}) => {
+  const attempt = (c: Candidate, status: string, message?: string, extra: Record<string, unknown> = {}): void => {
     state.markAttempt(c.key, status);
     if (status !== 'running') event('result', { key: c.key, status, person: c.person, message: message || undefined, ...extra });
   };
   // 予約実行の結果から記録に残す診断(所要・経路 fast/ui・先起こし warm・先取りで省略したもの・やり直しの理由)
-  const resultExtra = (result) => ({ ...(result.elapsedMs != null ? { elapsedMs: result.elapsedMs } : {}), ...(result.diag ? { diag: result.diag } : {}) });
+  const resultExtra = (result: ReserveResult) => ({ ...(result.elapsedMs != null ? { elapsedMs: result.elapsedMs } : {}), ...(result.diag ? { diag: result.diag } : {}) });
 
-  async function heartbeat(extra = {}) {
+  async function heartbeat(extra: Record<string, unknown> = {}): Promise<boolean> {
     const payload = { active: bookingEnabled(), mode: effectiveMode(), at: now(), queued: queue.waiting().length, running: queue.isBusy(), lastCycle, ...extra };
     try {
-      const res = await worker.heartbeat(payload);
-      if (res && typeof res.enabled === 'boolean' && res.enabled !== remoteEnabled) {
-        remoteEnabled = res.enabled;
+      // 応答は unknown で受け、使う項目を確かめながら読む
+      const res: unknown = await worker.heartbeat(payload);
+      const enabled = prop(res, 'enabled');
+      if (typeof enabled === 'boolean' && enabled !== remoteEnabled) {
+        remoteEnabled = enabled;
         log(remoteEnabled ? 'LINE の「じどうおん」で自動予約を再開します' : 'LINE の「じどうおふ」で自動予約を停止します(照会は続け、予約はしない)');
       }
-      if (res && typeof res.notifyEnabled === 'boolean' && res.notifyEnabled !== remoteNotify) {
-        remoteNotify = res.notifyEnabled;
+      const notifyEnabled = prop(res, 'notifyEnabled');
+      if (typeof notifyEnabled === 'boolean' && notifyEnabled !== remoteNotify) {
+        remoteNotify = notifyEnabled;
         log(remoteNotify ? 'LINE の「つうちおん」で空き通知カードを再開します' : 'LINE の「つうちおふ」で空き通知カードを止めます(結果カードは送る)');
       }
-      if (res && Array.isArray(res.dates) && Array.isArray(res.slots)) {
-        const allowSlots = Array.isArray(res.allowSlots) ? res.allowSlots : [];
-        const changed = !exclusions || JSON.stringify([res.dates, res.slots.map(slotKey), allowSlots.map(slotKey)]) !== JSON.stringify([exclusions.dates, exclusions.slots.map(slotKey), exclusions.allowSlots.map(slotKey)]);
+      const dates = prop(res, 'dates');
+      const slots = prop(res, 'slots');
+      if (isUnknownArray(dates) && isUnknownArray(slots)) {
+        const rawAllow = prop(res, 'allowSlots');
+        const allowSlots = isUnknownArray(rawAllow) ? rawAllow : [];
+        // 中身の形が違えば下の catch へ(Worker に繋がらなかったときと同じ: 直近の除外一覧で続ける)
+        if (!isArrayOf(dates, isString) || !isArrayOf(slots, isExclusionSlot) || !isArrayOf(allowSlots, isExclusionSlot)) throw new Error('除外一覧の形が想定外です');
+        const changed = !exclusions || JSON.stringify([dates, slots.map(slotKey), allowSlots.map(slotKey)]) !== JSON.stringify([exclusions.dates, exclusions.slots.map(slotKey), exclusions.allowSlots.map(slotKey)]);
         const before = new Set((exclusions?.allowSlots || []).map(slotKey));
         for (const k of allowSlots.map(slotKey)) if (!before.has(k)) freshAllowKeys.add(k);
-        exclusions = { dates: res.dates, slots: res.slots, allowSlots, at: now() };
-        if (changed) log(`除外一覧を更新: 除外日 ${res.dates.length} 件、除外枠 ${res.slots.length} 件、追加枠 ${allowSlots.length} 件`);
+        exclusions = { dates, slots, allowSlots, at: now() };
+        if (changed) log(`除外一覧を更新: 除外日 ${dates.length} 件、除外枠 ${slots.length} 件、追加枠 ${allowSlots.length} 件`);
         applyCancels(); // LINE での取消は除外枠として届く。手元の予約一覧からも外す
       }
       return true;
     } catch (e) {
-      log(`Worker への合図に失敗(${e.message})${exclusions ? `。直近の除外一覧(${Math.round((now() - exclusions.at) / 60000)} 分前)で続けます` : '。除外一覧が無いため予約はしません'}`);
+      log(`Worker への合図に失敗(${errorMessage(e)})${exclusions ? `。直近の除外一覧(${Math.round((now() - exclusions.at) / 60000)} 分前)で続けます` : '。除外一覧が無いため予約はしません'}`);
       return false;
     }
   }
 
   // 一部の 公園×週 だけ取れなかった照会(result.failures)は、その分を前回の結果で補う(2026-11-08)。
   // 補える前回の結果が PARTIAL_CARRY_MAX_MS より古ければ、従来どおり照会の失敗として throw する(呼び出し側の catch へ)
-  function fillPartial(result, today, started) {
+  function fillPartial(result: SlotList, today: string, started: number): SlotList {
     const failures = Array.isArray(result.failures) ? result.failures : [];
     const failedParks = new Set(failures.map((f) => f.park.name));
     for (const p of PARKS) if (!failedParks.has(p.name)) parkFreshAt.set(p.name, started);
@@ -423,8 +522,8 @@ export function createAutoRunner({
       const at = parkFreshAt.get(stale.park.name);
       throw carryNotice(stale.error, new Error(`${stale.error.message}(${at == null ? 'まだ一度も取れていない' : `最後に取れたのが ${Math.round((started - at) / 60000)} 分前`}ため前回の結果では補えない)`));
     }
-    const weekOf = (date) => Math.floor(daysBetween(today, date) / 7);
-    const filled = [...result];
+    const weekOf = (date: string) => Math.floor(daysBetween(today, date) / 7);
+    const filled: SlotList = [...result];
     // week が null(一覧 JSON の方式: 公園ごと 1 本)ならその公園の全部、数なら 公園×週 の分だけ補う
     for (const f of failures) filled.push(...lastAllSlots.filter((s) => s.facility === f.park.name && (f.week == null || weekOf(s.date) === f.week)));
     filled.failures = failures;
@@ -433,19 +532,19 @@ export function createAutoRunner({
     lastAllSlots = filled;
     return filled;
   }
-  const carryNotice = (from, to) => {
+  const carryNotice = (from: SiteError | null | undefined, to: SiteError): SiteError => {
     if (from && from.siteNotice) to.siteNotice = true;
     return to;
   };
 
-  function usableExclusions() {
+  function usableExclusions(): ExclusionsCopy | null {
     if (!exclusions) return null;
     if (now() - exclusions.at > EXCLUSIONS_MAX_AGE_MS) return null;
     return exclusions;
   }
 
   // 1 周期分。戻り値はテスト用の要約
-  async function tick() {
+  async function tick(): Promise<TickSummary> {
     if (running) return { skipped: 'busy' };
     running = true;
     const started = now();
@@ -455,16 +554,17 @@ export function createAutoRunner({
     const hb = heartbeat();
     try {
       const today = jstTodayIso(started);
-      let slots;
+      let slots: SlotList;
       try {
         slots = fillPartial(await scrape(), today, started);
-      } catch (e) {
+      } catch (err) {
+        const e = toError(err);
         consecutiveFailures++;
         lastFailureWasNotice = !!e.siteNotice;
         const opts = backoffOpts(started);
         const backoff = backoffIntervalMs(consecutiveFailures, 0, opts);
         const capped = Number.isFinite(opts.max);
-        log(`空き照会に失敗(今回はスキップ。連続 ${consecutiveFailures} 回): ${e.message}${backoff ? `。次の照会まで ${Math.round(backoff / 60000)} 分空けます${capped ? '(先着受付の開く時間帯なので 1 分より長くは空けない)' : e.siteNotice ? '(都サイトの「お知らせ」が続いているため。短い不調が多いので 3 分より長くは空けない)' : '(メンテナンスか長い障害の可能性)'}` : ''}`);
+        log(`空き照会に失敗(今回はスキップ。連続 ${consecutiveFailures} 回): ${errorMessage(e)}${backoff ? `。次の照会まで ${Math.round(backoff / 60000)} 分空けます${capped ? '(先着受付の開く時間帯なので 1 分より長くは空けない)' : e.siteNotice ? '(都サイトの「お知らせ」が続いているため。短い不調が多いので 3 分より長くは空けない)' : '(メンテナンスか長い障害の可能性)'}` : ''}`);
         lastCycle = { at: started, ms: now() - started, error: e.message, newSlots: 0 };
         pollStats.add({ at: started, ms: lastCycle.ms, ok: false, intervalMs: pollIntervalAt(started, interval) });
         event('poll_failed', { consecutive: consecutiveFailures, message: e.message, ...(e.siteNotice ? { siteNotice: true } : {}) });
@@ -524,13 +624,14 @@ export function createAutoRunner({
       state.setKnown(keys);
       state.setSeen(targets.map((s) => ({ key: slotKey(s), at: started, facility: s.facility, date: s.date, time: s.time, baseline })));
       state.prune(today);
-      lastCycle = { at: started, ms: now() - started, error: null, newSlots: newSlots.length };
-      pollStats.add({ at: started, ms: lastCycle.ms, ok: true, partial: !!slots.failures?.length, intervalMs: pollIntervalAt(started, interval) });
+      const cycleMs = now() - started;
+      lastCycle = { at: started, ms: cycleMs, error: null, newSlots: newSlots.length };
+      pollStats.add({ at: started, ms: cycleMs, ok: true, partial: !!slots.failures?.length, intervalMs: pollIntervalAt(started, interval) });
       state.save();
       // 手元の予約一覧の取り直し(待たない)。予約の実行中は、同じ人のログインが重ならないよう次の照会に回す
-      if (bookingEnabled() && now() >= siteListNextAt && !queue.isBusy()) refreshSiteList();
+      if (bookingEnabled() && now() >= siteListNextAt && !queue.isBusy()) void refreshSiteList();
       // 動いていることが分かるよう毎回 1 行(1 日 1,440 行程度。docker のログ上限 10MB×3 に収まる)
-      log(`照会: 監視対象 ${targets.length} 件(全体 ${slots.length} 件)、新規 ${newSlots.length} 件${retrySlots.length ? `、再挑戦 ${retrySlots.length} 件` : ''}、所要 ${Math.round(lastCycle.ms / 1000)} 秒`);
+      log(`照会: 監視対象 ${targets.length} 件(全体 ${slots.length} 件)、新規 ${newSlots.length} 件${retrySlots.length ? `、再挑戦 ${retrySlots.length} 件` : ''}、所要 ${Math.round(cycleMs / 1000)} 秒`);
 
       if (baseline) {
         log(`初回起動: いま見えている監視対象 ${targets.length} 件を既知として登録しました(この分は予約しません)`);
@@ -540,6 +641,7 @@ export function createAutoRunner({
       if (newSlots.length) log(`新しい空き ${newSlots.length} 件: ${newSlots.map(describe).join(' / ')}`);
       for (const s of retrySlots) {
         const a = state.attemptInfo(slotKey(s));
+        if (!a) continue; // retrySlots は試行の記録がある枠だけ
         log(`再挑戦: ${describe(s)} (${Math.round((started - a.at) / 60000)} 分前に一時エラーで失敗したがまだ空いている。${a.errors} 回目の失敗後、再挑戦は ${ERROR_RETRY_MAX} 回まで)`);
         event('retry', { key: slotKey(s), facility: s.facility, date: s.date, time: s.time, errors: a.errors, sinceErrorMs: started - a.at });
       }
@@ -560,8 +662,10 @@ export function createAutoRunner({
       }
 
       let planned = 0;
-      for (const [, cands] of byDate) {
-        const person = cands[0].person;
+      for (const [, found] of byDate) {
+        const cands: Candidate[] = found; // 下で記録用の時刻(seenAt など)を書き足す
+        const person = cands[0]?.person;
+        if (!person) continue; // 候補が 1 件も無い日は planAutoBooking が作らない
         const creds = credentialsFor(person);
         if (!creds) {
           for (const c of cands) {
@@ -581,7 +685,7 @@ export function createAutoRunner({
         }
         for (const c of cands) {
           const st = state.attemptStatus(c.key);
-          if (NO_RETRY_STATUSES.has(st)) {
+          if (st !== null && NO_RETRY_STATUSES.has(st)) {
             log(`  見送り: ${describe(c)} (この枠は ${st === 'success' ? '既に自動予約済み' : '実行中または待ち行列にある'})`);
             continue;
           }
@@ -593,7 +697,7 @@ export function createAutoRunner({
           }
           // 記録用: この枠を見つけた照会の開始時刻と所要、行列に入れた時刻(result の t に載せる。見つけてから予約開始までの待ちを測る)
           c.seenAt = started;
-          c.pollMs = lastCycle.ms;
+          c.pollMs = cycleMs;
           c.queuedAt = now();
           const r = queue.submit({ id: c.key, kind: 'auto', meta: c, run: () => runCandidate(c, creds) });
           if (r.status === 'duplicate') {
@@ -608,7 +712,8 @@ export function createAutoRunner({
       }
       state.save();
       return { newSlots: newSlots.length, planned };
-    } catch (e) {
+    } catch (err) {
+      const e = toError(err);
       log(`照会ループでエラー(次の周期で続けます): ${e.stack || e.message}`);
       return { error: e.message };
     } finally {
@@ -617,7 +722,7 @@ export function createAutoRunner({
   }
 
   // 行列の中で実行される 1 候補分
-  async function runCandidate(c, creds) {
+  async function runCandidate(c: Candidate, creds: LabeledCredentials): Promise<ReserveResult> {
     // 名義を替えた乗り換えの候補が(一時エラーで)行列に戻ってきたら、元の名義から判定し直す
     if (c.crossFrom) {
       c = { ...c, person: c.crossFrom };
@@ -628,7 +733,7 @@ export function createAutoRunner({
     // 記録用の時刻(result の t)。seenAt = 見つけた照会の開始、pollMs = その照会の所要、queuedAt = 行列へ、runAt = 行列から出た、
     // bookAt = 予約の実行を始めた、endAt = 結果が出た、sitePollMs = 結果が出た時点の直近の照会の所要(その時の都サイトの速さの目安)
     const runAt = now();
-    let bookAt = null;
+    let bookAt: number | null = null;
     const timing = () => ({ t: { seenAt: c.seenAt ?? null, pollMs: c.pollMs ?? null, queuedAt: c.queuedAt ?? null, runAt, bookAt, endAt: now(), sitePollMs: lastCycle.ms ?? null } });
     // 行列で待っている間に「じどうおふ」が来ていたら予約しない(カードも送らない。Actions が従来どおり通知する)
     if (!bookingEnabled()) {
@@ -656,7 +761,7 @@ export function createAutoRunner({
       try {
         await notifyVacancy([{ facility: c.facility, date: c.date, time: c.time || `${startHHMM(c.startHour)}-${startHHMM(Number(c.startHour) + 2)}`, count: c.count ?? 1 }]);
       } catch (e) {
-        log(`空き通知カードの送信に失敗: ${e.message}`);
+        log(`空き通知カードの送信に失敗: ${errorMessage(e)}`);
       }
       return { status: 'skipped', message: again.reason, notified: true };
     }
@@ -670,10 +775,10 @@ export function createAutoRunner({
     const local = usableSiteList();
     // もう一人の名義で取ったその日の予約(名義を替えた乗り換えの分)も、件数・場所の判定に数える(2026-11-26)
     const crossDay = allowed ? [] : crossOwnOn(c.date);
-    const mineLocal = local ? [...(local.byPerson[c.person] || []).filter((r) => r.date === c.date).map((r) => ({ ...r, person: c.person })), ...crossDay] : [];
-    let victim = !allowed && mineLocal.length >= maxDay ? await findVictim(c, mineLocal) : null;
+    const mineLocal: DayReservation[] = local ? [...(local.byPerson[c.person] || []).filter((r) => r.date === c.date).map((r) => ({ ...r, person: c.person })), ...crossDay] : [];
+    let victim: DayReservation | null = !allowed && mineLocal.length >= maxDay ? await findVictim(c, mineLocal) : null;
     // 名義を替えた乗り換え: 時間が違う枠での乗り換えができず、同じ時間の低い方の予約があれば、もう一人の名義で取る(手元の一覧が使えるときだけ)
-    let crossFrom = null;
+    let crossFrom: Person | null = null;
     if (!allowed && !victim && local && mineLocal.length >= maxDay) {
       const cross = await findCrossVictim(c, mineLocal, local);
       if (cross) {
@@ -696,13 +801,13 @@ export function createAutoRunner({
     const listedMain = allowed || victim ? null : listedCount(c.person, c.date);
     const listed = listedMain == null ? null : listedMain + crossDay.length;
     if (listed != null && listed >= maxDay) {
-      log(`見送り: ${describe(c)} (${c.date} は既に ${listed} 件の予約があるため。手元の予約一覧(${Math.round((now() - siteList.at) / 60000)} 分前)で判定。ログインせず)`);
+      log(`見送り: ${describe(c)} (${c.date} は既に ${listed} 件の予約があるため。手元の予約一覧(${Math.round((now() - (siteList?.at ?? 0)) / 60000)} 分前)で判定。ログインせず)`);
       attempt(c, 'capped', `${c.date} は既に ${listed} 件の予約があるため(手元の予約一覧)`);
       state.save();
       return { status: 'capped' };
     }
     // 隣接の判定(その 1): テニスベアの予定。ログインの前に見て、隣の時間帯に別の場所の予定があれば見送る(ログインせず)
-    let tb = allowed ? { configured: false, events: [], at: t } : await tennisbearPlansFor(c.person);
+    let tb: TennisbearCache | null = allowed ? { configured: false, events: [], at: t } : await tennisbearPlansFor(c.person);
     if (tb && crossFrom) {
       const tb0 = await tennisbearPlansFor(crossFrom);
       tb = tb0 ? { ...tb, events: [...tb.events, ...tb0.events] } : null;
@@ -723,7 +828,7 @@ export function createAutoRunner({
     // 手元の予約一覧が使えるなら、予約の前にサイトで一覧を見るのを省く(skipList)。重なり・隣の時間帯の別の公園の判定も手元の一覧で先に行う
     // (上限 1 件のうちは上の件数の判定が先に当たる。追加枠は時間が重なる予約だけ見る)。成立の後に一覧を見て答え合わせをする(下の reservationsAfter)
     const skipList = skipListCheck && !!local;
-    if (skipList) {
+    if (skipList && local) {
       const mine = [...mineLocal.filter((r) => r !== victim), ...(crossFrom ? crossPeerDay(c, local, mineLocal) : [])]; // 乗り換えで取り消す予約とは、接していてもよい
       const conflict = findPlaceConflict(c, mine, { overlapOnly: allowed });
       if (conflict) {
@@ -735,8 +840,8 @@ export function createAutoRunner({
     }
     state.markAttempt(key, 'running');
     state.save();
-    let listCount = null;
-    const beforeApply = async ({ reservations }) => {
+    let listCount: number | null = null;
+    const beforeApply: BeforeApply = async ({ reservations }) => {
       const sameDay = reservations.filter((r) => r.date === c.date);
       await detectReleased(c.person, reservations, today);
       if (crossFrom) {
@@ -746,12 +851,13 @@ export function createAutoRunner({
         if (conflict) return { status: 'conflict', message: conflict.reason };
         return null;
       }
-      listCount = sameDay.length + crossDay.length;
+      const count = sameDay.length + crossDay.length;
+      listCount = count;
       // 乗り換えで取り消す予約は、サイトの本物の一覧で選び直す(予約番号も付く)
-      const dayAll = [...sameDay.map((r) => ({ ...r, person: c.person })), ...crossDay];
-      victim = !allowed && listCount >= maxDay ? await findVictim(c, dayAll) : null;
-      if (!allowed && listCount >= maxDay && !victim) {
-        return { status: 'capped', message: `${c.date} は既に ${listCount} 件の予約があるため見送りました(手動分を含む)` };
+      const dayAll: DayReservation[] = [...sameDay.map((r) => ({ ...r, person: c.person })), ...crossDay];
+      victim = !allowed && count >= maxDay ? await findVictim(c, dayAll) : null;
+      if (!allowed && count >= maxDay && !victim) {
+        return { status: 'capped', message: `${c.date} は既に ${count} 件の予約があるため見送りました(手動分を含む)` };
       }
       // 隣接の判定(その 2): 都の予約一覧。時間が重なる予約・隣の時間帯の別の公園の予約があれば見送る(上限が 1 件のうちは通常ここに来ないが、上限を戻したときのため)。
       // 追加枠は時間が重なる予約だけ見る
@@ -759,14 +865,14 @@ export function createAutoRunner({
       if (conflict) return { status: 'conflict', message: conflict.reason };
       return null;
     };
-    log(`自動予約 開始: ${describe(c)} 予約者=${creds.label}(${c.person})${victim ? (crossFrom ? ` [乗り換え・${crossFrom} の予約を取消]` : ' [乗り換え]') : ''}${skipList ? ` [予約前の一覧は省く。手元の一覧 ${Math.round((now() - local.at) / 60000)} 分前]` : ''}`);
-    // stillVacant: 直近の照会にこの枠がまだあるか(server.mjs が、やり直しの前に見る。消えていればやり直さず taken。2026-11-01)
+    log(`自動予約 開始: ${describe(c)} 予約者=${creds.label}(${c.person})${victim ? (crossFrom ? ` [乗り換え・${crossFrom} の予約を取消]` : ' [乗り換え]') : ''}${skipList ? ` [予約前の一覧は省く。手元の一覧 ${Math.round((now() - (local?.at ?? 0)) / 60000)} 分前]` : ''}`);
+    // stillVacant: 直近の照会にこの枠がまだあるか(server.ts が、やり直しの前に見る。消えていればやり直さず taken。2026-11-01)
     const stillVacant = () => lastTargets.some((s) => slotKey(s) === key);
-    const bookOnce = async () => {
+    const bookOnce = async (): Promise<ReserveResult> => {
       try {
         return await book(c, { credentials: creds, beforeApply, stillVacant, skipList });
       } catch (e) {
-        return { status: 'error', message: e.message };
+        return { status: 'error', message: errorMessage(e) };
       }
     };
     bookAt = now();
@@ -782,35 +888,35 @@ export function createAutoRunner({
       event('retry_now', { key, n, firstError: result.message, firstMs: result.elapsedMs });
       const first = result;
       result = await bookOnce();
-      result.diag = { ...(result.diag || {}), retryNow: n, firstError: first.message, firstMs: first.elapsedMs, firstDiag: first.diag };
+      result.diag = { ...result.diag, retryNow: n, firstError: first.message, firstMs: first.elapsedMs, firstDiag: first.diag };
     }
     const ok = result.status === 'success';
-    if (skipList) result.diag = { ...(result.diag || {}), listSkipped: true };
+    if (skipList) result.diag = { ...result.diag, listSkipped: true };
     // 予約の前の一覧を省いた回の答え合わせ: 成立の後に取った一覧(サイトの本物)でその日の件数を数え直し、手元の一覧もその人の分を入れ替える。
     // 同じ日に上限を超えて入っていたら(手元の一覧が知らなかった予約があった)、成立カードとログで知らせる
-    let doubled = null;
+    let doubled: Reservation[] | null = null;
     if (ok && skipList && Array.isArray(result.reservationsAfter)) {
       const after = result.reservationsAfter;
       const sameDay = after.filter((r) => r.date === c.date);
       if (!crossFrom) listCount = Math.max(sameDay.length - 1, 0) + crossDay.length; // 今回の 1 件を除いた、予約の前の件数に当たる数
       // 乗り換えのときは、取り消す予約をサイトの本物の一覧の行に置き換える(予約番号が付く)。取り消す前なので 1 件多いのが正しい
       // (名義を替えたときは、この一覧はもう一人の名義のものなので置き換えない)
-      const sameAsVictim = (r) => !!victim && !crossFrom && r.start === victim.start && parkOf(r.facility)?.code === parkOf(victim.park ?? victim.facility)?.code;
-      if (victim && !crossFrom) victim = { ...(sameDay.find(sameAsVictim) || victim), person: victim.person };
+      const sameAsVictim = (r: Reservation): boolean => !!victim && !crossFrom && r.start === victim.start && parkOf(r.facility)?.code === parkOf(victim.park ?? victim.facility)?.code;
+      if (victim && !crossFrom) victim = { ...(sameDay.find(sameAsVictim) || victim), person: victim.person ?? null };
       if (!allowed && !crossFrom && sameDay.length + crossDay.length > maxDay + (victim ? 1 : 0)) {
         const others = sameDay.filter((r) => !(r.start === startHHMM(c.startHour) && parkOf(r.facility)?.code === c.park) && !sameAsVictim(r));
         doubled = others.length ? others : sameDay;
         log(`⚠ 二重予約: ${c.date} に ${sameDay.length} 件の予約があります(手元の予約一覧に無かった予約: ${doubled.map((r) => `${r.start} ${r.facility}`).join(' / ')})。どちらかを取り消してください`);
         event('double_booked', { key, person: c.person, date: c.date, others: doubled.map((r) => ({ start: r.start, facility: r.facility, id: r.id })) });
       }
-      if (siteList) siteList.byPerson[c.person] = after.filter((r) => r.date && r.start).map((r) => ({ date: r.date, start: r.start, end: r.end || '', park: parkOf(r.facility)?.code ?? null, facility: r.facility || '', addedAt: now() }));
+      if (siteList) siteList.byPerson[c.person] = after.flatMap((r) => (r.date && r.start ? [{ date: r.date, start: r.start, end: r.end || '', park: parkOf(r.facility)?.code ?? null, facility: r.facility || '', addedAt: now() }] : []));
       await detectReleased(c.person, after, today);
     } else if (ok && skipList) {
       log('  予約後の一覧が取れなかったため、答え合わせは次の取り直し(1 時間ごと)に任せます');
     }
     if (listCount != null && !crossFrom) dayRemaining.set(c.date, { remaining: maxDay - listCount - (ok ? 1 : 0), at: now() }); // 追加枠の成立で負になることがある(その日の普段の枠は capped)
     if (result.status === 'auth_error') {
-      const first = !authFailedAt.has(c.person) || now() - authFailedAt.get(c.person) >= AUTH_PAUSE_MS;
+      const first = !authFailedAt.has(c.person) || now() - (authFailedAt.get(c.person) ?? 0) >= AUTH_PAUSE_MS;
       authFailedAt.set(c.person, now());
       log(`予約者 ${c.person} のログインが拒否されたため、${Math.round(AUTH_PAUSE_MS / 3600000)} 時間は ${c.person} の自動予約を止めます`);
       if (!first) {
@@ -828,8 +934,9 @@ export function createAutoRunner({
 
     if (ok) {
       const park = parkOf(c.park);
-      const start = startHHMM(c.startHour);
-      const end = startHHMM(Number(c.startHour) + 2);
+      // 成立した候補の開始時刻は必ず数値(reserve() が確かめている)なので、どちらも "HH:MM" になる
+      const start = startHHMM(c.startHour) ?? '';
+      const end = startHHMM(Number(c.startHour) + 2) ?? '';
       state.addOwn({ key, person: c.person, id: result.reservationNo || '', date: c.date, start, end, park: c.park, facility: park?.name || c.facility });
       // 手元の予約一覧にもその場で足す(次の取り直しを待たずに、同じ日の枠をログインせずに見送れる)。予約後の一覧で入れ替え済みなら重ねない
       if (siteList && !(siteList.byPerson[c.person] || []).some((r) => r.date === c.date && r.start === start && String(r.park ?? '') === String(c.park))) {
@@ -844,7 +951,7 @@ export function createAutoRunner({
           worker.calendarSync(c.person);
           if (crossFrom && swap?.ok) worker.calendarSync(crossFrom);
         } catch (e) {
-          log(`カレンダー同期の依頼に失敗(毎時の同期で載ります): ${e.message}`);
+          log(`カレンダー同期の依頼に失敗(毎時の同期で載ります): ${errorMessage(e)}`);
         }
       }
       let cancelData = null;
@@ -862,7 +969,7 @@ export function createAutoRunner({
             exp: jstEndOfDaySec(today),
           });
         } catch (e) {
-          log(`キャンセルボタンの署名に失敗(ボタン無しで送ります): ${e.message}`);
+          log(`キャンセルボタンの署名に失敗(ボタン無しで送ります): ${errorMessage(e)}`);
         }
       }
       // ペナルティ期間の枠(「せってい」の追加枠)の成功カードには、取消にペナルティが付く旨を添える(2026-10-15。10-25 に枠単位へ)
@@ -882,11 +989,11 @@ export function createAutoRunner({
 
   // 乗り換えで取り消す予約を選ぶ(無ければ null)。A・B のテニスベアの予定と時間が重なる予約は取り消さない
   // (そのコートでイベントを主催・参加している)。テニスベアの予定が取れなければ乗り換えない(安全側)
-  async function findVictim(c, sameDay) {
+  async function findVictim(c: Candidate, sameDay: DayReservation[]): Promise<DayReservation | null> {
     if (!upgrade || typeof worker.cancel !== 'function') return null;
     if (!pickUpgradeVictim(c, sameDay)) return null; // テニスベアを見る前に、対象になりうる予約があるかだけ先に見る
-    const events = [];
-    for (const person of ['A', 'B']) {
+    const events: TennisbearCache['events'] = [];
+    for (const person of ['A', 'B'] as const) {
       const tb = await tennisbearPlansFor(person);
       if (!tb) {
         log(`乗り換えは見送り: ${describe(c)} (${person} のテニスベアの予定が取れず、取り消してよい予約か判定できないため)`);
@@ -900,7 +1007,7 @@ export function createAutoRunner({
   // 名義を替えた乗り換え(2026-11-26): 候補と同じ時間の、優先順の低い予約を選び、もう一人の名義で取れるか確かめる。
   // 戻り値 { victim, person(予約する名義), creds } または null。もう一人の名義は、利用者情報があり・ログイン拒否で止めておらず・
   // その日の予約(手元の一覧)と候補が重ならない・接する別の公園にならないこと
-  async function findCrossVictim(c, sameDay, local) {
+  async function findCrossVictim(c: Candidate, sameDay: DayReservation[], local: SiteList): Promise<{ victim: DayReservation; person: Person; creds: LabeledCredentials } | null> {
     if (!upgrade || !crossUpgrade || typeof worker.cancel !== 'function') return null;
     const other = c.person === 'A' ? 'B' : 'A';
     // 取り消せるのは元の名義の予約だけ(もう一人の名義の同じ時間の予約があれば、その名義では取れない)
@@ -910,8 +1017,8 @@ export function createAutoRunner({
     if (!creds) return null;
     const failedAt = authFailedAt.get(other);
     if (failedAt != null && now() - failedAt < AUTH_PAUSE_MS) return null;
-    const events = [];
-    for (const person of ['A', 'B']) {
+    const events: TennisbearCache['events'] = [];
+    for (const person of ['A', 'B'] as const) {
       const tb = await tennisbearPlansFor(person);
       if (!tb) {
         log(`乗り換え(名義を替える)は見送り: ${describe(c)} (${person} のテニスベアの予定が取れず、取り消してよい予約か判定できないため)`);
@@ -930,7 +1037,7 @@ export function createAutoRunner({
     return { victim, person: other, creds };
   }
   // 名義を替えた乗り換えで予約する名義(c.person)の、その日の予約のうち、sameDay(元の名義の分 + 名義を替えて取った分)に無いもの
-  function crossPeerDay(c, local, sameDay) {
+  function crossPeerDay(c: Candidate, local: SiteList, sameDay: DayReservation[]): DayReservation[] {
     return (local.byPerson[c.person] || [])
       .filter((r) => r.date === c.date)
       .filter((r) => !sameDay.some((x) => x.person === c.person && x.start === r.start && String(x.park ?? '') === String(r.park ?? '')))
@@ -940,35 +1047,40 @@ export function createAutoRunner({
   // 乗り換えの後半: 上位の公園を予約できた後、優先順の低い予約 victim を Worker に頼んで取り消す。戻り値 { ok, name }。
   // 通信の失敗(Worker に届かない・応答が来ない)は 1 回だけやり直す(1 回目で取り消せていれば 2 回目は「一覧に無い」= 済み)。
   // 取り消せなければ予約が 1 件多いままなので、成立カードとログで知らせる(人が「よやく」から取り消す)
-  async function cancelVictim(c, victim, { cross = false } = {}) {
+  async function cancelVictim(c: Candidate, victim: DayReservation, { cross = false }: { cross?: boolean } = {}): Promise<{ ok: boolean; name: string }> {
     const owner = victim.person || c.person; // 取り消す予約の名義(名義を替えた乗り換えでは、予約した c.person と違う)
     const vPark = parkOf(victim.park ?? victim.facility);
-    const end = victim.end || startHHMM(Number(victim.start.slice(0, 2)) + 2);
-    const name = `${victim.start}-${end} ${vPark.name}`;
-    const vKey = slotKey({ park: vPark.code, date: victim.date, start: victim.start });
-    const fail = (why) => {
+    const vDate = victim.date;
+    const vStart = victim.start;
+    // pickUpgradeVictim が選んだ予約には 公園・日付・開始時刻 が必ずある。無ければ書き換え前と同じく例外(TypeError)にする
+    if (!vPark || !vDate || !vStart) throw new TypeError('乗り換えで取り消す予約の 公園・日付・開始時刻 が読めません');
+    const end = victim.end || (startHHMM(Number(vStart.slice(0, 2)) + 2) ?? '');
+    const name = `${vStart}-${end} ${vPark.name}`;
+    const vKey = slotKey({ park: vPark.code, date: vDate, start: vStart });
+    const fail = (why: string) => {
       log(`⚠ 乗り換えの取消に失敗: ${victim.date} ${name}(${why})。予約が 1 件多い状態です。「よやく」から取り消してください`);
       event('upgrade_cancel_failed', { key: c.key, victim: vKey, person: owner, booked: c.person, reason: why });
       return { ok: false, name };
     };
     // 予約に時間がかかって日付が変わり、取消にペナルティが付く期間に入っていたら取り消さない
-    if (isPenaltyPeriod(victim.date, jstTodayIso(now()))) return fail('取消にペナルティが付く期間に入ったため取り消していない');
-    const target = { person: owner, date: victim.date, start: victim.start, park: vPark.code, ...(victim.id ? { id: victim.id } : {}) };
-    let res = null;
+    if (isPenaltyPeriod(vDate, jstTodayIso(now()))) return fail('取消にペナルティが付く期間に入ったため取り消していない');
+    const target = { person: owner, date: vDate, start: vStart, park: vPark.code, ...(victim.id ? { id: victim.id } : {}) };
+    let res: CancelResponse | null | undefined = null;
     for (let n = 1; n <= 2 && !res; n++) {
       try {
+        if (!worker.cancel) throw new TypeError('worker.cancel is not a function'); // findVictim が確かめているので、ここには来ない
         res = await worker.cancel(target);
       } catch (e) {
-        log(`  乗り換えの取消を Worker に頼めませんでした(${n}/2 回目): ${e.message}`);
+        log(`  乗り換えの取消を Worker に頼めませんでした(${n}/2 回目): ${errorMessage(e)}`);
         if (n < 2) await sleep(5000);
-        else return fail(`Worker に頼めなかった: ${e.message}`);
+        else return fail(`Worker に頼めなかった: ${errorMessage(e)}`);
       }
     }
     if (res?.status !== 'success' && res?.status !== 'not_found') return fail(`結果 ${res?.status || '不明'}`);
     // 手元の一覧・自分の予約の記録から外す。空いた枠を取り直さないよう、除外枠の写しにも足す(Worker 側は取消と同時に載せている)
-    if (siteList) siteList.byPerson[owner] = (siteList.byPerson[owner] || []).filter((r) => !(r.date === victim.date && r.start === victim.start && parkOf(r.park ?? r.facility)?.code === vPark.code));
+    if (siteList) siteList.byPerson[owner] = (siteList.byPerson[owner] || []).filter((r) => !(r.date === vDate && r.start === vStart && parkOf(r.park ?? r.facility)?.code === vPark.code));
     state.removeOwn(vKey);
-    if (exclusions && !exclusions.slots.some((x) => slotKey(x) === vKey)) exclusions.slots.push({ park: vPark.code, date: victim.date, start: victim.start, end, facility: vPark.name, reason: 'cancel', at: now() });
+    if (exclusions && !exclusions.slots.some((x) => slotKey(x) === vKey)) exclusions.slots.push({ park: vPark.code, date: vDate, start: vStart, end, facility: vPark.name, reason: 'cancel', at: now() });
     const mem = dayRemaining.get(c.date);
     if (mem && !cross) dayRemaining.set(c.date, { remaining: mem.remaining + 1, at: mem.at }); // 名義を替えたときは 1 件取って 1 件消したので件数は同じ
     log(`乗り換え完了: ${victim.date} ${name} を取り消しました(${describe(c)} を予約済み)${res.status === 'not_found' ? '。予約一覧には既にありませんでした' : ''}`);
@@ -977,7 +1089,7 @@ export function createAutoRunner({
   }
 
   // error で終わった枠を行列の後ろへ戻す(ERROR_REQUEUE_MAX 回まで)。今の実行が終わる前に入れるので、待っている他の枠の後ろに付く
-  function requeueAfterError(c, creds, stillVacant) {
+  function requeueAfterError(c: Candidate, creds: LabeledCredentials, stillVacant: () => boolean): void {
     const key = c.key;
     const n = requeued.get(key) || 0;
     if (n >= ERROR_REQUEUE_MAX) return;
@@ -1000,21 +1112,21 @@ export function createAutoRunner({
   // 取れなければ直近 TB_PLANS_STALE_MAX_MS 以内の結果で代用し、それも無ければ null(呼び出し側は見送る)。
   // 予約が取れた日の「追加枠」を、公園・時間帯を問わず全部消す(同じ日は 1 件取れたら残りは取らない。2026-11-03 本人指示。
   // 10-25〜11-03 は同じ日時だけだった)。手元の写しからも外し、Worker にも頼む(失敗しても次の heartbeat で写しは戻るだけ。Worker 側は残るので手で「解除」)
-  async function dropAllowedSlotsAt(date) {
+  async function dropAllowedSlotsAt(date: string): Promise<void> {
     const hit = (exclusions?.allowSlots || []).filter((a) => a.date === date);
-    if (!hit.length) return;
+    if (!exclusions || !hit.length) return;
     exclusions.allowSlots = exclusions.allowSlots.filter((a) => a.date !== date);
     log(`予約が取れたので同じ日の追加枠を全部消します: ${hit.map((a) => `${a.start} ${a.facility || a.park}`).join('・')} (${date})`);
     if (typeof worker.dropAllowedSlots !== 'function') return;
     try {
       await worker.dropAllowedSlots([{ date }]);
     } catch (e) {
-      log(`追加枠の削除を Worker に頼めませんでした(「せってい」で手で解除してください): ${e.message}`);
+      log(`追加枠の削除を Worker に頼めませんでした(「せってい」で手で解除してください): ${errorMessage(e)}`);
     }
   }
 
   // worker.tennisbear が配線されていない(テスト等)ときは「予定なし」として都の予約だけで判定する
-  async function tennisbearPlansFor(person) {
+  async function tennisbearPlansFor(person: Person): Promise<TennisbearCache | null> {
     if (typeof worker.tennisbear !== 'function') return { configured: false, events: [], at: now() };
     const cached = tbPlans.get(person);
     if (cached && now() - cached.at <= TB_PLANS_TTL_MS) return cached;
@@ -1026,36 +1138,38 @@ export function createAutoRunner({
       return entry;
     } catch (e) {
       if (cached && now() - cached.at <= TB_PLANS_STALE_MAX_MS) {
-        log(`テニスベアの予定を取得できないため、${Math.round((now() - cached.at) / 60000)} 分前の結果で判定します(${e.message})`);
+        log(`テニスベアの予定を取得できないため、${Math.round((now() - cached.at) / 60000)} 分前の結果で判定します(${errorMessage(e)})`);
         return cached;
       }
-      log(`テニスベアの予定を取得できません(${e.message})`);
+      log(`テニスベアの予定を取得できません(${errorMessage(e)})`);
       return null;
     }
   }
 
   // 自分が自動予約した枠が、その人の予約一覧から消えていたら「サイトで手放した」とみなして除外枠に登録する
   //   bookedBefore: この時刻より前に成立した分だけ見る(一覧の取り直しから呼ぶとき。取り直し中に成立した分はまだ一覧に無いことがある)
-  async function detectReleased(person, reservations, today, { bookedBefore = null } = {}) {
+  async function detectReleased(person: string, reservations: DayReservation[], today: string, { bookedBefore = null }: { bookedBefore?: number | null } = {}): Promise<void> {
     const mine = state.own().filter((o) => o.person === person && o.date >= today && (bookedBefore == null || (o.at ?? 0) < bookedBefore));
     if (mine.length === 0) return;
-    const inList = new Set(reservations.map(slotKey));
+    // 日付の読めなかった行は、どの枠とも一致しないので見ない
+    const inList = new Set<string>();
+    for (const r of reservations) if (r.date) inList.add(slotKey({ ...r, date: r.date }));
     const released = mine.filter((o) => !inList.has(o.key));
     if (released.length === 0) return;
     for (const o of released) log(`自動予約した枠が予約一覧に無いため除外枠に登録します: ${o.date} ${o.start} ${o.facility}`);
     try {
-      await worker.addExcludedSlots(released.map((o) => ({ park: o.park, date: o.date, start: o.start, end: o.end, facility: o.facility, reason: 'released' })));
+      await worker.addExcludedSlots(released.map((o) => ({ park: o.park ?? null, date: o.date, start: o.start ?? null, end: o.end ?? null, facility: o.facility ?? null, reason: 'released' })));
       for (const o of released) state.removeOwn(o.key);
       state.save();
     } catch (e) {
-      log(`除外枠の登録に失敗(次回また試します): ${e.message}`);
+      log(`除外枠の登録に失敗(次回また試します): ${errorMessage(e)}`);
     }
   }
 
-  const bookingSlot = (c) => ({ park: c.park, date: c.date, startHour: Number(c.startHour), people: AUTO_BOOKING.PEOPLE });
+  const bookingSlot = (c: Candidate) => ({ park: c.park, date: c.date, startHour: Number(c.startHour), people: AUTO_BOOKING.PEOPLE });
 
   // forgetFile を読んで枠キーの配列を返し、ファイルは消す(無ければ空)
-  function readForgetKeys() {
+  function readForgetKeys(): string[] {
     if (!forgetFile) return [];
     try {
       const keys = fs.readFileSync(forgetFile, 'utf8').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -1066,7 +1180,7 @@ export function createAutoRunner({
     }
   }
 
-  function start() {
+  function startLoop(): AutoRunner {
     if (timer) return api;
     const sched = (AUTO_BOOKING.POLL_SCHEDULE || []).map((w) => `${w.DAY != null ? `毎月 ${w.DAY} 日の ` : ''}${w.FROM}〜${w.TO} は ${Math.round(w.POLL_INTERVAL_MS / 1000)} 秒`).join('、');
     log(`自動予約の照会ループを開始: mode=${mode} 間隔=${Math.round(interval / 1000)}秒${sched ? `(${sched})` : ''}`);
@@ -1079,19 +1193,19 @@ export function createAutoRunner({
     timer = setTimeout(loop, 3000);
     return api;
   }
-  function stop() {
+  function stop(): void {
     pollStats.flush(); // 途中の 1 時間ぶんも書き出す
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
     timer = null;
   }
 
-  const api = {
-    tick, start, stop, mode, active, intervalMs: interval,
+  const api: AutoRunner = {
+    tick, start: startLoop, stop, mode, active, intervalMs: interval,
     effectiveMode, remoteEnabled: () => remoteEnabled, remoteNotify: () => remoteNotify,
     exclusions: () => exclusions, lastCycle: () => lastCycle, lastTargets: () => lastTargets, dayRemaining, tbPlans,
     refreshSiteList, siteList: () => siteList, noteBooked, siteListCheck: () => ({ ...siteListCheck }),
     consecutiveFailures: () => consecutiveFailures,
-    backoffMs: (normalMs) => backoffIntervalMs(consecutiveFailures, normalMs, backoffOpts()),
+    backoffMs: (normalMs: number) => backoffIntervalMs(consecutiveFailures, normalMs, backoffOpts()),
   };
   return api;
 }
@@ -1106,9 +1220,14 @@ export function createScraper({
   weekSessions = process.env.AUTO_SCRAPE_WEEKS !== '0',
   concurrency = Number(process.env.AUTO_SCRAPE_CONCURRENCY) || 3,
   log = console.log,
-} = {}) {
+}: { mockFile?: string | undefined; listApi?: boolean; weekSessions?: boolean; concurrency?: number; log?: Log } = {}): ScrapeFn {
   if (mockFile) {
-    return async () => JSON.parse(fs.readFileSync(mockFile, 'utf8'));
+    // ファイルの中身は空き枠の一覧の形か確かめる。違えば例外(= 空き照会の失敗として、その周期を飛ばす)
+    return async () => {
+      const data = parseJson(fs.readFileSync(mockFile, 'utf8'));
+      if (!isSlotArray(data)) throw new Error(`MOCK_SLOTS_FILE の中身が空き枠の一覧の形ではありません(${mockFile})`);
+      return data;
+    };
   }
   if (listApi) {
     log('[auto] 空き照会の方式: 空いている枠だけ返る一覧 JSON を公園ごとに 1 本取る(AUTO_SCRAPE_LIST=0 で公園 × 週の方式)');

@@ -12,9 +12,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createAutoRunner, createScraper } from '../src/auto-runner.js';
-import { createAutoState } from '../src/auto-state.js';
-import { createBookingQueue } from '../src/booking-queue.js';
+import { createAutoRunner, createScraper } from '../src/auto-runner.ts';
+import { createAutoState } from '../src/auto-state.ts';
+import { createBookingQueue } from '../src/booking-queue.ts';
 
 const argv = process.argv.slice(2);
 const opt = (name, dflt) => {
