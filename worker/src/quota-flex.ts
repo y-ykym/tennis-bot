@@ -1,5 +1,5 @@
 // ============================================================
-// LINE の通数の知らせ(src/monitor.js が毎時の見張りで送る)のカードとテキスト版。2026-11-16 追加。
+// LINE の通数の知らせ(src/monitor.ts が毎時の見張りで送る)のカードとテキスト版。2026-11-16 追加。
 //
 //   quotaWarn: 上限の少し手前。琥珀の帯(月末までに手を打てる)。「空き通知カード」のスイッチ(設定カードと同じ見た目)を載せ、
 //              押すと合言葉「つうちおふ」が送られる。何が止まって何が続くかを枡の中に書く(「つうちおふ」だけでは何が起きるか伝わらなかった)
@@ -7,6 +7,16 @@
 //
 // 色と部品は他のカードと同じ決まり(帯の色 = してほしいこと・題 19px・補足の灰 #6B7280)。定義はファイルごと(共通モジュールにはしていない)
 // ============================================================
+
+import type { FlexBox, FlexComponent, FlexMessage, FlexText, TextExtra } from './types.ts';
+
+// 通数の知らせに出す数字。resume = 通知が戻る日時の表示(quotaResumeLabel)
+interface QuotaInfo {
+  usage: number;
+  limit: number;
+  resume: string;
+  notifyOn?: boolean;
+}
 
 const COLOR_HEADER_READ = '#1F2A44';
 const COLOR_HEADER_ACT = '#9A3412';
@@ -16,19 +26,19 @@ const COLOR_MUTED = '#6B7280';
 const COLOR_PANEL_BG = '#F3F4F6';
 const COLOR_OK = '#15803D';
 const COLOR_NG = '#B91C1C';
-const NOTIFY_OFF_TEXT = 'つうちおふ'; // auto.js の NOTIFY_OFF_TEXT と同じ合言葉
+const NOTIFY_OFF_TEXT = 'つうちおふ'; // auto.ts の NOTIFY_OFF_TEXT と同じ合言葉
 
 const DOW = ['日', '月', '火', '水', '木', '金', '土'];
-const text = (str, extra = {}) => ({ type: 'text', text: String(str), ...extra });
+const text = (str: unknown, extra: TextExtra = {}): FlexText => ({ type: 'text', text: String(str), ...extra });
 
 // 通数が戻る日(翌月 1 日。LINE の月の切り替わりは 9:00 JST)。「12/1(火) 9:00」
-export function quotaResumeLabel(now) {
+export function quotaResumeLabel(now: number): string {
   const j = new Date(now + 9 * 3600 * 1000);
   const first = new Date(Date.UTC(j.getUTCFullYear(), j.getUTCMonth() + 1, 1));
   return `${first.getUTCMonth() + 1}/${first.getUTCDate()}(${DOW[first.getUTCDay()]}) 9:00`;
 }
 
-const header = (title, right, color) => ({
+const header = (title: string, right: string, color: string): FlexBox => ({
   type: 'box',
   layout: 'horizontal',
   backgroundColor: color,
@@ -37,19 +47,19 @@ const header = (title, right, color) => ({
   paddingEnd: '16px',
   contents: [text(title, { color: '#FFFFFF', weight: 'bold', size: 'lg', flex: 1, gravity: 'center', wrap: true }), text(right, { color: '#E5E7EB', size: 'xs', flex: 0, gravity: 'center', align: 'end' })],
 });
-const bubble = (altText, head, body) => ({
+const bubble = (altText: string, head: FlexBox, body: FlexComponent[]): FlexMessage => ({
   type: 'flex',
   altText: altText.slice(0, 400),
   contents: { type: 'bubble', size: 'mega', header: head, body: { type: 'box', layout: 'vertical', paddingAll: '16px', paddingTop: '14px', backgroundColor: '#FFFFFF', contents: body } },
 });
 // 表の 1 行(見出しは灰、値は濃い字)
-const tableRow = (label, value, { bold = false, first = false } = {}) => ({
+const tableRow = (label: string, value: string, { bold = false, first = false }: { bold?: boolean; first?: boolean } = {}): FlexBox => ({
   type: 'box',
   layout: 'horizontal',
   margin: first ? 'none' : 'md',
   contents: [text(label, { size: 'sm', color: COLOR_MUTED, flex: 0 }), text(value, { size: 'sm', color: COLOR_TEXT, weight: bold ? 'bold' : 'regular', flex: 1, align: 'end', wrap: true, margin: 'md' })],
 });
-const badge = (on) => ({
+const badge = (on: boolean): FlexBox => ({
   type: 'box',
   layout: 'vertical',
   flex: 0,
@@ -63,7 +73,7 @@ const badge = (on) => ({
 });
 
 // ---- 上限の少し手前 ----
-export function quotaWarnText({ usage, limit, resume, notifyOn = true }) {
+export function quotaWarnText({ usage, limit, resume, notifyOn = true }: QuotaInfo): string {
   const left = Math.max(0, limit - usage);
   return (
     `⚠️ 今月の通知はあと ${left} 通です(${usage}/${limit} 通)\n` +
@@ -71,9 +81,9 @@ export function quotaWarnText({ usage, limit, resume, notifyOn = true }) {
     (notifyOn ? `「${NOTIFY_OFF_TEXT}」で空き通知カードを止めると節約できます` : '空き通知カードはすでに止めています')
   );
 }
-export function buildQuotaWarnFlex({ usage, limit, resume, notifyOn = true }) {
+export function buildQuotaWarnFlex({ usage, limit, resume, notifyOn = true }: QuotaInfo): FlexMessage {
   const left = Math.max(0, limit - usage);
-  const body = [
+  const body: FlexComponent[] = [
     text(`あと ${left} 通で、${resume.split(' ')[0]} まで通知が止まります`, { size: 'sm', color: COLOR_TEXT, wrap: true }),
     {
       type: 'box',
@@ -106,7 +116,7 @@ export function buildQuotaWarnFlex({ usage, limit, resume, notifyOn = true }) {
                     paddingEnd: '16px',
                     action: { type: 'message', label: 'OFF にする', text: NOTIFY_OFF_TEXT },
                     contents: [text('OFF にする', { size: 'xs', weight: 'bold', color: '#FFFFFF', align: 'center' })],
-                  },
+                  } satisfies FlexBox,
                 ]
               : []),
           ],
@@ -128,13 +138,13 @@ export function buildQuotaWarnFlex({ usage, limit, resume, notifyOn = true }) {
 }
 
 // ---- 上限の直前(今月はここまで) ----
-export function quotaEndText({ usage, limit, resume }) {
+export function quotaEndText({ usage, limit, resume }: QuotaInfo): string {
   return (
     `🔕 今月の通知はここまでです(${usage}/${limit} 通)\n` +
     `${resume} に戻ります。自動予約は続きます。取れたかどうかは「よやく」で確認できます`
   );
 }
-export function buildQuotaEndFlex({ usage, limit, resume }) {
+export function buildQuotaEndFlex({ usage, limit, resume }: QuotaInfo): FlexMessage {
   const body = [
     tableRow('通知が戻る日', resume, { bold: true, first: true }),
     tableRow('自動予約', '続きます'),

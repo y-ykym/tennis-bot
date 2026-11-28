@@ -1,9 +1,9 @@
-// 合言葉の台帳とクイックリプライ(commands.js / lib/quick-reply.ts)のテスト
+// 合言葉の台帳とクイックリプライ(commands.ts / lib/quick-reply.ts)のテスト
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { COMMANDS, QUICK_REPLY_BUTTONS, buildQuickReply, withQuickReply } from '../src/commands.js';
-import { replyMessages, pushMessages } from '../src/line.js';
-import { helpRows } from '../src/help.js';
+import { COMMANDS, QUICK_REPLY_BUTTONS, buildQuickReply, withQuickReply } from '../src/commands.ts';
+import { replyMessages, pushMessages } from '../src/line.ts';
+import { helpRows } from '../src/help.ts';
 
 import * as libQuickReply from '../../lib/quick-reply.ts';
 

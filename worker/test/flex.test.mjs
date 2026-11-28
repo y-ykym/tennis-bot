@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildReservationFlex, buildCancelConfirmFlex, buildCancelResultFlex, cancelFailedText, buildPenaltyAlertFlex, jstNowHHMM, bubbleBytes, MAX_BUBBLE_BYTES, MAX_CAROUSEL_BYTES } from '../src/flex.js';
+import { buildReservationFlex, buildCancelConfirmFlex, buildCancelResultFlex, cancelFailedText, buildPenaltyAlertFlex, jstNowHHMM, bubbleBytes, MAX_BUBBLE_BYTES, MAX_CAROUSEL_BYTES } from '../src/flex.ts';
 
 const A = [
   { id: '2026000001', date: '2026-09-13', start: '11:00', end: '13:00', facility: '亀戸中央公園', status: '支払前' },

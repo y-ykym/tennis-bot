@@ -1,9 +1,9 @@
 // フェーズ8 コートの連絡先(「きゃんせる」)のテスト
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CONTACT_COMMAND_TEXT, telUri, contactRows, buildContactFlex, contactText, buildContactReply } from '../src/contacts.js';
-import { COURTS } from '../src/courts.js';
-import { pickTextCommandEvents } from '../src/line.js';
+import { CONTACT_COMMAND_TEXT, telUri, contactRows, buildContactFlex, contactText, buildContactReply } from '../src/contacts.ts';
+import { COURTS } from '../src/courts.ts';
+import { pickTextCommandEvents } from '../src/line.ts';
 
 function texts(node, out = []) {
   if (Array.isArray(node)) node.forEach((n) => texts(n, out));

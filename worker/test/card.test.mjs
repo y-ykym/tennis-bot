@@ -1,7 +1,7 @@
 // フェーズ7 利用者カード(「うけつけ」)のテスト
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { configuredCards, signCardSlot, verifyCardSlot, buildCardReply, handleCardImage, KV_CARD_IMAGE, MSG_CARD_UNSET, MSG_CARD_NO_IMAGE } from '../src/card.js';
+import { configuredCards, signCardSlot, verifyCardSlot, buildCardReply, handleCardImage, KV_CARD_IMAGE, MSG_CARD_UNSET, MSG_CARD_NO_IMAGE } from '../src/card.ts';
 
 const ORIGIN = 'https://bot.example.workers.dev';
 // 用意してあるカード画像のつもり(中身は問わない)
@@ -128,7 +128,7 @@ test('card: 署名が無い・違う画像 URL は 403。担当外のパスは n
   // B の署名で A は取れない
   const sigB = await signCardSlot(e.BOOKING_SIGNING_SECRET, 'B');
   assert.equal((await handleCardImage(new Request(`${ORIGIN}/card/A.png?s=${sigB}`), e)).status, 403);
-  // 別の口(/webhook など)は card.js の担当外
+  // 別の口(/webhook など)は card.ts の担当外
   assert.equal(await handleCardImage(new Request(`${ORIGIN}/card/C.png`), e), null);
   assert.equal(await handleCardImage(new Request(`${ORIGIN}/webhook`), e), null);
 });

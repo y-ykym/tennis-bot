@@ -12,9 +12,9 @@ import {
   MORNING_CRON,
   DEADLINE_CRON,
   KV_RUN_KEY,
-} from '../src/penalty-alert.js';
-import { attachCancelData } from '../src/index.js';
-import { verifyCancelToken } from '../src/cancel-token.js';
+} from '../src/penalty-alert.ts';
+import { attachCancelData } from '../src/index.ts';
+import { verifyCancelToken } from '../src/cancel-token.ts';
 
 const SECRET = 'test-signing-secret';
 const env = {

@@ -9,14 +9,16 @@
     "dry-run": "node check.ts --dry-run",
     "test:logic": "MOCK_SLOTS_FILE=test/mock-slots.json node check.ts --dry-run",
     "test": "node --test \"test/**/*.test.mjs\"",
-    "typecheck": "tsc --noEmit",
-    "lint": "oxlint --type-aware lib check.ts",
-    "verify": "npm run typecheck && npm run lint && npm test"
+    "test:worker": "npm --prefix worker test",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p worker",
+    "lint": "oxlint --type-aware lib check.ts worker/src",
+    "verify": "npm run typecheck && npm run lint && npm test && npm run test:worker"
   },
   "dependencies": {
     "japanese-holidays": "^1.0.10"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261128.1",
     "@line/bot-sdk": "^11.4.0",
     "@types/node": "^22.20.7",
     "oxlint": "^1.95.0",

@@ -39,9 +39,35 @@
 // フッターのリンク(予約サイトを開く・一覧を更新)は 2026-11-10 に外した(本人決定。「よやく」はクイックリプライから送れる)。
 // ============================================================
 import Holidays from 'japanese-holidays';
-import { formatTime, jstTodayIso, mergedRows, isTennisbear, MSG_TB_FAILED } from './format.js';
-import { POP_ALERT } from './weather.js';
-import { EVENT_INFO_URL, tbStatusLabel, isCallOffStatus } from './tennisbear.js';
+import { formatTime, jstTodayIso, mergedRows, isTennisbear, MSG_TB_FAILED } from './format.ts';
+import { POP_ALERT } from './weather.ts';
+import { EVENT_INFO_URL, tbStatusLabel, isCallOffStatus } from './tennisbear.ts';
+import type { Action, FlexBox, FlexBubble, FlexCarousel, FlexComponent, FlexMessage, FlexSpan, FlexText, PersonResult, Row, TextExtra, Weather } from './types.ts';
+
+// 文字の一部(span)。この中で作る span は必ず text を持つ
+type Span = FlexSpan & { text: string };
+type SpanExtra = Omit<FlexSpan, 'type' | 'text'>;
+// 箱の部品に足せる指定(body() の 2 番目の引数)
+type BoxExtra = Omit<FlexBox, 'type' | 'layout' | 'contents'>;
+
+// 日付タイルの色の種類
+type TileKind = 'sat' | 'sun' | 'weekday' | 'past';
+
+// 確認カード・結果カード・予告カードに出す予約 1 件(一覧の行でも、キャンセル用トークンの中身でもよい)
+export interface ReservationLike {
+  id?: string | null | undefined; // 予約番号
+  date?: string | null | undefined; // "YYYY-MM-DD"
+  start?: string | null | undefined; // "HH:MM"
+  end?: string | null | undefined; // "HH:MM"
+  facility?: string | null | undefined;
+  cancelData?: string | undefined; // 「キャンセル」ボタンの postback data
+}
+
+// ペナルティ予告カードの 1 行
+export interface PenaltyAlertRow {
+  label: string;
+  reservation: ReservationLike;
+}
 
 // バブル JSON の上限(LINE の 30KB 制限に余裕を持たせる)と、カルーセル全体の上限(50KB 制限に余裕を持たせる)
 export const MAX_BUBBLE_BYTES = 28000;
@@ -52,7 +78,7 @@ const MAX_ROWS = 24;
 const DOW_JA = ['日', '月', '火', '水', '木', '金', '土'];
 
 // 日付タイルの配色(背景 / 文字)
-const TILE_COLORS = {
+const TILE_COLORS: Record<TileKind, { bg: string; fg: string }> = {
   sat: { bg: '#E3EEFB', fg: '#1D4F91' }, // 土曜: 青
   sun: { bg: '#FBE4E4', fg: '#9B2C2C' }, // 日曜・祝日: 赤
   weekday: { bg: '#EEF0F3', fg: '#374151' }, // 平日: グレー
@@ -82,52 +108,53 @@ const COLOR_CALLOFF_BG = '#E5E7EB'; // 「中止」のラベル(濃いグレー�
 const COLOR_CALLOFF_FG = '#374151';
 const COLOR_STATUS_PAST_BG = '#F3F4F6'; // 終了済みの行の参加状態ラベル(薄いグレー)
 
-function toUtcDate(iso) {
+function toUtcDate(iso: string): Date {
   const [y, m, d] = iso.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d));
+  // 欠けた部分は NaN として計算する(JavaScript が undefined を数値にしたときと同じ結果)
+  return new Date(Date.UTC(y ?? NaN, (m ?? NaN) - 1, d ?? NaN));
 }
 
-function dayKind(iso) {
+function dayKind(iso: string): 'sat' | 'sun' | 'weekday' {
   const [y, m, d] = iso.split('-').map(Number);
   const dow = toUtcDate(iso).getUTCDay();
   // japanese-holidays はローカル日付で判定する
-  if (dow === 0 || Holidays.isHoliday(new Date(y, m - 1, d))) return 'sun';
+  if (dow === 0 || Holidays.isHoliday(new Date(y ?? NaN, (m ?? NaN) - 1, d ?? NaN))) return 'sun';
   if (dow === 6) return 'sat';
   return 'weekday';
 }
 
 // 直近だけ「今日/明日/明後日」
-function relativeLabel(iso, today) {
-  const diff = Math.round((toUtcDate(iso) - toUtcDate(today)) / 86400000);
+function relativeLabel(iso: string, today: string): string | null {
+  const diff = Math.round((toUtcDate(iso).getTime() - toUtcDate(today).getTime()) / 86400000);
   return ['今日', '明日', '明後日'][diff] || null;
 }
 
-const shortDate = (iso) => {
+const shortDate = (iso: string): string => {
   const [, m, d] = iso.split('-').map(Number);
   return `${m}/${d}`;
 };
-const dowOf = (iso) => DOW_JA[toUtcDate(iso).getUTCDay()];
+const dowOf = (iso: string): string | undefined => DOW_JA[toUtcDate(iso).getUTCDay()];
 
-function text(str, extra = {}) {
+function text(str: unknown, extra: TextExtra = {}): FlexText {
   return { type: 'text', text: String(str), ...extra };
 }
-function span(str, extra = {}) {
+function span(str: unknown, extra: SpanExtra = {}): Span {
   return { type: 'span', text: String(str), ...extra };
 }
 
 // JSTの現在時刻を "HH:MM" で
-export function jstNowHHMM(now = new Date()) {
+export function jstNowHHMM(now: Date = new Date()): string {
   return new Date(now.getTime() + 9 * 60 * 60 * 1000).toISOString().slice(11, 16);
 }
 
 // 終了済みか(当日で終了時刻を過ぎている、または過去の日付)。サイトは当日中は一覧に残すため
-export function isPast(r, today, nowHHMM) {
+export function isPast(r: { date?: string | null | undefined; end?: string | null | undefined }, today: string, nowHHMM: string): boolean {
   if (!r.date) return false;
   if (r.date < today) return true;
   return r.date === today && !!r.end && r.end <= nowHHMM;
 }
 
-export function bubbleBytes(bubble) {
+export function bubbleBytes(bubble: unknown): number {
   return new TextEncoder().encode(JSON.stringify(bubble)).length;
 }
 
@@ -136,7 +163,7 @@ const TILE_WIDTH = '58px';
 // 左の日付タイル: 「9/6」を大きく、その下に曜日。
 // span 1テキスト + 改行で軽くする案は、実機(文字サイズ大)で「9/1」「8」に折れたため 2 テキストに戻した。
 // 日付は shrink-to-fit で幅に収める(折り返しも省略記号も出さない)
-function dateTile(iso, past) {
+function dateTile(iso: string | null | undefined, past: boolean): FlexBox {
   const colors = !iso ? TILE_COLORS.weekday : past ? TILE_COLORS.past : TILE_COLORS[dayKind(iso)];
   return {
     type: 'box',
@@ -155,20 +182,21 @@ function dateTile(iso, past) {
 
 // 「時間(太字) / 公園名 + 補足(今日/明日/終了)」の span 1テキスト。
 // テニスベアの行は「時間 / 🐻 イベント名 / コート名 + 補足」(§15.4。主催の印は付けない)
-// 同じ枠をテニスベアでも募集している行(format.js の mergeSameSlot が tbTitle を添える)は
+// 同じ枠をテニスベアでも募集している行(format.ts の mergeSameSlot が tbTitle を添える)は
 // 「時間 / 公園名 + 補足 / 🐻 イベント名」。キャンセルボタンは都の予約なので付いたまま
-// フェーズ6: weather.js が r.weather を付けていれば、いちばん下に「☀️ 27℃ ☂ 30%」の行
-function detailText(r, { past, rel }) {
+// フェーズ6: weather.ts が r.weather を付けていれば、いちばん下に「☀️ 27℃ ☂ 30%」の行
+function detailText(r: Row, { past, rel }: { past: boolean; rel: string | null }): FlexBox | FlexText {
   const main = past ? COLOR_PAST : COLOR_TEXT;
   const sub = past ? COLOR_PAST : COLOR_SUB;
   const time = r.start && r.end ? `${formatTime(r.start)} - ${formatTime(r.end)}` : r.start ? `${formatTime(r.start)} -` : '時間不明';
-  const spans = [span(time, { size: 'md', weight: 'bold', color: main })];
-  const relSpan = () => {
+  const timeSpan = span(time, { size: 'md', weight: 'bold', color: main });
+  const spans = [timeSpan];
+  const relSpan = (): void => {
     if (rel) spans.push(span(`  ${rel}`, { size: 'xs', weight: 'bold', color: past ? COLOR_PAST : COLOR_SOON }));
   };
   // 都の予約とまとめた行(tbTitle)の参加状態(キャンセル待ちなど)。右端はキャンセルピルが使うので、🐻 イベント名の右に文字で
   // (テニスベアだけの行は entry() が右端にラベル statusPill を置く)
-  const statusSpan = () => {
+  const statusSpan = (): void => {
     const st = tbStatusLabel(r);
     if (st) spans.push(span(`  ${st}`, { size: 'xs', weight: 'bold', color: past ? COLOR_PAST : isCallOffStatus(r) ? COLOR_CALLOFF_FG : COLOR_STATUS_FG }));
   };
@@ -190,8 +218,9 @@ function detailText(r, { past, rel }) {
   // 2 段目以降は従来どおり 1 つのテキスト(先頭の改行は落とす)
   const st = isTennisbear(r) ? tbStatusLabel(r) : '';
   if (st) {
-    const [timeSpan, ...rest] = spans;
-    if (rest.length) rest[0] = { ...rest[0], text: rest[0].text.replace(/^\n/, '') };
+    const [, ...rest] = spans; // 先頭は時間(timeSpan)
+    const head = rest[0];
+    if (head) rest[0] = { ...head, text: head.text.replace(/^\n/, '') };
     return {
       type: 'box',
       layout: 'vertical',
@@ -199,7 +228,7 @@ function detailText(r, { past, rel }) {
       margin: 'md',
       contents: [
         { type: 'box', layout: 'horizontal', alignItems: 'center', contents: [{ type: 'text', flex: 0, contents: [timeSpan] }, statusPill(r, st, past)] },
-        ...(rest.length ? [{ type: 'text', wrap: true, lineSpacing: '5px', margin: '5px', contents: rest }] : []),
+        ...(rest.length ? [{ type: 'text', wrap: true, lineSpacing: '5px', margin: '5px', contents: rest } satisfies FlexText] : []),
       ],
     };
   }
@@ -208,9 +237,9 @@ function detailText(r, { past, rel }) {
   return { type: 'text', flex: 1, margin: 'md', wrap: true, lineSpacing: '5px', contents: spans };
 }
 
-// 天気の span(フェーズ6)。weather.js が付けていなければ何も返さない。
+// 天気の span(フェーズ6)。weather.ts が付けていなければ何も返さない。
 // 降水確率が高いときだけ数字を赤くする(テニスは雨だと中止になるため、早く気づけるほど取消の猶予が残る)
-function weatherSpans(r, past) {
+function weatherSpans(r: { weather?: Weather | null } | null | undefined, past: boolean): Span[] {
   const w = r?.weather;
   if (!w) return [];
   const sub = past ? COLOR_PAST : COLOR_SUB;
@@ -224,8 +253,8 @@ function weatherSpans(r, past) {
   return out;
 }
 
-// 右端の「キャンセル」ピル(postback)。data は cancel-token.js の署名付きトークン
-function cancelPill(r, data) {
+// 右端の「キャンセル」ピル(postback)。data は cancel-token.ts の署名付きトークン
+function cancelPill(r: { date: string; start: string | null | undefined; facility: string | null | undefined }, data: string): FlexBox {
   return {
     type: 'box',
     layout: 'vertical',
@@ -251,7 +280,7 @@ function cancelPill(r, data) {
 // 参加状態ラベル(テニスベアの行。時間の右。キャンセルピルと同じ形で、押せない)。文言は API のまま(例「キャンセル待ち」)。
 // オレンジ = キャンセル待ち・承認待ちなど「まだ参加できるか決まっていない」、濃いグレー = 中止、終了済みの行は薄いグレー。
 // 見た目を揃えるためパディングと文字サイズはキャンセルピルと同じ
-function statusPill(r, label, past) {
+function statusPill(r: Row, label: string, past: boolean): FlexBox {
   const [bg, fg] = past ? [COLOR_STATUS_PAST_BG, COLOR_PAST] : isCallOffStatus(r) ? [COLOR_CALLOFF_BG, COLOR_CALLOFF_FG] : [COLOR_STATUS_BG, COLOR_STATUS_FG];
   return {
     type: 'box',
@@ -268,7 +297,7 @@ function statusPill(r, label, past) {
 // 1 予定ぶん: 時間 / 公園名 + 補足 [キャンセル](日付タイルは持たない。同じ日の予定と 1 つのタイルを共有する。
 // 縦の間隔は dayRow 側の行が持つ)
 // 終了済み(当日で時間を過ぎたもの)は文字をグレーにして「終了」を添え、ボタンは付けない
-function entry(r, today, nowHHMM) {
+function entry(r: Row, today: string, nowHHMM: string): FlexBox {
   const past = isPast(r, today, nowHHMM);
   const rel = past ? '終了' : r.date ? relativeLabel(r.date, today) : null;
   const detail = detailText(r, { past, rel });
@@ -276,17 +305,17 @@ function entry(r, today, nowHHMM) {
   // テニスベアだけの行にしか付けておらず、主催イベントの行をタップしても何も起きなかった)。
   // 右端のキャンセルピルと取り合わないよう、行全体ではなく文字の部分にだけ付ける
   if (!isTennisbear(r) && r.tbId) detail.action = { type: 'uri', label: '詳細', uri: EVENT_INFO_URL(r.tbId) };
-  const contents = [detail];
+  const contents: FlexComponent[] = [detail];
   // テニスベアの行にはキャンセルボタンを付けない(表示のみ。§15.2)。参加状態(キャンセル待ちなど)のラベルは detailText が時間の右に置く
-  if (!past && !isTennisbear(r) && r.cancelData && r.date && r.start) contents.push(cancelPill(r, r.cancelData));
+  if (!past && !isTennisbear(r) && r.cancelData && r.date && r.start) contents.push(cancelPill({ date: r.date, start: r.start, facility: r.facility }, r.cancelData));
   // テニスベアの行は、行全体をタップするとイベント詳細ページが開く(2026-09-26。「いべんと」の行と同じ uri アクション)。
   // 終了済みの行も開ける(ページ自体は残っている)。ID が無い行(整形に失敗したもの)には付けない
-  const action = isTennisbear(r) && r.id ? { action: { type: 'uri', label: '詳細', uri: EVENT_INFO_URL(r.id) } } : {};
+  const action: { action?: Action } = isTennisbear(r) && r.id ? { action: { type: 'uri', label: '詳細', uri: EVENT_INFO_URL(r.id) } } : {};
   return { type: 'box', layout: 'horizontal', alignItems: 'center', ...action, contents };
 }
 
 // タイルと同じ幅の見えない箱。同じ日の 2 件目以降の左に置いて、時間の開始位置を 1 件目と揃える
-const tileSpacer = () => ({ type: 'box', layout: 'vertical', flex: 0, width: TILE_WIDTH, contents: [{ type: 'filler' }] });
+const tileSpacer = (): FlexBox => ({ type: 'box', layout: 'vertical', flex: 0, width: TILE_WIDTH, contents: [{ type: 'filler' }] });
 
 // 1 日 = 1 行のまとまり: [日付タイル] その日の予定を時間順に縦に並べる(1 件ならこれまでと同じ見え方)。
 // タイルはその日の予定が全部終了していればグレー。日付の無い予定は 1 件ずつ別の行にする。
@@ -294,24 +323,24 @@ const tileSpacer = () => ({ type: 'box', layout: 'vertical', flex: 0, width: TIL
 // タイルは「その日の 1 件目」とだけ横並びにして、上端を時間の行に揃える(2026-09-18 実機で本人指摘)。
 // 縦中央に置くとタイルが下にずれて 1 件目と線が合わない(予定が 1 件でも、天気の段が増えてズレる)。
 // 2 件目以降はタイルと同じ幅の空き箱を左に置いて、時間の位置を 1 件目に揃える
-function dayRow(group, today, nowHHMM) {
+function dayRow(group: Row[], today: string, nowHHMM: string): FlexBox {
   const allPast = group.every((r) => isPast(r, today, nowHHMM));
-  const rows = group.map((r, i) => ({
+  const rows = group.map((r, i): FlexBox => ({
     type: 'box',
     layout: 'horizontal',
     alignItems: 'flex-start',
     ...(i > 0 ? { margin: 'xl' } : {}),
-    contents: [i === 0 ? dateTile(group[0].date, allPast) : tileSpacer(), entry(r, today, nowHHMM)],
+    contents: [i === 0 ? dateTile(r.date, allPast) : tileSpacer(), entry(r, today, nowHHMM)], // i === 0 の r は group の先頭
   }));
   return { type: 'box', layout: 'vertical', margin: 'xl', contents: rows };
 }
 
 // 日付・開始時刻の昇順に並んだ予定を、同じ日付ごとにまとめる(日付が無いものは 1 件ずつ)
-export function groupByDate(rows) {
-  const groups = [];
+export function groupByDate<T extends { date?: string | null | undefined }>(rows: T[]): T[][] {
+  const groups: T[][] = [];
   for (const r of rows) {
     const last = groups[groups.length - 1];
-    if (r.date && last && last[0].date === r.date) last.push(r);
+    if (r.date && last && last[0]?.date === r.date) last.push(r);
     else groups.push([r]);
   }
   return groups;
@@ -320,8 +349,8 @@ export function groupByDate(rows) {
 // 帯: 題(19px・太字・白。長い題は縮めて 1 行に収める)+ 右に補足。
 // 帯の色は「してほしいこと」で決める(2026-11-10。緑: 良い知らせ / 琥珀: 期限つきで対応が要る / 濃紺: 読むだけ / 灰: うまくいかなかった)。
 // deadline: 右の補足が期限(「10分以内」)のときは 14px・太字・白で目立たせる。件数などは 13px の薄い白
-function header(title, right, bg, { deadline = false } = {}) {
-  const rightStyle = deadline ? { color: '#FFFFFF', size: 'sm', weight: 'bold' } : { color: '#E5E7EB', size: 'xs' };
+function header(title: string, right: string | null, bg: string, { deadline = false }: { deadline?: boolean } = {}): FlexBox {
+  const rightStyle: TextExtra = deadline ? { color: '#FFFFFF', size: 'sm', weight: 'bold' } : { color: '#E5E7EB', size: 'xs' };
   return {
     type: 'box',
     layout: 'horizontal',
@@ -337,16 +366,16 @@ function header(title, right, bg, { deadline = false } = {}) {
 }
 
 // 文字色を濃色で決め打ちしているため、背景もダークモードに依存しないよう白を明示
-function body(contents, extra = {}) {
+function body(contents: FlexComponent[], extra: BoxExtra = {}): FlexBox {
   return { type: 'box', layout: 'vertical', paddingAll: '16px', paddingTop: '4px', backgroundColor: '#FFFFFF', contents, ...extra };
 }
 
 // プッシュ通知バナーに出る要約(必須項目。上限400字)。テニスベアの予定も件数に含め、先頭なら 🐻 イベント名で
-function buildAltText(people, total) {
+function buildAltText(people: PersonResult[], total: number): string {
   const first = people.find((p) => mergedRows(p).length > 0);
   let head = '';
-  if (first) {
-    const r = mergedRows(first)[0];
+  const r = first ? mergedRows(first)[0] : undefined;
+  if (first && r) {
     const date = r.date ? `${shortDate(r.date)}(${dowOf(r.date)})` : '';
     const what = isTennisbear(r) ? `🐻 ${r.title}` : r.facility;
     head = `: ${first.label} ${date} ${formatTime(r.start)}-${formatTime(r.end)} ${what}`;
@@ -357,15 +386,15 @@ function buildAltText(people, total) {
 
 // people: [{ label, reservations: [...] } | { label, error }]
 //   reservations の各要素に cancelData(署名付き postback data)があれば、その行に「キャンセル」ピルを付ける
-//   各人に tennisbear: { events } | { error } が添えられていれば、テニスベアの予定を同じカードに混ぜる(§15。index.js の mergeTennisbear)
-// 前提: 少なくとも1人は何か表示できる(全員失敗・全員0件はテキストで返す。index.js 参照)
+//   各人に tennisbear: { events } | { error } が添えられていれば、テニスベアの予定を同じカードに混ぜる(§15。index.ts の mergeTennisbear)
+// 前提: 少なくとも1人は何か表示できる(全員失敗・全員0件はテキストで返す。index.ts 参照)
 // 戻り値の contents は、人が 2 人以上ならカルーセル(1 人 1 枚)、1 人ならそのバブル
-export function buildReservationFlex(people, { today = jstTodayIso(), nowHHMM = jstNowHHMM() } = {}) {
+export function buildReservationFlex(people: PersonResult[], { today = jstTodayIso(), nowHHMM = jstNowHHMM() }: { today?: string | undefined; nowHHMM?: string | undefined } = {}): FlexMessage {
   const total = people.reduce((n, p) => n + mergedRows(p).length, 0);
 
   // 1 人分のカード。maxRows を超える分は「…ほかN件」
-  const personBubble = (p, maxRows) => {
-    const rows = [];
+  const personBubble = (p: PersonResult, maxRows: number): FlexBubble => {
+    const rows: FlexComponent[] = [];
     const merged = mergedRows(p);
     let right = '';
     let bg = COLOR_HEADER_BG;
@@ -399,8 +428,8 @@ export function buildReservationFlex(people, { today = jstTodayIso(), nowHHMM = 
     };
   };
 
-  const render = (maxRows) => people.map((p) => personBubble(p, maxRows));
-  const fits = (bubbles) => bubbles.every((b) => bubbleBytes(b) <= MAX_BUBBLE_BYTES) && bubbles.reduce((n, b) => n + bubbleBytes(b), 0) <= MAX_CAROUSEL_BYTES;
+  const render = (maxRows: number): FlexBubble[] => people.map((p) => personBubble(p, maxRows));
+  const fits = (list: FlexBubble[]): boolean => list.every((b) => bubbleBytes(b) <= MAX_BUBBLE_BYTES) && list.reduce((n, b) => n + bubbleBytes(b), 0) <= MAX_CAROUSEL_BYTES;
 
   // 30KB/50KB 制限: 収まるまで 1 人あたりの行数を減らす
   const most = Math.max(1, ...people.map((p) => mergedRows(p).length));
@@ -408,7 +437,8 @@ export function buildReservationFlex(people, { today = jstTodayIso(), nowHHMM = 
   let bubbles = render(rows);
   while (rows > 1 && !fits(bubbles)) bubbles = render(--rows);
 
-  const contents = bubbles.length === 1 ? bubbles[0] : { type: 'carousel', contents: bubbles };
+  const only = bubbles[0];
+  const contents: FlexBubble | FlexCarousel = bubbles.length === 1 && only ? only : { type: 'carousel', contents: bubbles };
   return { type: 'flex', altText: buildAltText(people, total), contents };
 }
 
@@ -417,8 +447,8 @@ export function buildReservationFlex(people, { today = jstTodayIso(), nowHHMM = 
 // 確認カード・結果カードは 1 件の予約についてのカードなので、予約結果(booking/src/result-flex.js)と同じ表にする
 // (2026-11-10 本人指定。それまでは日付タイル + 名前ラベルだった)。予約者・日時・公園は太字(大事な情報)。
 //   gone: 取り消した予約の行(薄い灰 + 打ち消し線)
-function tableRow(k, v, { strong = false, gone = false, first = false } = {}) {
-  const value = gone ? { color: COLOR_GONE, decoration: 'line-through' } : { color: COLOR_TEXT, ...(strong ? { weight: 'bold' } : {}) };
+function tableRow(k: string, v: string | null | undefined, { strong = false, gone = false, first = false }: { strong?: boolean; gone?: boolean; first?: boolean } = {}): FlexBox {
+  const value: TextExtra = gone ? { color: COLOR_GONE, decoration: 'line-through' } : { color: COLOR_TEXT, ...(strong ? { weight: 'bold' } : {}) };
   return {
     type: 'box',
     layout: 'horizontal',
@@ -426,23 +456,23 @@ function tableRow(k, v, { strong = false, gone = false, first = false } = {}) {
     contents: [text(k, { size: 'sm', color: COLOR_MUTED, flex: 2 }), text(v || '-', { size: 'sm', flex: 5, wrap: true, ...value })],
   };
 }
-const dateTimeText = (r) => `${r.date ? `${shortDate(r.date)}(${dowOf(r.date)})` : ''} ${formatTime(r.start)}-${formatTime(r.end)}`.trim();
+const dateTimeText = (r: ReservationLike): string => `${r.date ? `${shortDate(r.date)}(${dowOf(r.date)})` : ''} ${formatTime(r.start)}-${formatTime(r.end)}`.trim();
 // 予約者・日時・公園・予約番号 の 4 行
-const reservationRows = (label, r, { gone = false, first = false } = {}) => [
+const reservationRows = (label: string, r: ReservationLike, { gone = false, first = false }: { gone?: boolean; first?: boolean } = {}): FlexBox[] => [
   tableRow('予約者', label, { strong: true, first }),
   tableRow('日時', dateTimeText(r), { strong: true, gone }),
   tableRow('公園', r.facility, { strong: true, gone }),
   tableRow('予約番号', r.id),
 ];
-const tableBody = (contents) => body(contents, { paddingTop: '12px' });
+const tableBody = (contents: FlexComponent[]): FlexBox => body(contents, { paddingTop: '12px' });
 
-const reservationText = (label, r) =>
+const reservationText = (label: string, r: ReservationLike): string =>
   `${label} ${r.date ? `${shortDate(r.date)}(${dowOf(r.date)})` : ''} ${formatTime(r.start)}-${formatTime(r.end)} ${r.facility}`.replace(/\s+/g, ' ').trim();
 
 // 確認カード: 「この予約をキャンセルしますか？」+ 対象の表 + (該当時)ペナルティ警告 + [はい、キャンセルする][いいえ]
 //   yesData: kind='y' の署名付きトークン(10分)。noData: 「いいえ」の postback data
-export function buildCancelConfirmFlex({ label, reservation: r, penalty = false, penaltyDay = 3, yesData, noData }) {
-  const contents = [text('この予約をキャンセルしますか？', { size: 'md', weight: 'bold', color: COLOR_TEXT, wrap: true }), ...reservationRows(label, r)];
+export function buildCancelConfirmFlex({ label, reservation: r, penalty = false, penaltyDay = 3, yesData, noData }: { label: string; reservation: ReservationLike; penalty?: boolean | undefined; penaltyDay?: number | null | undefined; yesData: string; noData: string }): FlexMessage {
+  const contents: FlexComponent[] = [text('この予約をキャンセルしますか？', { size: 'md', weight: 'bold', color: COLOR_TEXT, wrap: true }), ...reservationRows(label, r)];
   if (penalty) {
     contents.push({
       type: 'box',
@@ -480,24 +510,27 @@ export function buildCancelConfirmFlex({ label, reservation: r, penalty = false,
 
 // 結果カード。ok=true: 緑「✅ キャンセルしました」+ 取り消した予約の表(日時と公園に打ち消し線)。ok=false: 灰「キャンセルできませんでした」
 //   nowText は使わなくなった(届いた時刻は LINE が表示する。2026-11-10)
-// 取消できなかったときの説明(status は site.js の cancelReservation の戻り値。not_sent は index.js が付ける)。
+// 取消できなかったときの説明(status は site.ts の cancelReservation の戻り値。not_sent は index.ts が付ける)。
 //   not_sent: ログイン〜一覧の途中で失敗 = 取消は送っていない
 //   unknown : 取消を送ったが返事が来なかった(一覧で確かめる時間も無かった)= 取消されている可能性がある
 //   failed  : 返事が完了画面ではなく、一覧でも消えたと確かめられなかった
 // 2026-11-24 23:41〜23:44 に 5 回とも同じ文言を返し、送っていない回と成否不明の回の区別がつかなかった反省
-const CANCEL_FAILED_LINES = {
+const CANCEL_FAILED_LINES: Record<string, string[]> = {
   not_sent: ['予約サイトが混んでいて、取消を送る前に時間切れになりました。', '取消はされていません。少し待って、もう一度「はい」を押してください。'],
   unknown: ['取消を送りましたが、予約サイトの返事が遅く、結果がわかりません。', '取消されている可能性があります。少し待って「よやく」で確かめてください。'],
 };
 const CANCEL_FAILED_DEFAULT = ['予約サイトで状態を確認してください。', '既にキャンセル済みの場合は一覧に表示されません。'];
 
-export function cancelFailedText(status) {
-  return `キャンセルできませんでした。${(CANCEL_FAILED_LINES[status] ?? CANCEL_FAILED_DEFAULT).join('')}`;
+// status に応じた説明の 2 行(知らない status・status なしは既定の文)
+const cancelFailedLines = (status: string | null | undefined): string[] => (status == null ? undefined : CANCEL_FAILED_LINES[status]) ?? CANCEL_FAILED_DEFAULT;
+
+export function cancelFailedText(status?: string | null): string {
+  return `キャンセルできませんでした。${cancelFailedLines(status).join('')}`;
 }
 
-export function buildCancelResultFlex({ ok, status, label, reservation: r }) {
-  const lines = CANCEL_FAILED_LINES[status] ?? CANCEL_FAILED_DEFAULT;
-  const contents = ok
+export function buildCancelResultFlex({ ok, status, label, reservation: r }: { ok: boolean; status?: string | null | undefined; label: string; reservation: ReservationLike }): FlexMessage {
+  const lines = cancelFailedLines(status);
+  const contents: FlexComponent[] = ok
     ? reservationRows(label, r, { gone: true, first: true })
     : lines.map((l, i) => text(l, { size: 'sm', color: COLOR_TEXT, wrap: true, ...(i === 0 ? { margin: 'lg' } : {}) }));
   return {
@@ -514,7 +547,7 @@ export function buildCancelResultFlex({ ok, status, label, reservation: r }) {
 
 // ---- フェーズ4 ペナルティ予告アラート ----
 //
-// 「今日 23:59 までにキャンセルすればペナルティが付かない」予約だけを並べたカード(src/penalty-alert.js から使う)。
+// 「今日 23:59 までにキャンセルすればペナルティが付かない」予約だけを並べたカード(src/penalty-alert.ts から使う)。
 // 一覧カードと違い人ごとに分けず、1 枚に A・B 混ぜて日付順に並べる(対象は普通 0〜2 件で、
 // カルーセルにすると横スワイプが必要になり、締切前に見落とすため)。
 //
@@ -531,23 +564,23 @@ export function buildCancelResultFlex({ ok, status, label, reservation: r }) {
 const ALERT_MAX_ROWS = 15;
 
 // 1 行: [日付タイル] 時間 / 公園名 + 予約者 [キャンセル]
-function penaltyRow(label, r) {
+function penaltyRow(label: string, r: ReservationLike): FlexBox {
   const spans = [
     span(r.start && r.end ? `${formatTime(r.start)} - ${formatTime(r.end)}` : '時間不明', { size: 'md', weight: 'bold', color: COLOR_TEXT }),
     span(`\n${r.facility || '施設不明'}`, { size: 'sm', color: COLOR_SUB }),
     span(`  ${label}`, { size: 'xs', weight: 'bold', color: COLOR_LABEL_FG }),
   ];
-  const contents = [dateTile(r.date, false), { type: 'text', flex: 1, margin: 'md', wrap: true, contents: spans }];
-  if (r.cancelData && r.date && r.start) contents.push(cancelPill(r, r.cancelData));
+  const contents: FlexComponent[] = [dateTile(r.date, false), { type: 'text', flex: 1, margin: 'md', wrap: true, contents: spans }];
+  if (r.cancelData && r.date && r.start) contents.push(cancelPill({ date: r.date, start: r.start, facility: r.facility }, r.cancelData));
   return { type: 'box', layout: 'horizontal', margin: 'lg', alignItems: 'center', contents };
 }
 
 // rows: [{ label, reservation }](日付・開始時刻の昇順で渡す)
 // kind: 'morning'(朝 9 時の予告)| 'deadline'(23:35 の最終確認)
 // failedLabels: 予約サイトから取得できなかった人の名前(いれば「確認できていません」の断り書きを出す)
-export function buildPenaltyAlertFlex({ rows, kind = 'morning', failedLabels = [] }) {
+export function buildPenaltyAlertFlex({ rows, kind = 'morning', failedLabels = [] }: { rows: PenaltyAlertRow[]; kind?: string | undefined; failedLabels?: string[] | undefined }): FlexMessage {
   const deadline = kind === 'deadline';
-  const contents = [
+  const contents: FlexComponent[] = [
     text(deadline ? 'まもなく期限です。今日 23:59 までならペナルティなしで取り消せます' : '今日 23:59 までなら、ペナルティなしで取り消せます', {
       size: 'sm',
       weight: 'bold',

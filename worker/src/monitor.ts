@@ -20,10 +20,100 @@
 //
 // 手元で試す: wrangler dev --test-scheduled → curl "http://localhost:8787/__scheduled?cron=0+*+*+*+*"
 // ============================================================
-import { pushText, pushMessages } from './line.js';
-import { withPushLog } from './push-log.js';
-import { buildQuotaWarnFlex, buildQuotaEndFlex, quotaWarnText, quotaEndText, quotaResumeLabel } from './quota-flex.js';
-import { autoStatus } from './auto.js';
+import { pushText, pushMessages } from './line.ts';
+import { withPushLog } from './push-log.ts';
+import { buildQuotaWarnFlex, buildQuotaEndFlex, quotaWarnText, quotaEndText, quotaResumeLabel } from './quota-flex.ts';
+import { autoStatus } from './auto.ts';
+import { errorMessage, errorName, errorStatus, isFlexMessage, isRecord, isUnknownArray, kvOf, parseJson, prop } from './guard.ts';
+import type { Env, Message, PushFn } from './types.ts';
+
+// 今月の LINE の通数(消費と上限)
+export interface LineQuota {
+  usage: number;
+  limit: number;
+}
+
+// 予約サーバーの確認の結果(probeBookingServer)
+export interface ProbeResult {
+  ok: boolean;
+  reason?: string;
+}
+
+// Pi の /auto/status のうち、監視が見る項目(auto.ts の autoStatus の戻り値をそのまま渡せる)
+export interface AutoProbe {
+  reachable?: boolean | undefined;
+  mode?: string | null | undefined;
+  lastSeenAt?: number | null | undefined;
+  startedAt?: number | null | undefined;
+  consecutiveFailures?: number | null | undefined;
+  warm?: { failures: number; launchFailures?: number | null | undefined } | null | undefined;
+}
+
+// 自動予約が働いていない理由(autoIssue の戻り値)
+export interface AutoIssue {
+  kind: 'stalled' | 'scrape_failing' | 'browser_failing';
+  text: string;
+}
+
+// 送る知らせ 1 件。送れなかったぶんは KV に持ち越す。flex は KV から読み戻した値のこともあるので、送る直前に形を確かめる
+interface PendingMessage {
+  at: number; // 知らせを作った時刻(ms)
+  text: string;
+  flex?: unknown;
+}
+
+// 監視の状態(KV monitor_state)
+interface MonitorState {
+  fails: number; // 予約サーバーに連続で繋がらなかった回数
+  alerted: boolean; // 繋がらないことを知らせたか
+  since: number | null; // 繋がらなくなった時刻(ms)
+  autoAlerted: boolean; // 自動予約が働いていないことを知らせたか
+  quotaWarnedMonth: string | null; // 通数の ⚠️ を送った月('YYYY-MM')
+  quotaEndedMonth: string | null; // 「今月の通知はここまで」を送った月
+  pending?: PendingMessage[]; // 送れずに持ち越した知らせ
+}
+
+export interface MonitorResult {
+  ok: boolean;
+  fails: number;
+  notified: 'down' | 'up' | null;
+  autoNotified: AutoIssue['kind'] | 'resumed' | null;
+  quotaNotified: number | null;
+  sent: number;
+  pending: number;
+  saved: boolean;
+}
+
+export interface MonitorOptions {
+  now?: number | undefined;
+  probe?: ((env: Env) => Promise<ProbeResult>) | undefined;
+  status?: ((env: Env, now: number) => Promise<AutoProbe>) | undefined;
+  quota?: ((accessToken: string | undefined) => Promise<number | LineQuota>) | undefined;
+  push?: PushFn<string> | undefined;
+  pushCard?: PushFn<Message[]> | undefined;
+}
+
+// 持ち越した知らせとして読める形か(文面と時刻があるもの)
+function isPendingMessage(m: unknown): m is PendingMessage {
+  return isRecord(m) && typeof m.text === 'string' && typeof m.at === 'number';
+}
+
+// KV から読んだ監視の状態を、型の付いた形にする。このファイルが書いた形でない項目は「無い」ものとして扱う
+// (数でない fails は JavaScript の数値変換と同じに読む)。
+// null は例外(JavaScript のときも項目を読めず例外になっていた)。数値・文字・配列は「項目が何も無い」のと同じ扱い(これも前と同じ。監視を止めない)
+function readState(raw: unknown): MonitorState & { rawPending: unknown } {
+  if (raw === null) throw new TypeError('KV の監視の状態(monitor_state)が null です');
+  const v = isRecord(raw) ? raw : {};
+  return {
+    fails: Number(v.fails),
+    alerted: v.alerted === true,
+    since: typeof v.since === 'number' ? v.since : null,
+    autoAlerted: v.autoAlerted === true,
+    quotaWarnedMonth: typeof v.quotaWarnedMonth === 'string' && v.quotaWarnedMonth ? v.quotaWarnedMonth : null,
+    quotaEndedMonth: typeof v.quotaEndedMonth === 'string' && v.quotaEndedMonth ? v.quotaEndedMonth : null,
+    rawPending: v.pending,
+  };
+}
 
 // LINE の通数の見張り(2026-11-01〜)。無料枠は月 200 通(グループ宛は 1 回で 2 通)。超えると月末まで push が全部 429 で止まり、
 // 空き通知も結果カードも黙って届かなくなる。今月の消費が上限の QUOTA_WARN_MARGIN 通手前に達したら、その月に 1 回だけ ⚠️ を送る(送った月を monitor_state に控える)。
@@ -42,50 +132,51 @@ const LINE_QUOTA_URL = 'https://api.line.me/v2/bot/message/quota/consumption';
 const LINE_QUOTA_LIMIT_URL = 'https://api.line.me/v2/bot/message/quota';
 
 // 今月の消費通数(LINE の月内の集計は UTC だが、1 日 9:00 JST の切り替わり以外は気にしなくてよい)
-export async function fetchLineQuotaUsage(accessToken) {
+export async function fetchLineQuotaUsage(accessToken: string | undefined): Promise<number> {
   const res = await fetch(LINE_QUOTA_URL, { headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(10000) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const j = await res.json();
-  if (typeof j.totalUsage !== 'number') throw new Error('totalUsage がありません');
-  return j.totalUsage;
+  const totalUsage = prop(await res.json(), 'totalUsage');
+  if (typeof totalUsage !== 'number') throw new Error('totalUsage がありません');
+  return totalUsage;
 }
 
 // 今月の上限({ type: 'limited', value: 200 }。上限なしのプランは { type: 'none' } → Infinity)
-export async function fetchLineQuotaLimit(accessToken) {
+export async function fetchLineQuotaLimit(accessToken: string | undefined): Promise<number> {
   const res = await fetch(LINE_QUOTA_LIMIT_URL, { headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(10000) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const j = await res.json();
-  if (j.type === 'none') return Infinity;
-  if (typeof j.value !== 'number') throw new Error('value がありません');
-  return j.value;
+  const j: unknown = await res.json();
+  if (prop(j, 'type') === 'none') return Infinity;
+  const value = prop(j, 'value');
+  if (typeof value !== 'number') throw new Error('value がありません');
+  return value;
 }
 
 // 消費と上限をまとめて読む。消費が読めなければ例外(今回は見ない)。上限だけ読めないときは QUOTA_LIMIT として続ける
-export async function fetchLineQuota(accessToken) {
+export async function fetchLineQuota(accessToken: string | undefined): Promise<LineQuota> {
   const [usage, limit] = await Promise.all([
     fetchLineQuotaUsage(accessToken),
-    fetchLineQuotaLimit(accessToken).catch((e) => {
-      console.log(`[monitor] LINE の通数の上限を読めませんでした(${QUOTA_LIMIT} 通として見ます): ${e.message}`);
+    fetchLineQuotaLimit(accessToken).catch((e: unknown) => {
+      console.log(`[monitor] LINE の通数の上限を読めませんでした(${QUOTA_LIMIT} 通として見ます): ${errorMessage(e)}`);
       return QUOTA_LIMIT;
     }),
   ]);
   return { usage, limit };
 }
 
-const KV_URL_KEY = 'booking_url'; // booking.js と同じキー
+const KV_URL_KEY = 'booking_url'; // booking.ts と同じキー
 const KV_STATE_KEY = 'monitor_state';
-const KV_NOTIFY_SWITCH_KEY = 'notify_switch'; // auto.js の KV_NOTIFY_SWITCH と同じキー
+const KV_NOTIFY_SWITCH_KEY = 'notify_switch'; // auto.ts の KV_NOTIFY_SWITCH と同じキー
 // 何回連続で失敗したら知らせるか(1 時間間隔なので初回。一時的な切断は probe 内の再試行で吸収する)
 export const ALERT_AFTER_FAILS = 1;
 const WARMUP_TIMEOUT_MS = 8000;
 export const PROBE_ATTEMPTS = 4;
 const PROBE_RETRY_MS = 20000;
 
-const jst = (ms) => new Date(ms + 9 * 3600 * 1000).toISOString().slice(5, 16).replace('T', ' ').replace(/^0/, '').replace('-', '/');
+const jst = (ms: number): string => new Date(ms + 9 * 3600 * 1000).toISOString().slice(5, 16).replace('T', ' ').replace(/^0/, '').replace('-', '/');
 
 // 1 回分の確認。戻り値: { ok, reason }
-export async function probeBookingServer(env, { attempts = PROBE_ATTEMPTS, retryMs = PROBE_RETRY_MS } = {}) {
-  const registered = await env.BOOKING_KV.get(KV_URL_KEY);
+export async function probeBookingServer(env: Env, { attempts = PROBE_ATTEMPTS, retryMs = PROBE_RETRY_MS }: { attempts?: number | undefined; retryMs?: number | undefined } = {}): Promise<ProbeResult> {
+  const registered = await kvOf(env).get(KV_URL_KEY);
   if (!registered) return { ok: false, reason: 'Pi からの登録がありません(Pi・Docker・回線のどれかが止まっている可能性)' };
   let reason = '';
   for (let n = 1; n <= attempts; n++) {
@@ -94,7 +185,7 @@ export async function probeBookingServer(env, { attempts = PROBE_ATTEMPTS, retry
       if (res.ok) return { ok: true };
       reason = `トンネル越しの応答が HTTP ${res.status}`;
     } catch (e) {
-      reason = `トンネル越しに届きません(${e.name === 'TimeoutError' ? 'タイムアウト' : e.message})`;
+      reason = `トンネル越しに届きません(${errorName(e) === 'TimeoutError' ? 'タイムアウト' : errorMessage(e)})`;
     }
     if (n < attempts) await new Promise((r) => setTimeout(r, retryMs));
   }
@@ -116,7 +207,7 @@ export const AUTO_FAIL_ALERT_AFTER = 6;
 export const AUTO_WARM_ALERT_AFTER = 3;
 
 // /auto/status の結果から「自動予約が働いていない理由」を 1 つ返す(無ければ null)
-export function autoIssue(auto, now) {
+export function autoIssue(auto: AutoProbe, now: number): AutoIssue | null {
   if (!auto.reachable) return null;
   const justStarted = auto.startedAt != null && now - auto.startedAt < AUTO_STALL_MS;
   if (auto.mode === 'on' && !justStarted && (auto.lastSeenAt == null || now - auto.lastSeenAt > AUTO_STALL_MS)) {
@@ -139,26 +230,27 @@ const PENDING_MAX_AGE_MS = 24 * 3600 * 1000;
 const PENDING_MAX = 5;
 
 // 「約90分」「約11時間」
-const humanDuration = (ms) => {
+const humanDuration = (ms: number): string => {
   const m = Math.max(0, Math.round(ms / 60000));
   return m < 120 ? `約${m}分` : `約${Math.round(m / 60)}時間`;
 };
 
 // 確認して状態を更新し、必要なら LINE に知らせる。
 // 戻り値: { ok, fails, notified: 'down'|'up'|null, autoNotified: 'stalled'|'scrape_failing'|'browser_failing'|'resumed'|null, quotaNotified: number|null, sent, pending, saved }
-export async function runMonitor(env, { now = Date.now(), probe = probeBookingServer, status = autoStatus, quota = fetchLineQuota, push = pushText, pushCard = pushMessages } = {}) {
-  // 送った push は種類つきで KV に控える(src/push-log.js。通数の内訳を数えるため)
+export async function runMonitor(env: Env, { now = Date.now(), probe = probeBookingServer, status = autoStatus, quota = fetchLineQuota, push = pushText, pushCard = pushMessages }: MonitorOptions = {}): Promise<MonitorResult> {
+  const kv = kvOf(env);
+  // 送った push は種類つきで KV に控える(src/push-log.ts。通数の内訳を数えるため)
   push = withPushLog(env, 'monitor', push);
   pushCard = withPushLog(env, 'monitor', pushCard);
-  const prev = JSON.parse((await env.BOOKING_KV.get(KV_STATE_KEY)) || '{"fails":0,"alerted":false,"since":null}');
+  const prev = readState(parseJson((await kv.get(KV_STATE_KEY)) || '{"fails":0,"alerted":false,"since":null}'));
   const { ok, reason } = await probe(env);
   const carry = { autoAlerted: prev.autoAlerted || false, quotaWarnedMonth: prev.quotaWarnedMonth || null, quotaEndedMonth: prev.quotaEndedMonth || null };
-  const next = ok ? { fails: 0, alerted: false, since: null, ...carry } : { fails: prev.fails + 1, alerted: prev.alerted, since: prev.since ?? now, ...carry };
-  let notified = null;
-  let autoNotified = null;
-  let quotaNotified = null;
+  const next: MonitorState = ok ? { fails: 0, alerted: false, since: null, ...carry } : { fails: prev.fails + 1, alerted: prev.alerted, since: prev.since ?? now, ...carry };
+  let notified: MonitorResult['notified'] = null;
+  let autoNotified: MonitorResult['autoNotified'] = null;
+  let quotaNotified: number | null = null;
   // 前回送れなかったぶんを先に積む(古すぎるものは捨てる)
-  const queue = (Array.isArray(prev.pending) ? prev.pending : []).filter((m) => m && typeof m.text === 'string' && typeof m.at === 'number' && now - m.at < PENDING_MAX_AGE_MS);
+  const queue: PendingMessage[] = (isUnknownArray(prev.rawPending) ? prev.rawPending : []).filter(isPendingMessage).filter((m) => now - m.at < PENDING_MAX_AGE_MS);
 
   // 自動予約の見張り(予約サーバーが応答しているときだけ判定する。サーバーごと落ちていれば上の ⚠️ で分かる)
   if (ok) {
@@ -193,19 +285,19 @@ export async function runMonitor(env, { now = Date.now(), probe = probeBookingSe
       // 空き通知カードをもう止めているなら、スイッチのボタンは出さない(KV notify_switch。無ければ ON)
       let notifyOn = true;
       try {
-        notifyOn = JSON.parse((await env.BOOKING_KV.get(KV_NOTIFY_SWITCH_KEY)) || 'null')?.enabled !== false;
+        notifyOn = prop(parseJson((await kv.get(KV_NOTIFY_SWITCH_KEY)) || 'null'), 'enabled') !== false;
       } catch {}
       const card = { usage, limit, resume: quotaResumeLabel(now), notifyOn };
       queue.push({ at: now, text: quotaWarnText(card), flex: buildQuotaWarnFlex(card) });
     }
   } catch (e) {
-    console.log(`[monitor] LINE の通数を読めませんでした(今回は見ない): ${e.message}`);
+    console.log(`[monitor] LINE の通数を読めませんでした(今回は見ない): ${errorMessage(e)}`);
   }
 
   if (!ok && !prev.alerted && next.fails >= ALERT_AFTER_FAILS) {
     next.alerted = true;
     notified = 'down';
-    queue.push({ at: now, text: `⚠️ 自宅の予約サーバーに ${jst(next.since)} から繋がりません\n${reason}\n通知の「予約」ボタンは使えないので、必要なら予約サイトで手動で。復帰したらお知らせします` });
+    queue.push({ at: now, text: `⚠️ 自宅の予約サーバーに ${jst(next.since ?? now)} から繋がりません\n${reason}\n通知の「予約」ボタンは使えないので、必要なら予約サイトで手動で。復帰したらお知らせします` });
   } else if (ok && prev.alerted) {
     notified = 'up';
     // 停止時間は「復帰に気づいた今」で確定させる。送信が遅れても水増しされないよう、文面はここで作る
@@ -215,19 +307,20 @@ export async function runMonitor(env, { now = Date.now(), probe = probeBookingSe
 
   // ① 先に保存する。保存できなければ今回は送らない(送ったのに記録が残らず連投する事故を防ぐ)。
   //    KV が書けるようになった回に、溜めておいた知らせがまとめて出る
-  next.pending = queue.slice(-PENDING_MAX);
+  const pending = queue.slice(-PENDING_MAX);
+  next.pending = pending;
   try {
-    await env.BOOKING_KV.put(KV_STATE_KEY, JSON.stringify(next));
+    await kv.put(KV_STATE_KEY, JSON.stringify(next));
   } catch (e) {
-    console.log(`[monitor] ${ok ? 'ok' : `down(${next.fails}回目): ${reason}`} / 状態を保存できず、知らせ ${next.pending.length} 件は次回に持ち越し: ${e.message}`);
-    return { ok, fails: next.fails, notified: null, autoNotified: null, quotaNotified: null, sent: 0, pending: next.pending.length, saved: false };
+    console.log(`[monitor] ${ok ? 'ok' : `down(${next.fails}回目): ${reason}`} / 状態を保存できず、知らせ ${pending.length} 件は次回に持ち越し: ${errorMessage(e)}`);
+    return { ok, fails: next.fails, notified: null, autoNotified: null, quotaNotified: null, sent: 0, pending: pending.length, saved: false };
   }
 
   // ② 送る。1 件でも失敗したら残りはまとめて持ち越す(通数上限や障害なら続けても同じ結果になる)
-  const remaining = [];
+  const remaining: PendingMessage[] = [];
   let sent = 0;
   let failure = '';
-  for (const m of next.pending) {
+  for (const m of pending) {
     if (remaining.length) {
       remaining.push(m);
       continue;
@@ -236,19 +329,20 @@ export async function runMonitor(env, { now = Date.now(), probe = probeBookingSe
     try {
       // カードがある知らせ(通数)はカードで。遅れて届くぶんと、形式の不備(400)で弾かれたときはテキストで
       let asCard = false;
-      if (m.flex && !late) {
+      // KV から読み戻したカードがカードの形でなければ、送らずにテキストで送る(これまでは LINE に弾かれてテキストになっていた)
+      if (isFlexMessage(m.flex) && !late) {
         try {
           await pushCard(env.LINE_CHANNEL_ACCESS_TOKEN, env.LINE_GROUP_ID, [m.flex]);
           asCard = true;
         } catch (e) {
-          if (e.status !== 400) throw e;
-          console.log(`[monitor] カードが弾かれたのでテキストで送ります: ${e.message}`);
+          if (errorStatus(e) !== 400) throw e;
+          console.log(`[monitor] カードが弾かれたのでテキストで送ります: ${errorMessage(e)}`);
         }
       }
       if (!asCard) await push(env.LINE_CHANNEL_ACCESS_TOKEN, env.LINE_GROUP_ID, `${m.text}${late}`);
       sent++;
     } catch (e) {
-      failure = e.message;
+      failure = errorMessage(e);
       remaining.push(m);
     }
   }
@@ -256,9 +350,9 @@ export async function runMonitor(env, { now = Date.now(), probe = probeBookingSe
     next.pending = remaining;
     // 送信済みの記録。ここだけ失敗すると同じ知らせが次回また届く(黙って消えるよりはまし)
     try {
-      await env.BOOKING_KV.put(KV_STATE_KEY, JSON.stringify(next));
+      await kv.put(KV_STATE_KEY, JSON.stringify(next));
     } catch (e) {
-      console.log(`[monitor] 送信済みの記録に失敗(同じ知らせが再送されることがあります): ${e.message}`);
+      console.log(`[monitor] 送信済みの記録に失敗(同じ知らせが再送されることがあります): ${errorMessage(e)}`);
     }
   }
 
@@ -267,5 +361,5 @@ export async function runMonitor(env, { now = Date.now(), probe = probeBookingSe
       `${notified ? ` → ${notified}` : ''}${autoNotified ? ` / 自動予約 ${autoNotified}` : ''}${quotaNotified != null ? ` / LINE 通数 ${quotaNotified}` : ''}` +
       `${sent ? ` / LINE に ${sent} 件送信` : ''}${remaining.length ? ` / ${remaining.length} 件は次回に再送(${failure})` : ''}`
   );
-  return { ok, fails: next.fails, notified, autoNotified, quotaNotified, sent, pending: next.pending.length, saved: true };
+  return { ok, fails: next.fails, notified, autoNotified, quotaNotified, sent, pending: (sent > 0 ? remaining : pending).length, saved: true };
 }

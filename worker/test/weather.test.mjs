@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { attachWeather, coordsOf, fetchForecasts, summarize, skyOf, POP_ALERT } from '../src/weather.js';
-import { formatReply, weatherText } from '../src/format.js';
-import { buildReservationFlex } from '../src/flex.js';
+import { attachWeather, coordsOf, fetchForecasts, summarize, skyOf, POP_ALERT } from '../src/weather.ts';
+import { formatReply, weatherText } from '../src/format.ts';
+import { buildReservationFlex } from '../src/flex.ts';
 
 // Open-Meteo の応答を組み立てる。hours は [["2026-09-22T19:00", 気温, 降水確率, WMOコード], ...]
 const mkSeries = (hours) => ({

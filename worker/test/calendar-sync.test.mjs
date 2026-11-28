@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {
   wantedFromSite, wantedFromTennisbear, eventBody, diffEvents, syncPerson, runCalendarSync, removeCalendarEvent, trackAuthFailure,
   calendarSyncEnabled, calendarSyncMode, configuredCalendars, toJstIso, jstMs, siteKey, tbKey, MAX_CALENDAR_CHANGES, KV_SYNC_STATE, ALERT_AFTER_MS, MSG_CALENDAR_ALERT, DESCRIPTION_FOOTER,
-} from '../src/calendar-sync.js';
-import { GcalError } from '../src/gcal.js';
-import { handleAuto } from '../src/auto.js';
+} from '../src/calendar-sync.ts';
+import { GcalError } from '../src/gcal.ts';
+import { handleAuto } from '../src/auto.ts';
 
 import { signRequest } from '../../lib/auto-client.ts';
 

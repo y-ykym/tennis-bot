@@ -4,7 +4,7 @@
 // 自宅 PC で動く予約支援サーバーは、Cloudflare Tunnel(quick tunnel)の URL が起動ごとに変わる。
 // そこで固定 URL のこの Worker を LINE の「予約」ボタンの宛先にし、PC が登録した現在の URL へ転送する。
 //
-//   (LINE postback 'book|<token>')   index.js から startBooking(): PC の /book を叩いて予約フローを開始し、結果コードを返す。ブラウザは開かない
+//   (LINE postback 'book|<token>')   index.ts から startBooking(): PC の /book を叩いて予約フローを開始し、結果コードを返す。ブラウザは開かない
 //   GET  /book                       **廃止(2026-09-25)**。かつては「URL を開いただけで予約開始」だったが、LINE のリンク先読みロボット
 //                                  (User-Agent line-poker)がトークに残っていた古い署名 URL を開いて勝手に予約が成立した(亀戸 9/30 13:00)。
 //                                  今のカードは全部 postback なので、この入口は案内画面(410)だけ返し、PC へは中継しない
@@ -25,8 +25,24 @@
 // トークンの形式は booking/src/token.js と同じ(base64url(JSON) . base64url(HMAC-SHA256))。ここでは Web Crypto で検証する。
 // ============================================================
 
-import { PARK_NAMES } from './courts.js';
-import { signAutoRequest } from './auto.js';
+import { PARK_NAMES } from './courts.ts';
+import { signAutoRequest } from './auto.ts';
+import { errorMessage, errorName, isFlexMessage, isObject, isRecord, kvOf, parseJson, prop, str } from './guard.ts';
+import type { Env, Reply } from './types.ts';
+
+// 予約ボタンのトークンの中身(署名は確かめてあるが、項目の型までは確かめていない)。
+// ふつうは { park: '1050', date: '2026-09-17', startHour: 15, people: 2, person: 'A', exp: <unix秒> }(booking/src/token.js)
+export type BookingPayload = Record<string, unknown>;
+
+// 予約開始の結果コード(下の「予約開始」の説明を参照)
+export type BookStatus = 'started' | 'already' | 'busy' | 'invalid' | 'offline' | 'error';
+export interface BookStartResult {
+  status: BookStatus;
+  payload?: BookingPayload; // トークンが無効(invalid)のときは無い
+}
+
+// 取消を Pi に頼んだ結果(下の relayCancelToPi の説明を参照)。done でも、返信の形が違えば reply は無い
+export type CancelRelayResult = { status: 'done'; reply?: Reply } | { status: 'pending' } | { status: 'lost' } | { status: 'offline' };
 
 const KV_KEY = 'booking_url';
 // PC(トンネル)へ中継するパス。これ以外(/webhook など)は触らない。/book は中継しない(下の handleBooking で 410 を返す)
@@ -41,7 +57,7 @@ const SITE_URL = 'https://kouen.sports.metro.tokyo.lg.jp/web/index.jsp';
 
 const enc = new TextEncoder();
 
-function b64uToBytes(s) {
+function b64uToBytes(s: string): Uint8Array {
   const b64 = s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4);
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
@@ -49,31 +65,31 @@ function b64uToBytes(s) {
   return out;
 }
 
-function bytesToB64u(bytes) {
+function bytesToB64u(bytes: Uint8Array): string {
   let bin = '';
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-async function hmac(secret, data) {
+async function hmac(secret: string, data: string): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(data)));
 }
 
-function equalBytes(a, b) {
+function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  for (let i = 0; i < a.length; i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
   return diff === 0;
 }
 
 // booking/src/token.js の verify と同じ判定
-export async function verifyBookingToken(token, secret, now = Date.now()) {
+export async function verifyBookingToken(token: unknown, secret: string | undefined, now: number = Date.now()): Promise<BookingPayload | null> {
   if (!secret || typeof token !== 'string') return null;
   const [body, sig] = token.split('.');
   if (!body || !sig) return null;
-  let expected;
-  let given;
+  let expected: Uint8Array;
+  let given: Uint8Array;
   try {
     expected = await hmac(secret, body);
     given = b64uToBytes(sig);
@@ -81,24 +97,25 @@ export async function verifyBookingToken(token, secret, now = Date.now()) {
     return null;
   }
   if (!equalBytes(expected, given)) return null;
-  let payload;
+  let payload: unknown;
   try {
-    payload = JSON.parse(new TextDecoder().decode(b64uToBytes(body)));
+    payload = parseJson(new TextDecoder().decode(b64uToBytes(body)));
   } catch {
     return null;
   }
-  if (!payload || typeof payload !== 'object') return null;
+  if (!isObject(payload)) return null;
   if (typeof payload.exp === 'number' && payload.exp * 1000 < now) return null;
   return payload;
 }
 
 // PC 側が URL 登録に付ける認証値(HMAC-SHA256(secret, url) を base64url)。server/register.mjs と同じ計算
-export async function registerAuth(secret, url) {
+export async function registerAuth(secret: string, url: string): Promise<string> {
   return bytesToB64u(await hmac(secret, url));
 }
 
-const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const html = (title, body, status = 200) =>
+const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = (t: string): string => String(t).replace(/[&<>"']/g, (c) => ESCAPES[c] ?? c);
+const html = (title: string, body: string, status: number = 200): Response =>
   new Response(
     `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title>
 <style>body{font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif;margin:0;background:#f4f6f8;color:#222}
@@ -110,7 +127,7 @@ a.btn{display:inline-block;margin-top:14px;padding:10px 16px;border-radius:8px;b
   );
 
 // このモジュールが扱うパスなら Response を返す。扱わないパスは null
-export async function handleBooking(request, env, ctx) {
+export async function handleBooking(request: Request, env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>): Promise<Response | null> {
   const url = new URL(request.url);
   const p = url.pathname;
   if (!PROXY_PATHS.has(p) && !['/book', '/booking/register', '/warmup', '/booking/status'].includes(p)) return null;
@@ -132,13 +149,14 @@ export async function handleBooking(request, env, ctx) {
   }
 
   if (p === '/booking/register' && request.method === 'POST') {
-    let body;
+    let body: unknown;
     try {
       body = await request.json();
     } catch {
       return new Response('bad request', { status: 400 });
     }
-    const target = typeof body?.url === 'string' ? body.url.replace(/\/$/, '') : '';
+    const given_url = prop(body, 'url');
+    const target = typeof given_url === 'string' ? given_url.replace(/\/$/, '') : '';
     if (!/^https:\/\/[a-z0-9.-]+\.trycloudflare\.com$/.test(target) && !/^https:\/\/[a-z0-9.-]+$/.test(target)) {
       return new Response('bad url', { status: 400 });
     }
@@ -172,14 +190,14 @@ export async function handleBooking(request, env, ctx) {
 
 // PC(トンネル越し)へ中継する。Cloudflare Tunnel の一時エラー(1033 = HTTP 530 など)は少し待ってやり直す。
 // WebSocket(noVNC)は Upgrade をそのまま渡し、返ってきた 101 応答を返せば双方向に流れる
-async function proxyToServer(request, target) {
+async function proxyToServer(request: Request, target: string): Promise<Response> {
   const headers = new Headers(request.headers);
   headers.delete('host');
   headers.delete('cf-connecting-ip');
   const isWs = (request.headers.get('upgrade') || '').toLowerCase() === 'websocket';
-  const init = { method: request.method, headers, redirect: 'manual' };
+  const init: RequestInit = { method: request.method, headers, redirect: 'manual' };
   if (!isWs && request.method !== 'GET' && request.method !== 'HEAD') init.body = request.body;
-  let last;
+  let last: Response | undefined;
   for (let n = 1; n <= PROXY_RETRIES; n++) {
     try {
       const res = await fetch(target, init);
@@ -188,7 +206,7 @@ async function proxyToServer(request, target) {
       if (!transient) return res;
       last = res;
     } catch (e) {
-      last = new Response(`中継に失敗: ${e.message}`, { status: 502 });
+      last = new Response(`中継に失敗: ${errorMessage(e)}`, { status: 502 });
     }
     if (n < PROXY_RETRIES) await new Promise((r) => setTimeout(r, PROXY_RETRY_MS));
   }
@@ -196,7 +214,7 @@ async function proxyToServer(request, target) {
   // 登録は消さない。以前はここで KV を消していたが、自宅回線の数秒の瞬断でも消えてしまい、
   // 直後の予約まで「繋がりません」になっていた(2026-09-13)。URL が本当に死んでいれば 5 分の TTL で自然に消え、
   // PC 側の registrar が生きていれば 2 分以内に新しい URL で上書きされる
-  if (isWs) return last;
+  if (isWs && last) return last; // last は必ず入っている(1 回以上試すため。&& last は型のため)
   return html(
     '予約サーバーに繋がりませんでした',
     '自宅の予約サーバーへの中継が一時的に失敗しました。数秒待ってから、ブラウザで再読み込みしてください(処理は裏で続いています)。',
@@ -216,13 +234,13 @@ async function proxyToServer(request, target) {
 //   error    … PC がそれ以外を返した
 export const BOOK_POSTBACK_PREFIX = 'book|';
 
-export async function startBooking(env, token) {
+export async function startBooking(env: Env, token: string): Promise<BookStartResult> {
   const payload = await verifyBookingToken(token, env.BOOKING_SIGNING_SECRET);
   if (!payload) return { status: 'invalid' };
-  const registered = await env.BOOKING_KV.get(KV_KEY);
+  const registered = await kvOf(env).get(KV_KEY);
   if (!registered) return { status: 'offline', payload };
   const target = `${registered}/book?token=${encodeURIComponent(token)}`;
-  let last = null;
+  let last: Response | null = null;
   for (let n = 1; n <= PROXY_RETRIES; n++) {
     try {
       last = await fetch(target, { method: 'GET', signal: AbortSignal.timeout(10000) });
@@ -236,17 +254,17 @@ export async function startBooking(env, token) {
     console.warn('予約開始の中継が全部失敗');
     return { status: 'offline', payload };
   }
-  const body = await last.json().catch(() => ({}));
+  const body: unknown = await last.json().catch(() => ({}));
   if (last.status === 202) return { status: 'started', payload };
-  if (last.status === 200 && body.status === 'already') return { status: 'already', payload };
+  if (last.status === 200 && prop(body, 'status') === 'already') return { status: 'already', payload };
   if (last.status === 409) return { status: 'busy', payload };
   if (last.status === 400 || last.status === 403) return { status: 'invalid', payload };
-  console.warn(`予約開始: PC が HTTP ${last.status} ${body.status || ''} を返した`);
+  console.warn(`予約開始: PC が HTTP ${last.status} ${str(prop(body, 'status') || '')} を返した`);
   return { status: 'error', payload };
 }
 
 // 予約ボタンへの返信文(postback の reply と、ブラウザ向け画面で共用)
-export const MSG_BOOK = {
+export const MSG_BOOK: Record<BookStatus, (who: string, slot: string) => string> = {
   started: (who, slot) => `🎾 受け付けました\n${who}: ${slot}\n自動で予約を進めています(1分ほど)。結果はこのグループにカードで届きます。ロボット確認が必要になったときもカードでお知らせします。`,
   already: (who, slot) => `この枠(${slot})は ${who} で既に予約が成立しています。「よやく」で確認してください`,
   busy: () => 'いま別の予約を処理中です。1〜2分待ってから、もう一度ボタンを押してください',
@@ -254,10 +272,19 @@ export const MSG_BOOK = {
   invalid: () => 'このボタンは期限切れか無効です。新しい通知のボタンから押してください',
   error: () => '予約サーバーがエラーを返しました。少し待ってもう一度押してください',
 };
-export function bookSlotText(p) {
-  const [y, m, d] = String(p.date).split('-').map(Number);
-  const dow = '日月火水木金土'[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
-  return `${m}/${d}(${dow}) ${p.startHour}:00-${Number(p.startHour) + 2}:00 ${PARK_NAMES[p.park] || p.park}`;
+export function bookSlotText(p: BookingPayload): string {
+  const [y, m, d] = str(p.date).split('-').map(Number);
+  // 欠けた部分は NaN として計算する(JavaScript が undefined を数値にしたときと同じ結果)
+  const dow = '日月火水木金土'[new Date(Date.UTC(y ?? NaN, (m ?? NaN) - 1, d ?? NaN)).getUTCDay()];
+  const park = str(p.park);
+  return `${m}/${d}(${dow}) ${str(p.startHour)}:00-${Number(p.startHour) + 2}:00 ${PARK_NAMES[park] || park}`;
+}
+
+// Pi から返ってきた返信の中身({ text, flex? })を確かめる。文面が無ければ使えない。カードの形が違えば文面だけを使う
+function readReply(v: unknown): Reply | undefined {
+  if (!isRecord(v) || typeof v.text !== 'string') return undefined;
+  if (v.flex === undefined || v.flex === null) return { text: v.text };
+  return isFlexMessage(v.flex) ? { text: v.text, flex: v.flex } : { text: v.text };
 }
 
 // ---- LINE の取消「はい」を Pi に頼む(2026-11-24) ----
@@ -267,19 +294,19 @@ export function bookSlotText(p) {
 //        | { status: 'offline' }(Pi に届いていない。呼び出し側がその場で取り消す)
 // Pi は同じ data の依頼をまとめる(「はい」の連打や、ここでのやり直しで二重に取り消さない)
 export const PI_CANCEL_WAIT_MS = 20000;
-export async function relayCancelToPi(env, data, { waitMs = PI_CANCEL_WAIT_MS, fetchFn = fetch } = {}) {
-  const registered = await env.BOOKING_KV.get(KV_KEY);
+export async function relayCancelToPi(env: Env, data: string, { waitMs = PI_CANCEL_WAIT_MS, fetchFn = fetch }: { waitMs?: number | undefined; fetchFn?: typeof fetch | undefined } = {}): Promise<CancelRelayResult> {
+  const registered = await kvOf(env).get(KV_KEY);
   if (!registered || !env.BOOKING_SIGNING_SECRET) return { status: 'offline' };
   const body = JSON.stringify({ data, waitMs });
   const started = Date.now();
   for (let n = 1; n <= 3; n++) {
-    let res;
+    let res: Response | null;
     try {
       const headers = { ...(await signAutoRequest(env.BOOKING_SIGNING_SECRET, { method: 'POST', path: '/cancel', body })), 'content-type': 'application/json' };
       res = await fetchFn(`${registered}/cancel`, { method: 'POST', headers, body, signal: AbortSignal.timeout(waitMs + 4000) });
     } catch (e) {
       // 待ちきれなかった = Pi には届いていた可能性が高い(その場で取り消すと二重になる)
-      if (e.name === 'TimeoutError' || e.name === 'AbortError') return { status: 'lost' };
+      if (errorName(e) === 'TimeoutError' || errorName(e) === 'AbortError') return { status: 'lost' };
       res = null;
     }
     if (res && ![502, 503, 504, 530].includes(res.status)) {
@@ -287,9 +314,12 @@ export async function relayCancelToPi(env, data, { waitMs = PI_CANCEL_WAIT_MS, f
         console.warn(`[cancel] Pi が HTTP ${res.status} を返した(古い版で /cancel が無い等)。その場で取り消します`);
         return { status: 'offline' };
       }
-      const json = await res.json().catch(() => ({}));
-      if (json.status === 'done' && json.reply) return { status: 'done', reply: json.reply };
-      if (json.status === 'pending') return { status: 'pending' };
+      const json: unknown = await res.json().catch(() => ({}));
+      if (prop(json, 'status') === 'done' && prop(json, 'reply')) {
+        const reply = readReply(prop(json, 'reply'));
+        return reply ? { status: 'done', reply } : { status: 'done' };
+      }
+      if (prop(json, 'status') === 'pending') return { status: 'pending' };
       return { status: 'lost' };
     }
     // トンネルの一時エラー(Pi に届いていない)。時間が残っていればやり直す

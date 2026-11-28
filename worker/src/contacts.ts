@@ -19,13 +19,20 @@
 //   │ 番号をタップすると電話がかかります       │
 //   └──────────────────────────────────┘
 //
-//   番号は courts.js の台帳(phone)から出す。予約サイト・KV・Secrets には触らないので返信は 1 秒以内。
+//   番号は courts.ts の台帳(phone)から出す。予約サイト・KV・Secrets には触らないので返信は 1 秒以内。
 //   フッターのボタンは置かない(ボタンを増やさない方針。行そのものが電話の導線)。
 // ============================================================
-import { COURTS } from './courts.js';
+import { COURTS } from './courts.ts';
+import type { Court, FlexBox, FlexComponent, FlexMessage, FlexText, Reply, TextExtra } from './types.ts';
 
-// グループで受け付ける合言葉(前後の空白を除いた本文との完全一致)。定義は commands.js
-import { CONTACT_COMMAND_TEXT } from './commands.js';
+// カードの 1 行(公園名と電話番号)
+interface ContactRow {
+  name: string;
+  phone: string;
+}
+
+// グループで受け付ける合言葉(前後の空白を除いた本文との完全一致)。定義は commands.ts
+import { CONTACT_COMMAND_TEXT } from './commands.ts';
 export { CONTACT_COMMAND_TEXT };
 
 export const MSG_CONTACT_FAILED = '連絡先を表示できませんでした';
@@ -36,10 +43,10 @@ const COLOR_PHONE = '#1D4F91';
 const COLOR_MUTED = '#6B7280';
 const COLOR_LINE = '#E5E7EB';
 
-const text = (str, extra = {}) => ({ type: 'text', text: String(str), ...extra });
+const text = (str: unknown, extra: TextExtra = {}): FlexText => ({ type: 'text', text: String(str), ...extra });
 
 // 電話番号のハイフンを外して tel: の URI にする(全角数字・空白が混ざっても落とす)
-export function telUri(phone) {
+export function telUri(phone: unknown): string {
   const digits = String(phone)
     .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
     .replace(/[^\d+]/g, '');
@@ -47,11 +54,11 @@ export function telUri(phone) {
 }
 
 // 台帳から連絡先を持つ公園だけ返す(phone が無い公園は出さない)
-export function contactRows(courts = COURTS) {
+export function contactRows(courts: Court[] = COURTS): ContactRow[] {
   return courts.filter((c) => c.phone).map((c) => ({ name: c.name, phone: c.phone }));
 }
 
-function contactRow({ name, phone }, { first }) {
+function contactRow({ name, phone }: ContactRow, { first }: { first: boolean }): FlexBox {
   return {
     type: 'box',
     layout: 'horizontal',
@@ -77,8 +84,8 @@ function contactRow({ name, phone }, { first }) {
 }
 
 // 「きゃんせる」への返信カード
-export function buildContactFlex(rows = contactRows()) {
-  const body = [];
+export function buildContactFlex(rows: ContactRow[] = contactRows()): FlexMessage {
+  const body: FlexComponent[] = [];
   rows.forEach((r, i) => {
     if (i > 0) body.push({ type: 'separator', color: COLOR_LINE, margin: 'md' });
     body.push(contactRow(r, { first: i === 0 }));
@@ -105,12 +112,12 @@ export function buildContactFlex(rows = contactRows()) {
 }
 
 // テキスト版(Flex が 400 で弾かれたときの再送と altText)
-export function contactText(rows = contactRows()) {
+export function contactText(rows: ContactRow[] = contactRows()): string {
   return ['📞 キャンセルの連絡先', ...rows.map((r) => `${r.name} ${r.phone}`)].join('\n');
 }
 
 // 「きゃんせる」への返信。予約サイトにも KV にも行かない
-export function buildContactReply() {
+export function buildContactReply(): Reply {
   const rows = contactRows();
   return { flex: buildContactFlex(rows), text: contactText(rows) };
 }

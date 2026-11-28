@@ -1,14 +1,14 @@
 // ============================================================
 // LINE に返す固定メッセージ(キャンセル・自動予約)
 //
-// なぜ index.js ではなくここに置くか:
-//   エントリポイント(wrangler.toml の main = src/index.js)の名前付き export は、
+// なぜ index.ts ではなくここに置くか:
+//   エントリポイント(wrangler.toml の main = src/index.ts)の名前付き export は、
 //   workerd が「もう 1 つの Worker の入口(handler)」として解釈する。
 //   そのため関数以外の値を export すると、起動時に
 //     Uncaught TypeError: Incorrect type for map entry '...':
 //     the provided value is not of type 'function or ExportedHandler'
 //   で `wrangler dev` が落ちる(deploy の dry-run は通ってしまうので気づきにくい)。
-//   文字列・オブジェクトの定数は、この種の別モジュールに置いて index.js からは re-export しないこと。
+//   文字列・オブジェクトの定数は、この種の別モジュールに置いて index.ts からは re-export しないこと。
 // ============================================================
 
 // ---- フェーズ1.6 予約キャンセル ----

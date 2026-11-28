@@ -1,12 +1,12 @@
 // フェーズ9 使い方カード(「へるぷ」)のテスト
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HELP_COMMAND_TEXT, helpRows, buildHelpFlex, helpText, buildHelpReply } from '../src/help.js';
-import { COMMAND_TEXT, pickTextCommandEvents } from '../src/line.js';
-import { AUTO_COMMAND_TEXT } from '../src/auto.js';
-import { CARD_COMMAND_TEXT } from '../src/card.js';
-import { CONTACT_COMMAND_TEXT } from '../src/contacts.js';
-import { EVENT_COMMAND_TEXT } from '../src/event-notify.js';
+import { HELP_COMMAND_TEXT, helpRows, buildHelpFlex, helpText, buildHelpReply } from '../src/help.ts';
+import { COMMAND_TEXT, pickTextCommandEvents } from '../src/line.ts';
+import { AUTO_COMMAND_TEXT } from '../src/auto.ts';
+import { CARD_COMMAND_TEXT } from '../src/card.ts';
+import { CONTACT_COMMAND_TEXT } from '../src/contacts.ts';
+import { EVENT_COMMAND_TEXT } from '../src/event-notify.ts';
 
 function texts(node, out = []) {
   if (Array.isArray(node)) node.forEach((n) => texts(n, out));

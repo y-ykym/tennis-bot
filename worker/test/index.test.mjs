@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPostbackReply, attachCancelData } from '../src/index.js';
-import { MSG_CANCEL_DECLINED, MSG_CANCEL_EXPIRED, MSG_CANCEL_DISABLED } from '../src/messages.js';
-import { signCancelToken, verifyCancelToken } from '../src/cancel-token.js';
+import { buildPostbackReply, attachCancelData } from '../src/index.ts';
+import { MSG_CANCEL_DECLINED, MSG_CANCEL_EXPIRED, MSG_CANCEL_DISABLED } from '../src/messages.ts';
+import { signCancelToken, verifyCancelToken } from '../src/cancel-token.ts';
 
 const SECRET = 'test-signing-secret';
 const env = {
@@ -120,7 +120,7 @@ test('attachCancelData: 終了済み以外の予約に署名付き data を付�
 
 test('postback: 予約ボタン(book|トークン)は自宅サーバーの /book を叩いて「受け付けました」を返す', async () => {
   const { sign, slotExpiry } = await import('../../booking/src/token.js');
-  const { MSG_BOOK } = await import('../src/booking.js');
+  const { MSG_BOOK } = await import('../src/booking.ts');
   const SECRET = 'test-secret';
   // 利用日は遠い未来の固定日にする(exp = 利用開始時刻なので、日付が過ぎるとトークンが期限切れになりテストが落ちる。booking.test.mjs は 2026-09-17 に実際に落ちた)
   const token = sign({ park: '1050', date: '2099-09-30', startHour: 13, people: 2, person: 'A', exp: slotExpiry('2099-09-30', 13) }, SECRET);
@@ -147,7 +147,7 @@ test('postback: 予約ボタン(book|トークン)は自宅サーバーの /book
 
 // ---- フェーズ5 テニスベアの合流(§15) ----
 test('buildReservationReply(§15): 都とテニスベアを並行で取り、人ごとに合流。署名は都の行だけ・テニスベアには付かない', async () => {
-  const { buildReservationReply, configuredTennisbear, fetchAllTennisbear, mergeTennisbear } = await import('../src/index.js');
+  const { buildReservationReply, configuredTennisbear, fetchAllTennisbear, mergeTennisbear } = await import('../src/index.ts');
   const tbEnv = { ...env, TB_EMAIL_A: 'a@example.com', TB_PASS_A: 'pw' };
   assert.deepEqual(configuredTennisbear(tbEnv).map((p) => p.slot), ['A'], 'B は未登録なので飛ばす');
   assert.deepEqual(configuredTennisbear(env), []);
@@ -181,7 +181,7 @@ test('buildReservationReply(§15): 都とテニスベアを並行で取り、人
 });
 
 test('buildReservationReply(§16): 天気の取得が失敗しても一覧は必ず返す', async () => {
-  const { buildReservationReply } = await import('../src/index.js');
+  const { buildReservationReply } = await import('../src/index.ts');
   const site = [{ slot: 'A', label: '太郎', reservations: [{ id: '1', date: '2099-09-18', start: '17:00', end: '19:00', facility: '大島小松川公園', penaltyDay: 3 }] }];
   const reply = await buildReservationReply(env, {
     fetchSite: async () => site,

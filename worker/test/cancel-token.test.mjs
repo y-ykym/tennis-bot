@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { signCancelToken, verifyCancelToken, penaltyApplies } from '../src/cancel-token.js';
+import { signCancelToken, verifyCancelToken, penaltyApplies } from '../src/cancel-token.ts';
 
 const SECRET = 'test-signing-secret';
 const NOW = Date.parse('2026-09-06T03:00:00Z');

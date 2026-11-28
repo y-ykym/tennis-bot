@@ -18,26 +18,26 @@
 //     POST /auto/exclusions   { addSlots: [{ park, date, start, end, facility, reason }], dropAllowSlots: [{ date } | { date, start }] } → 除外一覧
 //                             Pi が「手放した枠」を登録 / 予約が取れた日時の「追加枠」を公園を問わず消す(同じ時間に別のコートではできないため。2026-10-25)
 //     POST /auto/tennisbear   { person: 'A'|'B' } → { configured, events: [{ date, start, end, park, facility, source:'tennisbear' }] }
-//                             Pi が予約直前に呼ぶ(2026-09-24)。その人のテニスベアの今後の予定(tennisbear.js)を、公園コードを付けて返す。
+//                             Pi が予約直前に呼ぶ(2026-09-24)。その人のテニスベアの今後の予定(tennisbear.ts)を、公園コードを付けて返す。
 //                             隣の時間帯に別の場所の予定があれば Pi は自動予約を見送る。TB_EMAIL_*/TB_PASS_* が無い人は configured:false・events:[]。
 //                             取得に失敗したら 502(Pi は直近の結果があればそれで判定し、無ければ見送る)。イベント名は返さない・ログにも出さない
 //     POST /auto/cancel-line  { data }(LINE の取消「はい」の postback data)→ { status, reply }。Pi が webhook の 30 秒枠の外で取り消すのに使う(2026-11-24)
 //     POST /auto/cancel       { person: 'A'|'B', date, start, park(公園コード), id?(予約番号) } → { status, reservation? }
 //                             Pi の「乗り換え」(2026-11-22。上位の公園を予約できた後、優先順の低い予約を取り消す)。Worker が都のサイトにログインして
-//                             その 1 件を取り消し(site.js の cancelReservation。取消 POST は 1 回だけ)、成功したら除外枠に載せる(空いた枠を取り直さない)。
+//                             その 1 件を取り消し(site.ts の cancelReservation。取消 POST は 1 回だけ)、成功したら除外枠に載せる(空いた枠を取り直さない)。
 //                             取消にペナルティが付く日(利用日 ≤ 今日+3 日)は取り消さず status:'penalty' を返す(Pi 側も見ているが念のため)。
-//                             status は success / not_found / mismatch / failed / unknown / penalty / auth_error。取消の関数は index.js が cancelSite で渡す
+//                             status は success / not_found / mismatch / failed / unknown / penalty / auth_error。取消の関数は index.ts が cancelSite で渡す
 //     GET  /auto/plans        → { plans: [{ person, label, source:'site'|'tennisbear', date, start, end, park, facility }], failed: ['太郎(都の予約)', …] }
-//                             Actions が空き通知を送る直前に呼ぶ(2026-09-27)。A・B 両方の都の予約(index.js の fetchAllReservations)と
+//                             Actions が空き通知を送る直前に呼ぶ(2026-09-27)。A・B 両方の都の予約(index.ts の fetchAllReservations)と
 //                             テニスベアの予定(fetchAllTennisbear)を 1 本の配列にして返す。Actions は時間が重なる枠を通知せず、
 //                             接する枠は同じ公園だけ通知する(lib/auto-rules.ts の filterPlaceConflicts)。取れなかった人の分は failed に名前を入れ、
-//                             取れた分だけ返す(Actions はその分だけ判定する = 安全側は「通知する」)。取得の関数は index.js が handleAuto の
-//                             オプション(fetchResults / fetchTb)で渡す(auto.js → index.js の循環 import を避ける)。配線が無ければ plans:null。
+//                             取れた分だけ返す(Actions はその分だけ判定する = 安全側は「通知する」)。取得の関数は index.ts が handleAuto の
+//                             オプション(fetchResults / fetchTb)で渡す(auto.ts → index.ts の循環 import を避ける)。配線が無ければ plans:null。
 //                             イベント名は返さない・ログにも出さない(/auto/tennisbear と同じ)
 //
 //   LINE:
 //     「せってい」→ 設定メニューのカード(自動予約・空き通知カードの ON/OFF ボタン、除外日・除外枠・追加枠の一覧と「解除」、
-//       見出しの右に「＋ 追加」= 日付ピッカー。追加枠はその後に時間帯とコートを選ぶカード)。auto-flex.js。2026-09-25 まで合言葉は「じどう」
+//       見出しの右に「＋ 追加」= 日付ピッカー。追加枠はその後に時間帯とコートを選ぶカード)。auto-flex.ts。2026-09-25 まで合言葉は「じどう」
 //     「じどうおふ」/「じどうおん」→ 自動予約の一時停止 / 再開(カードの「OFF にする」「ON にする」もこの合言葉を送る。KV auto_switch。Pi は heartbeat の応答で受け取り、次の照会から従う。
 //       停止中は Pi が mode='paused' を申告し、Actions は従来どおり全部通知する。Pi 側の .env が dry-run/off のときは LINE から ON にはできない)
 //     「つうちおふ」/「つうちおん」→ 空き通知カードを止める / 戻す(カードのボタンも同じ。KV notify_switch)。Actions は /auto/state の notifyEnabled、
@@ -48,16 +48,149 @@
 //              'x|t|<公園コード>-…_YYYYMMDD_<開始時>-<開始時>…|<exp>.<sig>'(時間帯かコートの選択を切り替えた。値は切り替え後の選択。無しは 0。
 //                カードを返すだけで KV には書かない)/ 'x|c|<同じ形>|<exp>.<sig>'(決定 = 選んだ時間帯 × コードの枠をまとめて対象に追加)/
 //              'x|u|<公園コード>_YYYYMMDD_HHMM|<exp>.<sig>'(追加枠を解除)。
-//              署名は cancel-token.js と同じ HMAC 先頭 16 バイト
-//     キャンセル成功時(index.js)→ addExcludedSlots() で除外枠に(LINE の返信より先に KV へ書く)
+//              署名は cancel-token.ts と同じ HMAC 先頭 16 バイト
+//     キャンセル成功時(index.ts)→ addExcludedSlots() で除外枠に(LINE の返信より先に KV へ書く)
 //
 //   枠キーは lib/auto-rules.ts と同じ "<公園コード>|<YYYY-MM-DD>|<HH:MM>"。過ぎた除外日・開始時刻を過ぎた除外枠は読むときに落とす
 // ============================================================
-import { PARK_NAMES, courtByTbCode, courtByFacility } from './courts.js';
-import { buildAutoSettingsFlex, autoSettingsText, buildPickFlex, pickText } from './auto-flex.js';
-import { fetchTennisbearEvents } from './tennisbear.js';
+import { PARK_NAMES, courtByTbCode, courtByFacility } from './courts.ts';
+import { buildAutoSettingsFlex, autoSettingsText, buildPickFlex, pickText } from './auto-flex.ts';
+import { fetchTennisbearEvents } from './tennisbear.ts';
+import { errorMessage, errorName, isObject, isRecord, isUnknownArray, kvOf, parseJson, prop, str } from './guard.ts';
+import type { HourRow, ParkRow, PickModel, SettingsModel, SlotRow } from './auto-flex.ts';
+import type { Env, FlexMessage, Person, Reply } from './types.ts';
 
-import { AUTO_COMMAND_TEXT } from './commands.js'; // 合言葉の定義は commands.js(2026-09-25 まで「じどう」)
+// 設定カードの返信(カードが必ず付く)
+export type SettingsReply = Reply & { flex: FlexMessage };
+
+// 除外枠・追加枠の 1 件(KV に置く形)。date・start は必ずある。ほかは normalizeSlot・addAllowedSlots が補う
+// (reason: 'cancel' | 'released'、at: 登録した時刻。読むだけで使わないので中身は確かめない)
+export interface ExclusionSlot {
+  park?: string | null | undefined; // 公園コード
+  date: string; // "YYYY-MM-DD"
+  start: string; // "HH:MM"
+  end?: string | null | undefined;
+  facility?: string | null | undefined; // 公園名
+  reason?: unknown;
+  at?: unknown;
+}
+// 除外一覧(KV の auto_exclusions の形。pruneExclusions を通したもの)
+export interface Exclusions {
+  dates: string[];
+  slots: ExclusionSlot[];
+  allowSlots: ExclusionSlot[];
+}
+// 枠キーを作れるもの(公園コードか公園名・日付・開始時刻)
+export interface SlotKeyInput {
+  park?: string | null | undefined;
+  facility?: string | null | undefined;
+  date: string;
+  start: string;
+}
+// LINE のスイッチ(KV の auto_switch・notify_switch の形)
+export interface SwitchState {
+  enabled: boolean;
+  at?: unknown;
+}
+// Pi の状態(autoStatus の戻り値)
+export interface AutoStatus {
+  registered: boolean; // Pi の URL 登録があるか
+  reachable: boolean; // /auto/status が応答したか
+  alive: boolean; // 照会ループが動いているか
+  active: boolean; // alive かつ mode='on'
+  mode: string | null; // 'on' | 'paused' | 'dry-run' | 'off'
+  lastSeenAt: number | null;
+  startedAt: number | null;
+  consecutiveFailures: number | null; // 空き照会の連続失敗回数
+  warm: { state: unknown; failures: number; launchFailures: number | null } | null; // 先に起こしてあるブラウザの状態
+  reason: string;
+}
+// 1 人ぶんの都の予約(index.ts の fetchAllReservations の 1 件。取れたら reservations、失敗なら error)
+export interface PersonReservations {
+  slot: string;
+  label?: string | undefined;
+  reservations?: readonly { date?: string | null | undefined; start?: string | null | undefined; end?: string | null | undefined; facility?: string | null | undefined }[] | null | undefined;
+  error?: unknown;
+}
+// テニスベアの予定のうち、照合に使う項目
+export interface TbPlanInput {
+  placeCode?: string | null | undefined;
+  facility?: string | null | undefined;
+  date: string;
+  start: string;
+  end?: string | null | undefined;
+}
+// 1 人ぶんのテニスベアの予定(index.ts の fetchAllTennisbear の 1 件)
+export interface PersonTennisbear {
+  slot: string;
+  events?: readonly TbPlanInput[] | null | undefined;
+  error?: unknown;
+}
+// テニスベアの予定を Pi が照合しやすい形にしたもの
+export interface TennisbearPlan {
+  source: 'tennisbear';
+  date: string;
+  start: string;
+  end: string;
+  park: string | null; // 公園コード。都営以外は null
+  facility: string;
+}
+// A・B の予定 1 件(/auto/plans の応答)
+export interface Plan {
+  person: string;
+  label: string;
+  source: 'site' | 'tennisbear';
+  date: string;
+  start: string;
+  end: string;
+  park: string | null;
+  facility: string;
+}
+// /auto/cancel の取消関数に渡す対象と、その結果(site.ts の cancelReservation の結果のうち使う分)
+export interface AutoCancelTarget {
+  person: Person;
+  date: string;
+  start: string;
+  park: string;
+  id: string | undefined;
+}
+export interface AutoCancelResult {
+  status: string;
+  reservation?: { id: string; date: string | null; start: string | null; end: string | null; facility: string } | undefined;
+}
+// /auto/cancel-line の取消関数の結果。after = 応答の後に回す処理(ログアウト・カレンダーの削除)
+export interface CancelLineResult {
+  status: unknown;
+  reply: unknown;
+  after?: readonly (() => unknown)[] | null | undefined;
+}
+// /auto/calendar-sync の同期関数に渡す指定
+export interface SyncRequest {
+  persons: Person[] | null;
+  dryRun: boolean;
+  reason: string;
+}
+// handleAuto に渡す関数(index.ts が渡す。テストでは差し替え)
+export interface HandleAutoOptions {
+  now?: number | undefined;
+  fetchEvents?: typeof fetchTennisbearEvents | undefined;
+  fetchResults?: (() => Promise<PersonReservations[]>) | undefined;
+  fetchTb?: (() => Promise<PersonTennisbear[]>) | undefined;
+  runSync?: ((req: SyncRequest) => Promise<unknown>) | undefined;
+  cancelSite?: ((target: AutoCancelTarget) => Promise<AutoCancelResult>) | undefined;
+  cancelLine?: ((data: string) => Promise<CancelLineResult>) | undefined;
+}
+// 「せってい」カードの postback data の中身(verifyAutoData の戻り値)
+export interface AutoData {
+  kind: string;
+  value: string;
+  exp: number;
+  expired: boolean;
+}
+
+const isOptString = (v: unknown): v is string | null | undefined => v == null || typeof v === 'string';
+
+import { AUTO_COMMAND_TEXT } from './commands.ts'; // 合言葉の定義は commands.ts(2026-09-25 まで「じどう」)
 export { AUTO_COMMAND_TEXT };
 export const AUTO_ON_TEXT = 'じどうおん';
 export const AUTO_OFF_TEXT = 'じどうおふ';
@@ -67,7 +200,7 @@ export const NOTIFY_OFF_TEXT = 'つうちおふ';
 export const KV_NOTIFY_SWITCH = 'notify_switch'; // { enabled: boolean, at }。無ければ有効(空き通知カードを送る)
 export const AUTO_POSTBACK_PREFIX = 'x|';
 export const KV_EXCLUSIONS = 'auto_exclusions';
-const KV_URL_KEY = 'booking_url'; // booking.js と同じ(Pi のトンネル URL)
+const KV_URL_KEY = 'booking_url'; // booking.ts と同じ(Pi のトンネル URL)
 // Pi の最後の照会がこの時間以内なら「照会ループは生きている」扱い(lib/config.ts の AUTO_BOOKING.ALIVE_WITHIN_MS と同じ値。
 // Pi は日中 1 分・深夜 3 分おきに照会するので、その間隔 + 照会の所要でも切れない 5 分)
 // 2026-11-01: 2〜6 時の照会が 10 分間隔になったため 5 分 → 12 分(5 分のままだと深夜に Pi が死んだ扱いになり、Actions が全通知・毎時監視が警告する)
@@ -84,7 +217,7 @@ const TENNISBEAR_BUDGET_MS = 8000;
 const SETTINGS_BUTTON_TTL_SEC = 60 * 60;
 // 除外日に指定できる範囲(今日から)
 export const MAX_DAYS_AHEAD = 35;
-// ペナルティ日数(サイトの penaltyday)。lib/config.ts の AUTO_BOOKING.PENALTY_DAYS・penalty-alert.js の DEFAULT_PENALTY_DAYS と同じ値。
+// ペナルティ日数(サイトの penaltyday)。lib/config.ts の AUTO_BOOKING.PENALTY_DAYS・penalty-alert.ts の DEFAULT_PENALTY_DAYS と同じ値。
 // 追加枠の利用日が 今日〜今日+この日数 なら、取消にペナルティが付く旨をカードの注記に添える
 export const PENALTY_DAYS = 3;
 // サイトの枠の開始時刻(2 時間枠。lib/config.ts の AUTO_BOOKING.HOUR_PRIORITY と同じ 6 つ)。「追加枠を追加」のカードの時間帯の行はこの 6 つ
@@ -92,16 +225,16 @@ export const START_HOURS = [9, 11, 13, 15, 17, 19];
 const SIG_BYTES = 16;
 
 const enc = new TextEncoder();
-const b64u = (bytes) => {
+const b64u = (bytes: Uint8Array): string => {
   let bin = '';
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };
-async function hmac(secret, data) {
+async function hmac(secret: string | undefined, data: string): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(data)));
 }
-function safeEqual(a, b) {
+function safeEqual(a: string, b: string): boolean {
   const x = enc.encode(a);
   const y = enc.encode(b);
   let diff = x.length ^ y.length;
@@ -110,91 +243,114 @@ function safeEqual(a, b) {
 }
 
 // ---- 日付(JST) ----
-export const jstTodayIso = (now = Date.now()) => new Date(now + 9 * 3600 * 1000).toISOString().slice(0, 10);
-export function jstDateTimeMs(iso, hhmm) {
+export const jstTodayIso = (now: number = Date.now()): string => new Date(now + 9 * 3600 * 1000).toISOString().slice(0, 10);
+// (欠けた部分は NaN として計算する。JavaScript が undefined を数値にしたときと同じ結果)
+export function jstDateTimeMs(iso: string, hhmm: string): number {
   const [y, m, d] = iso.split('-').map(Number);
   const [hh, mm] = String(hhmm).split(':').map(Number);
-  return Date.UTC(y, m - 1, d, hh - 9, mm || 0, 0);
+  return Date.UTC(y ?? NaN, (m ?? NaN) - 1, d ?? NaN, (hh ?? NaN) - 9, mm || 0, 0);
 }
-function addDaysIso(iso, days) {
+function addDaysIso(iso: string, days: number): string {
   const [y, m, d] = iso.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+  return new Date(Date.UTC(y ?? NaN, (m ?? NaN) - 1, (d ?? NaN) + days)).toISOString().slice(0, 10);
 }
 // 利用日がペナルティ期間(今日〜今日+PENALTY_DAYS)か
-function isPenaltyPeriod(dateIso, todayIso) {
+function isPenaltyPeriod(dateIso: string, todayIso: string): boolean {
   return dateIso >= todayIso && dateIso <= addDaysIso(todayIso, PENALTY_DAYS);
 }
-const endOfStart = (start) => `${String(Number(start.slice(0, 2)) + 2).padStart(2, '0')}:00`;
-const hhmmOf = (hour) => `${String(hour).padStart(2, '0')}:00`;
+const endOfStart = (start: string): string => `${String(Number(start.slice(0, 2)) + 2).padStart(2, '0')}:00`;
+const hhmmOf = (hour: number): string => `${String(hour).padStart(2, '0')}:00`;
 // 開始時(9, 11, …)の並びを「13:00〜19:00」「9:00〜11:00・15:00〜17:00」のように、続いている枠はまとめて表す(カードの注記用)
-export function hoursRangeText(hours) {
-  const sorted = [...new Set(hours)].sort((a, b) => a - b);
-  const parts = [];
+export function hoursRangeText(hours: number[]): string {
+  const sorted = [...new Set(hours)].toSorted((a, b) => a - b);
+  const parts: string[] = [];
   for (let i = 0; i < sorted.length; ) {
     let j = i;
-    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 2) j++;
-    parts.push(`${sorted[i]}:00〜${sorted[j] + 2}:00`);
+    // (?? NaN は型のため。i・j は必ず配列の範囲内なので使われない)
+    while (j + 1 < sorted.length && sorted[j + 1] === (sorted[j] ?? NaN) + 2) j++;
+    parts.push(`${sorted[i]}:00〜${(sorted[j] ?? NaN) + 2}:00`);
     i = j + 1;
   }
   return parts.join('・');
 }
 
 // ---- 枠キー(lib/auto-rules.ts と同じ形式) ----
-export function parkCodeOf(facilityOrCode) {
-  const s = String(facilityOrCode ?? '');
+export function parkCodeOf(facilityOrCode: unknown): string | null {
+  const s = str(facilityOrCode ?? '');
   if (PARK_NAMES[s]) return s;
   const hit = Object.entries(PARK_NAMES).find(([, name]) => s.includes(name.replace(/公園$/, '')));
   return hit ? hit[0] : null;
 }
-export function slotKeyOf(s) {
+export function slotKeyOf(s: SlotKeyInput): string {
   const code = parkCodeOf(s.park ?? s.facility) ?? String(s.park ?? s.facility ?? '?');
   return `${code}|${s.date}|${s.start}`;
 }
 // 除外枠を保存する形に揃える(公園コード・公園名・終了時刻を補う)
-function normalizeSlot(s, now) {
-  const park = parkCodeOf(s.park ?? s.facility);
-  if (!park || !/^\d{4}-\d{2}-\d{2}$/.test(s.date || '') || !/^\d{2}:\d{2}$/.test(s.start || '')) return null;
-  const end = /^\d{2}:\d{2}$/.test(s.end || '') ? s.end : `${String(Number(s.start.slice(0, 2)) + 2).padStart(2, '0')}:00`;
-  return { park, date: s.date, start: s.start, end, facility: PARK_NAMES[park], reason: s.reason === 'released' ? 'released' : 'cancel', at: s.at ?? now };
+// s は外から来る値(Pi のリクエスト本文・LINE のトークン)なので、項目を確かめながら読む。枠として読めなければ null
+function normalizeSlot(s: unknown, now: number): ExclusionSlot | null {
+  // null・undefined は項目を読めない(JavaScript のときも s.park で例外になっていた)
+  if (s == null) throw new TypeError('除外枠の指定が空です');
+  const date = prop(s, 'date');
+  const start = prop(s, 'start');
+  const rawEnd = prop(s, 'end');
+  const park = parkCodeOf(prop(s, 'park') ?? prop(s, 'facility'));
+  if (!park || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || typeof start !== 'string' || !/^\d{2}:\d{2}$/.test(start)) return null;
+  const end = typeof rawEnd === 'string' && /^\d{2}:\d{2}$/.test(rawEnd) ? rawEnd : `${String(Number(start.slice(0, 2)) + 2).padStart(2, '0')}:00`;
+  return { park, date, start, end, facility: PARK_NAMES[park], reason: prop(s, 'reason') === 'released' ? 'released' : 'cancel', at: prop(s, 'at') ?? now };
 }
 
 // ---- 除外一覧 ----
-export function pruneExclusions(ex, now = Date.now()) {
+// 一覧の項目(無ければ空)。配列でない値が入っていたら壊れているので例外(JavaScript のときも .filter で例外になっていた)
+function listOf(v: unknown): unknown[] {
+  if (!v) return [];
+  if (!isUnknownArray(v)) throw new TypeError('除外一覧の形が違います(配列ではありません)');
+  return v;
+}
+// 枠 1 件の形(日付・開始時刻が文字列で、公園・終了時刻は文字列か無いか)
+function isExclusionSlot(v: unknown): v is ExclusionSlot {
+  return isRecord(v) && typeof v.date === 'string' && typeof v.start === 'string' && isOptString(v.park) && isOptString(v.facility) && isOptString(v.end);
+}
+// ex は KV から読んだ値・テストの値なので、中身を確かめながら読む(この関数が除外一覧の「中身の確認」を兼ねる)。
+// 日付・開始時刻が無い枠は掃除で落とす。あるのに形が違う枠(文字列でない など)は壊れているので例外
+export function pruneExclusions(ex: unknown, now: number = Date.now()): Exclusions {
   const today = jstTodayIso(now);
-  const dates = [...new Set((ex?.dates || []).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today))].sort();
+  const dates = [...new Set(listOf(prop(ex, 'dates')).filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today))].toSorted();
   // 開始時刻を過ぎた枠は落とし、同じ枠は 1 つに(除外枠・追加枠とも)
-  const futureUnique = (list) => {
-    const seen = new Set();
-    const out = (list || []).filter((s) => {
-      if (!s?.date || !s?.start || jstDateTimeMs(s.date, s.start) <= now) return false;
+  const futureUnique = (list: unknown): ExclusionSlot[] => {
+    const seen = new Set<string>();
+    const out: ExclusionSlot[] = [];
+    for (const s of listOf(list)) {
+      if (!prop(s, 'date') || !prop(s, 'start')) continue;
+      if (!isExclusionSlot(s)) throw new TypeError('除外一覧の枠の形が違います');
+      if (jstDateTimeMs(s.date, s.start) <= now) continue;
       const k = slotKeyOf(s);
-      if (seen.has(k)) return false;
+      if (seen.has(k)) continue;
       seen.add(k);
-      return true;
-    });
+      out.push(s);
+    }
     out.sort((a, b) => `${a.date} ${a.start}`.localeCompare(`${b.date} ${b.start}`));
     return out;
   };
-  const slots = futureUnique(ex?.slots);
-  const allowSlots = futureUnique(ex?.allowSlots);
+  const slots = futureUnique(prop(ex, 'slots'));
+  const allowSlots = futureUnique(prop(ex, 'allowSlots'));
   return { dates, slots, allowSlots };
 }
-export async function loadExclusions(env, now = Date.now()) {
-  let raw = null;
+export async function loadExclusions(env: Env, now: number = Date.now()): Promise<Exclusions> {
+  let raw: unknown = null;
   try {
-    raw = JSON.parse((await env.BOOKING_KV.get(KV_EXCLUSIONS)) || 'null');
+    raw = parseJson((await kvOf(env).get(KV_EXCLUSIONS)) || 'null');
   } catch {
     raw = null;
   }
   return pruneExclusions(raw || { dates: [], slots: [], allowSlots: [] }, now);
 }
-async function saveExclusions(env, ex, now = Date.now()) {
+async function saveExclusions(env: Env, ex: Exclusions, now: number = Date.now()): Promise<Exclusions> {
   const pruned = pruneExclusions(ex, now);
-  await env.BOOKING_KV.put(KV_EXCLUSIONS, JSON.stringify(pruned));
+  await kvOf(env).put(KV_EXCLUSIONS, JSON.stringify(pruned));
   return pruned;
 }
 // 除外枠を追加(キャンセル成功時・Pi からの「手放し」登録)。戻り値は保存後の一覧
-export async function addExcludedSlots(env, slots, now = Date.now()) {
+export async function addExcludedSlots(env: Env, slots: readonly unknown[] | null | undefined, now: number = Date.now()): Promise<Exclusions> {
   const ex = await loadExclusions(env, now);
   const keys = new Set(ex.slots.map(slotKeyOf));
   let added = 0;
@@ -211,79 +367,84 @@ export async function addExcludedSlots(env, slots, now = Date.now()) {
   if (added) console.log(`[auto] 除外枠を ${added} 件追加(合計 ${ex.slots.length} 件)`);
   return saveExclusions(env, ex, now);
 }
-export async function addExcludedDate(env, dateIso, now = Date.now()) {
+export async function addExcludedDate(env: Env, dateIso: string, now: number = Date.now()): Promise<Exclusions> {
   const ex = await loadExclusions(env, now);
   if (!ex.dates.includes(dateIso)) ex.dates.push(dateIso);
   return saveExclusions(env, ex, now);
 }
 // 追加枠を追加・解除(2026-10-25)。追加したら除外枠からは外す(本人が改めて取ると決めた枠)。複数まとめて KV 書き込み 1 回
-export async function addAllowedSlots(env, list, now = Date.now()) {
+export async function addAllowedSlots(env: Env, list: readonly { park: string; date: string; start: string }[], now: number = Date.now()): Promise<Exclusions> {
   const ex = await loadExclusions(env, now);
   for (const { park, date, start } of list) {
-    const slot = { park, date, start, end: endOfStart(start), facility: PARK_NAMES[park], at: now };
+    const slot: ExclusionSlot = { park, date, start, end: endOfStart(start), facility: PARK_NAMES[park], at: now };
     const k = slotKeyOf(slot);
     if (!ex.allowSlots.some((a) => slotKeyOf(a) === k)) ex.allowSlots.push(slot);
     ex.slots = ex.slots.filter((s) => slotKeyOf(s) !== k);
   }
   return saveExclusions(env, ex, now);
 }
-export const addAllowedSlot = (env, slot, now = Date.now()) => addAllowedSlots(env, [slot], now);
-export async function removeAllowedSlot(env, key, now = Date.now()) {
+export const addAllowedSlot = (env: Env, slot: { park: string; date: string; start: string }, now: number = Date.now()): Promise<Exclusions> => addAllowedSlots(env, [slot], now);
+export async function removeAllowedSlot(env: Env, key: string, now: number = Date.now()): Promise<Exclusions> {
   const ex = await loadExclusions(env, now);
   ex.allowSlots = ex.allowSlots.filter((a) => slotKeyOf(a) !== key);
   return saveExclusions(env, ex, now);
 }
 // 予約が取れた日の「追加枠」を消す(2026-10-25 は同じ日時だけ。2026-11-03 本人指示で「同じ日は 1 件取れたら残りの追加枠を全部消す」に)。
 //   slots の要素: { date } → その日の追加枠を公園・時間帯を問わず全部消す(Pi と server.mjs はこちら)。{ date, start } → その日時だけ(古い Pi からの互換)
-export async function dropAllowedSlotsAt(env, slots, now = Date.now()) {
+export async function dropAllowedSlotsAt(env: Env, slots: readonly unknown[] | null | undefined, now: number = Date.now()): Promise<Exclusions> {
   const ex = await loadExclusions(env, now);
-  const dates = new Set((slots || []).filter((s) => s?.date && !s?.start).map((s) => s.date));
-  const at = new Set((slots || []).filter((s) => s?.date && s?.start).map((s) => `${s.date} ${s.start}`));
+  // slots は Pi のリクエスト本文なので、項目を確かめながら読む(date・start は「あるかどうか」だけを見る)
+  const dates = new Set((slots || []).filter((s) => prop(s, 'date') && !prop(s, 'start')).map((s) => prop(s, 'date')));
+  const at = new Set((slots || []).filter((s) => prop(s, 'date') && prop(s, 'start')).map((s) => `${str(prop(s, 'date'))} ${str(prop(s, 'start'))}`));
   const before = ex.allowSlots.length;
   ex.allowSlots = ex.allowSlots.filter((a) => !dates.has(a.date) && !at.has(`${a.date} ${a.start}`));
   if (before === ex.allowSlots.length) return ex; // 消すものが無ければ KV に書かない(書き込みは無料枠 1 日 1,000 回)
   console.log(`[auto] 予約が取れた日の追加枠を ${before - ex.allowSlots.length} 件消しました(${[...dates, ...at].join(', ')})`);
   return saveExclusions(env, ex, now);
 }
-export async function removeExcludedDate(env, dateIso, now = Date.now()) {
+export async function removeExcludedDate(env: Env, dateIso: string, now: number = Date.now()): Promise<Exclusions> {
   const ex = await loadExclusions(env, now);
   ex.dates = ex.dates.filter((d) => d !== dateIso);
   return saveExclusions(env, ex, now);
 }
-export async function removeExcludedSlot(env, key, now = Date.now()) {
+export async function removeExcludedSlot(env: Env, key: string, now: number = Date.now()): Promise<Exclusions> {
   const ex = await loadExclusions(env, now);
   ex.slots = ex.slots.filter((s) => slotKeyOf(s) !== key);
   return saveExclusions(env, ex, now);
 }
 
 // ---- LINE からの一時停止スイッチ(既定は有効) ----
-export async function loadAutoSwitch(env) {
+// スイッチの形か(enabled が真偽値)。違えば既定(有効)に戻す
+function isSwitchState(v: unknown): v is SwitchState {
+  return isObject(v) && typeof v.enabled === 'boolean';
+}
+export async function loadAutoSwitch(env: Env): Promise<SwitchState> {
   try {
-    const v = JSON.parse((await env.BOOKING_KV.get(KV_SWITCH)) || 'null');
-    return v && typeof v.enabled === 'boolean' ? v : { enabled: true, at: null };
+    const v = parseJson((await kvOf(env).get(KV_SWITCH)) || 'null');
+    return isSwitchState(v) ? v : { enabled: true, at: null };
   } catch {
     return { enabled: true, at: null };
   }
 }
-export async function setAutoSwitch(env, enabled, now = Date.now()) {
+export async function setAutoSwitch(env: Env, enabled: boolean, now: number = Date.now()): Promise<SwitchState> {
   const v = { enabled: !!enabled, at: now };
-  await env.BOOKING_KV.put(KV_SWITCH, JSON.stringify(v));
+  await kvOf(env).put(KV_SWITCH, JSON.stringify(v));
   console.log(`[auto] LINE から自動予約を ${enabled ? 'ON' : 'OFF'} にしました`);
   return v;
 }
 
 // ---- 空き通知のスイッチ(既定は有効) ----
-export async function loadNotifySwitch(env) {
+export async function loadNotifySwitch(env: Env): Promise<SwitchState> {
   try {
-    const v = JSON.parse((await env.BOOKING_KV.get(KV_NOTIFY_SWITCH)) || 'null');
-    return v && typeof v.enabled === 'boolean' ? v : { enabled: true, at: null };
+    const v = parseJson((await kvOf(env).get(KV_NOTIFY_SWITCH)) || 'null');
+    return isSwitchState(v) ? v : { enabled: true, at: null };
   } catch {
     return { enabled: true, at: null };
   }
 }
-export async function setNotifySwitch(env, enabled, now = Date.now()) {
+export async function setNotifySwitch(env: Env, enabled: boolean, now: number = Date.now()): Promise<SwitchState> {
   const v = { enabled: !!enabled, at: now };
-  await env.BOOKING_KV.put(KV_NOTIFY_SWITCH, JSON.stringify(v));
+  await kvOf(env).put(KV_NOTIFY_SWITCH, JSON.stringify(v));
   console.log(`[auto] LINE から空き通知を ${enabled ? 'ON' : 'OFF'} にしました`);
   return v;
 }
@@ -296,9 +457,9 @@ export async function setNotifySwitch(env, enabled, now = Date.now()) {
 //   active      alive かつ mode='on'(このときだけ Actions は対象期間の枠を通知しない)
 //   consecutiveFailures  空き照会の連続失敗回数(Pi の auto-check.sh が ⚠ を出すのと同じ値。毎時の監視が見る)
 //   warm        先に起こしてあるブラウザの状態 { state, failures }(同上)
-export async function autoStatus(env, now = Date.now(), { attempts = PROBE_ATTEMPTS, retryMs = PROBE_RETRY_MS } = {}) {
-  const base = { registered: false, reachable: false, alive: false, active: false, mode: null, lastSeenAt: null, startedAt: null, consecutiveFailures: null, warm: null, reason: '' };
-  const registered = await env.BOOKING_KV.get(KV_URL_KEY);
+export async function autoStatus(env: Env, now: number = Date.now(), { attempts = PROBE_ATTEMPTS, retryMs = PROBE_RETRY_MS }: { attempts?: number | undefined; retryMs?: number | undefined } = {}): Promise<AutoStatus> {
+  const base: AutoStatus = { registered: false, reachable: false, alive: false, active: false, mode: null, lastSeenAt: null, startedAt: null, consecutiveFailures: null, warm: null, reason: '' };
+  const registered = await kvOf(env).get(KV_URL_KEY);
   if (!registered) return { ...base, reason: 'Pi からの URL 登録がありません' };
   let reason = '';
   for (let n = 1; n <= attempts; n++) {
@@ -307,9 +468,19 @@ export async function autoStatus(env, now = Date.now(), { attempts = PROBE_ATTEM
       if (!res.ok) {
         reason = `HTTP ${res.status}`;
       } else {
-        const st = await res.json();
-        const mode = typeof st.mode === 'string' ? st.mode : 'off'; // 'on' | 'paused'(LINE で OFF) | 'dry-run' | 'off'
-        const lastSeenAt = typeof st.lastCycle?.at === 'number' ? st.lastCycle.at : null;
+        // Pi の応答は外から来る値なので、項目を確かめながら読む
+        const st: unknown = await res.json();
+        // null は項目を読めない(JavaScript のときも st.mode で例外になり、下の catch で「届かない」扱いになっていた)
+        if (st == null) throw new TypeError('Pi の応答が空です');
+        const rawMode = prop(st, 'mode');
+        const rawLast = prop(prop(st, 'lastCycle'), 'at');
+        const rawStarted = prop(st, 'startedAt');
+        const rawFailures = prop(st, 'consecutiveFailures');
+        const rawWarm = prop(st, 'warm');
+        const warmFailures = prop(rawWarm, 'failures');
+        const warmLaunch = prop(rawWarm, 'launchFailures');
+        const mode = typeof rawMode === 'string' ? rawMode : 'off'; // 'on' | 'paused'(LINE で OFF) | 'dry-run' | 'off'
+        const lastSeenAt = typeof rawLast === 'number' ? rawLast : null;
         const looping = mode === 'on' || mode === 'dry-run' || mode === 'paused';
         const alive = looping && lastSeenAt != null && now - lastSeenAt <= ALIVE_WITHIN_MS;
         return {
@@ -319,14 +490,14 @@ export async function autoStatus(env, now = Date.now(), { attempts = PROBE_ATTEM
           active: alive && mode === 'on',
           mode,
           lastSeenAt,
-          startedAt: typeof st.startedAt === 'number' ? st.startedAt : null,
-          consecutiveFailures: typeof st.consecutiveFailures === 'number' ? st.consecutiveFailures : null,
-          warm: st.warm && typeof st.warm === 'object' ? { state: st.warm.state ?? null, failures: typeof st.warm.failures === 'number' ? st.warm.failures : 0, launchFailures: typeof st.warm.launchFailures === 'number' ? st.warm.launchFailures : null } : null,
+          startedAt: typeof rawStarted === 'number' ? rawStarted : null,
+          consecutiveFailures: typeof rawFailures === 'number' ? rawFailures : null,
+          warm: isObject(rawWarm) ? { state: rawWarm.state ?? null, failures: typeof warmFailures === 'number' ? warmFailures : 0, launchFailures: typeof warmLaunch === 'number' ? warmLaunch : null } : null,
           reason: '',
         };
       }
     } catch (e) {
-      reason = e.name === 'TimeoutError' ? 'タイムアウト' : e.message;
+      reason = errorName(e) === 'TimeoutError' ? 'タイムアウト' : errorMessage(e);
     }
     if (n < attempts) await new Promise((r) => setTimeout(r, retryMs));
   }
@@ -334,13 +505,13 @@ export async function autoStatus(env, now = Date.now(), { attempts = PROBE_ATTEM
 }
 
 // ---- 署名付きリクエストの作成(Worker → Pi。Pi 側は lib/auto-client.ts の verifySignedRequest で検証。2026-11-24) ----
-export async function signAutoRequest(secret, { method, path, body = '', ts = Date.now() }) {
+export async function signAutoRequest(secret: string | undefined, { method, path, body = '', ts = Date.now() }: { method: string; path: string; body?: string | undefined; ts?: number | undefined }): Promise<{ 'x-booking-ts': string; 'x-booking-auth': string }> {
   const auth = b64u(await hmac(secret, `${ts}\n${method.toUpperCase()} ${path}\n${body}`));
   return { 'x-booking-ts': String(ts), 'x-booking-auth': auth };
 }
 
 // ---- 署名付きリクエストの検証(lib/auto-client.ts の signRequest と対) ----
-export async function verifyAutoRequest(secret, { method, path, body = '', ts, auth }, now = Date.now()) {
+export async function verifyAutoRequest(secret: string | undefined, { method, path, body = '', ts, auth }: { method: string; path: string; body?: string | undefined; ts: string | number | null | undefined; auth: string | null | undefined }, now: number = Date.now()): Promise<boolean> {
   if (!secret || !ts || !auth) return false;
   const t = Number(ts);
   if (!Number.isFinite(t) || Math.abs(now - t) > AUTH_WINDOW_MS) return false;
@@ -349,39 +520,45 @@ export async function verifyAutoRequest(secret, { method, path, body = '', ts, a
 }
 
 // ---- テニスベアの予定(Pi が予約直前の隣接判定に使う。2026-09-24) ----
-// テニスベアのイベントを Pi が照合しやすい形に。公園コードは place.code(courts.js の台帳)→ コート名の順で引き、都営以外は park:null
-export function tennisbearPlanOf(ev) {
+// テニスベアのイベントを Pi が照合しやすい形に。公園コードは place.code(courts.ts の台帳)→ コート名の順で引き、都営以外は park:null
+export function tennisbearPlanOf(ev: TbPlanInput): TennisbearPlan {
   const court = courtByTbCode(ev.placeCode) || courtByFacility(ev.facility);
   return { source: 'tennisbear', date: ev.date, start: ev.start, end: ev.end || '', park: court ? court.parkCode : null, facility: ev.facility || '' };
 }
-export async function fetchTennisbearPlans(env, person, { fetchEvents = fetchTennisbearEvents, budgetMs = TENNISBEAR_BUDGET_MS } = {}) {
-  const p = String(person || '').toUpperCase();
+export async function fetchTennisbearPlans(
+  env: Env,
+  person: unknown,
+  { fetchEvents = fetchTennisbearEvents, budgetMs = TENNISBEAR_BUDGET_MS }: { fetchEvents?: typeof fetchTennisbearEvents | undefined; budgetMs?: number | undefined } = {}
+): Promise<{ person: Person; configured: boolean; events: TennisbearPlan[] }> {
+  const p = str(person || '').toUpperCase();
   if (p !== 'A' && p !== 'B') throw new Error('person は A か B');
-  const email = env[`TB_EMAIL_${p}`];
-  const password = env[`TB_PASS_${p}`];
+  const email = p === 'A' ? env.TB_EMAIL_A : env.TB_EMAIL_B;
+  const password = p === 'A' ? env.TB_PASS_A : env.TB_PASS_B;
   if (!email || !password) return { person: p, configured: false, events: [] };
   const events = await fetchEvents({ email, password }, { signal: AbortSignal.timeout(budgetMs), log: (msg) => console.log(`[tb:${p}] ${msg}`) });
   return { person: p, configured: true, events: events.map(tennisbearPlanOf) };
 }
 
 // ---- A・B の予定を 1 本にする(Actions の空き通知の絞り込み用。2026-09-27) ----
-// results: index.js の fetchAllReservations の戻り値 [{ slot, label, reservations } | { slot, label, error }]
-// tb:      index.js の fetchAllTennisbear の戻り値 [{ slot, events } | { slot, error }]
+// results: index.ts の fetchAllReservations の戻り値 [{ slot, label, reservations } | { slot, label, error }]
+// tb:      index.ts の fetchAllTennisbear の戻り値 [{ slot, events } | { slot, error }]
 // 戻り値 { plans: [{ person, label, source, date, start, end, park, facility }], failed: ['太郎(都の予約)', …] }
-//   都の予約は公園コードを courts.js の台帳で引く(監視対象外の公園は park:null = 別の場所)。テニスベアは tennisbearPlanOf と同じ
-export function buildPlans(results = [], tb = []) {
-  const plans = [];
-  const failed = [];
-  const labelOf = (slot) => (results || []).find((p) => p.slot === slot)?.label || slot;
+//   都の予約は公園コードを courts.ts の台帳で引く(監視対象外の公園は park:null = 別の場所)。テニスベアは tennisbearPlanOf と同じ
+export function buildPlans(results: readonly PersonReservations[] | null = [], tb: readonly PersonTennisbear[] | null = []): { plans: Plan[]; failed: string[] } {
+  const plans: Plan[] = [];
+  const failed: string[] = [];
+  const labelOf = (slot: string): string => (results || []).find((p) => p.slot === slot)?.label || slot;
   for (const p of results || []) {
     if (p.error) {
       failed.push(`${p.label || p.slot}(都の予約)`);
       continue;
     }
     for (const r of p.reservations || []) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(r?.date || '') || !/^\d{2}:\d{2}$/.test(r?.start || '')) continue;
+      const date = r?.date;
+      const start = r?.start;
+      if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || typeof start !== 'string' || !/^\d{2}:\d{2}$/.test(start)) continue;
       const court = courtByFacility(r.facility);
-      plans.push({ person: p.slot, label: p.label || p.slot, source: 'site', date: r.date, start: r.start, end: r.end || '', park: court ? court.parkCode : null, facility: r.facility || '' });
+      plans.push({ person: p.slot, label: p.label || p.slot, source: 'site', date, start, end: r.end || '', park: court ? court.parkCode : null, facility: r.facility || '' });
     }
   }
   for (const t of tb || []) {
@@ -397,14 +574,24 @@ export function buildPlans(results = [], tb = []) {
   plans.sort((a, b) => `${a.date} ${a.start}`.localeCompare(`${b.date} ${b.start}`));
   return { plans, failed };
 }
-// fetchResults / fetchTb(index.js が渡す。テストでは差し替え)を並行して呼び、buildPlans にかける。
+// fetchResults / fetchTb(index.ts が渡す。テストでは差し替え)を並行して呼び、buildPlans にかける。
 // どちらかが例外で落ちても、取れた方だけで返す(failed にその旨)。両方とも配線が無ければ plans:null
-export async function fetchAllPlans({ fetchResults, fetchTb } = {}) {
+export async function fetchAllPlans({ fetchResults, fetchTb }: Pick<HandleAutoOptions, 'fetchResults' | 'fetchTb'> = {}): Promise<{ plans: Plan[] | null; failed: string[] }> {
   if (typeof fetchResults !== 'function' && typeof fetchTb !== 'function') return { plans: null, failed: ['取得の配線が無い'] };
   const started = Date.now();
   const [results, tb] = await Promise.all([
-    fetchResults ? fetchResults().catch((e) => (console.error(`[auto] 都の予約の取得に失敗: ${e.message}`), null)) : Promise.resolve([]),
-    fetchTb ? fetchTb().catch((e) => (console.error(`[auto] テニスベアの予定の取得に失敗: ${e.message}`), null)) : Promise.resolve([]),
+    fetchResults
+      ? fetchResults().catch((e: unknown) => {
+          console.error(`[auto] 都の予約の取得に失敗: ${errorMessage(e)}`);
+          return null;
+        })
+      : Promise.resolve([]),
+    fetchTb
+      ? fetchTb().catch((e: unknown) => {
+          console.error(`[auto] テニスベアの予定の取得に失敗: ${errorMessage(e)}`);
+          return null;
+        })
+      : Promise.resolve([]),
   ]);
   const out = buildPlans(results || [], tb || []);
   if (results === null) out.failed.unshift('都の予約');
@@ -414,10 +601,10 @@ export async function fetchAllPlans({ fetchResults, fetchTb } = {}) {
 }
 
 // このモジュールが扱うパス(/auto/*)なら Response、それ以外は null
-//   fetchEvents: /auto/tennisbear のテニスベア取得(テストで差し替え)。fetchResults / fetchTb: /auto/plans の A・B の予定の取得(index.js が渡す)
-//   runSync: /auto/calendar-sync(フェーズ11。Pi が予約成立の直後に呼ぶ・手動の確認にも使う)の同期関数(index.js が渡す。{ persons, dryRun, reason } を受ける)
-//   cancelSite: /auto/cancel の取消関数(index.js が渡す。{ person, date, start, park, id } を受けて site.js の cancelReservation の結果を返す)
-export async function handleAuto(request, env, ctx, { now = Date.now(), fetchEvents, fetchResults, fetchTb, runSync, cancelSite, cancelLine } = {}) {
+//   fetchEvents: /auto/tennisbear のテニスベア取得(テストで差し替え)。fetchResults / fetchTb: /auto/plans の A・B の予定の取得(index.ts が渡す)
+//   runSync: /auto/calendar-sync(フェーズ11。Pi が予約成立の直後に呼ぶ・手動の確認にも使う)の同期関数(index.ts が渡す。{ persons, dryRun, reason } を受ける)
+//   cancelSite: /auto/cancel の取消関数(index.ts が渡す。{ person, date, start, park, id } を受けて site.ts の cancelReservation の結果を返す)
+export async function handleAuto(request: Request, env: Env, ctx: Pick<ExecutionContext, 'waitUntil'> | null | undefined, { now = Date.now(), fetchEvents, fetchResults, fetchTb, runSync, cancelSite, cancelLine }: HandleAutoOptions = {}): Promise<Response | null> {
   const url = new URL(request.url);
   const p = url.pathname;
   if (!p.startsWith('/auto/')) return null;
@@ -432,14 +619,20 @@ export async function handleAuto(request, env, ctx, { now = Date.now(), fetchEve
     console.warn(`[auto] 認証に失敗: ${request.method} ${p}`);
     return new Response('unauthorized', { status: 401 });
   }
-  let json = {};
+  // 本文は外から来る値なので unknown で受け、使う項目だけ field() で確かめながら読む
+  let json: unknown = {};
   if (body) {
     try {
-      json = JSON.parse(body);
+      json = parseJson(body);
     } catch {
       return new Response('bad request', { status: 400 });
     }
   }
+  const field = (key: string): unknown => {
+    // 本文が null だと項目を読めない(JavaScript のときも json.xxx で例外になっていた)
+    if (json == null) throw new TypeError('リクエストの本文が null です');
+    return prop(json, key);
+  };
 
   if (p === '/auto/state' && request.method === 'GET') {
     const [status, ex, sw, ns] = await Promise.all([autoStatus(env, now), loadExclusions(env, now), loadAutoSwitch(env), loadNotifySwitch(env)]);
@@ -451,16 +644,19 @@ export async function handleAuto(request, env, ctx, { now = Date.now(), fetchEve
     return Response.json({ ...ex, enabled: sw.enabled, notifyEnabled: ns.enabled, serverTime: now });
   }
   if (p === '/auto/exclusions' && request.method === 'POST') {
-    if (Array.isArray(json.dropAllowSlots) && json.dropAllowSlots.length) await dropAllowedSlotsAt(env, json.dropAllowSlots, now);
-    const ex = await addExcludedSlots(env, Array.isArray(json.addSlots) ? json.addSlots : [], now);
+    const dropAllowSlots = field('dropAllowSlots');
+    const addSlots = field('addSlots');
+    if (isUnknownArray(dropAllowSlots) && dropAllowSlots.length) await dropAllowedSlotsAt(env, dropAllowSlots, now);
+    const ex = await addExcludedSlots(env, isUnknownArray(addSlots) ? addSlots : [], now);
     return Response.json(ex);
   }
   // LINE の取消「はい」を Pi 経由で(2026-11-24)。{ data: postback data } → { status, reply: { text, flex? } | null }。
   // webhook の 30 秒枠の外で取り消すため、Pi が呼んで最後まで待つ(取消・除外枠の登録はここ。ログアウトとカレンダーの削除は応答の後)
   if (p === '/auto/cancel-line' && request.method === 'POST') {
     if (typeof cancelLine !== 'function') return new Response('not implemented', { status: 501 });
-    if (typeof json.data !== 'string' || !json.data) return new Response('bad request', { status: 400 });
-    const r = await cancelLine(json.data);
+    const data = field('data');
+    if (typeof data !== 'string' || !data) return new Response('bad request', { status: 400 });
+    const r = await cancelLine(data);
     if (r.after?.length) {
       const done = Promise.allSettled(r.after.map((fn) => fn()));
       if (ctx?.waitUntil) ctx.waitUntil(done);
@@ -469,27 +665,33 @@ export async function handleAuto(request, env, ctx, { now = Date.now(), fetchEve
   }
   if (p === '/auto/cancel' && request.method === 'POST') {
     if (typeof cancelSite !== 'function') return new Response('not implemented', { status: 501 });
-    const { person, date, start, park } = json;
-    const id = typeof json.id === 'string' && json.id ? json.id : undefined;
-    if ((person !== 'A' && person !== 'B') || !/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !/^\d{2}:\d{2}$/.test(start || '') || !PARK_NAMES[park]) return new Response('bad request', { status: 400 });
+    const person = field('person');
+    const date = field('date');
+    const start = field('start');
+    const park = field('park');
+    const rawId = field('id');
+    const id = typeof rawId === 'string' && rawId ? rawId : undefined;
+    if ((person !== 'A' && person !== 'B') || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || typeof start !== 'string' || !/^\d{2}:\d{2}$/.test(start) || typeof park !== 'string' || !PARK_NAMES[park]) {
+      return new Response('bad request', { status: 400 });
+    }
     const today = jstTodayIso(now);
     if (date < today || isPenaltyPeriod(date, today)) {
       console.warn(`[auto] /auto/cancel: ${date} は取消にペナルティが付く期間(または過去)のため取り消しません`);
       return Response.json({ status: 'penalty' });
     }
-    let result;
+    let result: AutoCancelResult;
     try {
       result = await cancelSite({ person, date, start, park, id });
     } catch (e) {
-      console.error(`[auto] /auto/cancel に失敗: ${e.message}`);
-      return Response.json({ status: e.name === 'AuthError' ? 'auth_error' : 'failed' });
+      console.error(`[auto] /auto/cancel に失敗: ${errorMessage(e)}`);
+      return Response.json({ status: errorName(e) === 'AuthError' ? 'auth_error' : 'failed' });
     }
     console.log(`[auto] /auto/cancel(乗り換え): ${result.status} ${person} ${date} ${start} ${PARK_NAMES[park]}`);
     if (result.status === 'success') {
       try {
         await addExcludedSlots(env, [{ park, date, start, reason: 'cancel' }], now);
       } catch (e) {
-        console.error(`[auto] 除外枠の登録に失敗(取消自体は成功): ${e.message}`);
+        console.error(`[auto] 除外枠の登録に失敗(取消自体は成功): ${errorMessage(e)}`);
       }
     }
     const r = result.reservation;
@@ -500,21 +702,24 @@ export async function handleAuto(request, env, ctx, { now = Date.now(), fetchEve
   }
   if (p === '/auto/calendar-sync' && request.method === 'POST') {
     if (typeof runSync !== 'function') return new Response('not implemented', { status: 501 });
-    if (json.person !== undefined && json.person !== 'A' && json.person !== 'B') return new Response('bad request', { status: 400 });
+    const person = field('person');
+    const reason = field('reason');
+    if (person !== undefined && person !== 'A' && person !== 'B') return new Response('bad request', { status: 400 });
     try {
-      return Response.json(await runSync({ persons: json.person ? [json.person] : null, dryRun: json.dryRun === true, reason: typeof json.reason === 'string' ? json.reason.slice(0, 20) : 'manual' }));
+      return Response.json(await runSync({ persons: person ? [person] : null, dryRun: field('dryRun') === true, reason: typeof reason === 'string' ? reason.slice(0, 20) : 'manual' }));
     } catch (e) {
-      console.error(`[gcal] /auto/calendar-sync に失敗: ${e.message}`);
+      console.error(`[gcal] /auto/calendar-sync に失敗: ${errorMessage(e)}`);
       return Response.json({ error: 'カレンダーの同期に失敗しました' }, { status: 502 });
     }
   }
   if (p === '/auto/tennisbear' && request.method === 'POST') {
-    if (json.person !== 'A' && json.person !== 'B') return new Response('bad request', { status: 400 });
+    const person = field('person');
+    if (person !== 'A' && person !== 'B') return new Response('bad request', { status: 400 });
     try {
-      return Response.json(await fetchTennisbearPlans(env, json.person, fetchEvents ? { fetchEvents } : {}));
+      return Response.json(await fetchTennisbearPlans(env, person, fetchEvents ? { fetchEvents } : {}));
     } catch (e) {
-      console.error(`[tb:${json.person}] 自動予約向けの取得に失敗: ${e.message}`);
-      return Response.json({ error: `テニスベアの予定を取得できませんでした(${e.name === 'TennisbearAuthError' ? '認証エラー' : e.name === 'TimeoutError' ? 'タイムアウト' : 'エラー'})` }, { status: 502 });
+      console.error(`[tb:${person}] 自動予約向けの取得に失敗: ${errorMessage(e)}`);
+      return Response.json({ error: `テニスベアの予定を取得できませんでした(${errorName(e) === 'TennisbearAuthError' ? '認証エラー' : errorName(e) === 'TimeoutError' ? 'タイムアウト' : 'エラー'})` }, { status: 502 });
     }
   }
   return new Response('not found', { status: 404 });
@@ -522,7 +727,7 @@ export async function handleAuto(request, env, ctx, { now = Date.now(), fetchEve
 
 // ---- 「せってい」カードの postback data(短い署名付き) ----
 const POSTBACK_KINDS = ['a', 'd', 's', 'b', 't', 'c', 'u']; // a 除外日を追加 / d 除外日を解除 / s 除外枠を解除 / b 対象枠を追加(日付ピッカー) / t 時間帯・コートの選択を切り替え / c 決定(まとめて追加) / u 対象枠を解除
-export async function signAutoData(secret, kind, value, exp) {
+export async function signAutoData(secret: string | undefined, kind: string, value: string | null | undefined, exp: number): Promise<string> {
   if (!secret) throw new Error('署名鍵が未設定です');
   if (!POSTBACK_KINDS.includes(kind)) throw new Error('kind が不正です');
   const v = String(value || '-');
@@ -531,7 +736,7 @@ export async function signAutoData(secret, kind, value, exp) {
   const sig = b64u((await hmac(secret, body)).slice(0, SIG_BYTES));
   return `${body}.${sig}`;
 }
-export async function verifyAutoData(secret, data, now = Date.now()) {
+export async function verifyAutoData(secret: string | undefined, data: unknown, now: number = Date.now()): Promise<AutoData | null> {
   if (!secret || typeof data !== 'string' || !data.startsWith(AUTO_POSTBACK_PREFIX)) return null;
   const dot = data.lastIndexOf('.');
   if (dot < 0) return null;
@@ -539,15 +744,17 @@ export async function verifyAutoData(secret, data, now = Date.now()) {
   const expected = b64u((await hmac(secret, body)).slice(0, SIG_BYTES));
   if (!safeEqual(expected, data.slice(dot + 1))) return null;
   const f = body.split('|');
-  if (f.length !== 4 || !POSTBACK_KINDS.includes(f[1]) || !/^\d+$/.test(f[3])) return null;
-  return { kind: f[1], value: f[2], exp: Number(f[3]), expired: Number(f[3]) * 1000 < now };
+  const [, kind, value, exp] = f;
+  // (4 つあることを見たうえで、型の上でも「全部ある」と分かるように undefined も確かめる)
+  if (f.length !== 4 || kind === undefined || value === undefined || exp === undefined || !POSTBACK_KINDS.includes(kind) || !/^\d+$/.test(exp)) return null;
+  return { kind, value, exp: Number(exp), expired: Number(exp) * 1000 < now };
 }
 
 // 「じどうおん」「じどうおふ」への返信。スイッチを KV に保存し、状態カードに結果を添えて返す
-export async function handleAutoSwitchCommand(env, enabled, { now = Date.now() } = {}) {
+export async function handleAutoSwitchCommand(env: Env, enabled: boolean, { now = Date.now() }: { now?: number | undefined } = {}): Promise<SettingsReply> {
   await setAutoSwitch(env, enabled, now);
   const status = await autoStatus(env, now);
-  let note;
+  let note: string;
   if (enabled) {
     note = '自動予約を ON にしました。Pi は次の照会(1〜3 分以内)から予約を再開します';
     if (status.reachable && status.mode !== 'on' && status.mode !== 'paused') {
@@ -562,7 +769,7 @@ export async function handleAutoSwitchCommand(env, enabled, { now = Date.now() }
 }
 
 // 「つうちおん」「つうちおふ」への返信。空き通知カードのスイッチを KV に保存し、状態カードに結果を添えて返す
-export async function handleNotifySwitchCommand(env, enabled, { now = Date.now() } = {}) {
+export async function handleNotifySwitchCommand(env: Env, enabled: boolean, { now = Date.now() }: { now?: number | undefined } = {}): Promise<SettingsReply> {
   await setNotifySwitch(env, enabled, now);
   const note = enabled
     ? '空き通知を ON にしました。次の空きチェック(3 分以内)から、新しい空きのカードが届きます'
@@ -571,72 +778,81 @@ export async function handleNotifySwitchCommand(env, enabled, { now = Date.now()
 }
 
 // 「せってい」への返信(設定メニューのカード)。戻り値 { flex, text }
-export async function buildAutoSettingsReply(env, { now = Date.now(), note = null } = {}) {
-  const [status, ex, sw, ns] = await Promise.all([autoStatus(env, now), loadExclusions(env, now), loadAutoSwitch(env), loadNotifySwitch(env)]);
-  status.enabled = sw.enabled;
-  status.notifyEnabled = ns.enabled;
+export async function buildAutoSettingsReply(env: Env, { now = Date.now(), note = null }: { now?: number | undefined; note?: string | null | undefined } = {}): Promise<SettingsReply> {
+  const [piStatus, ex, sw, ns] = await Promise.all([autoStatus(env, now), loadExclusions(env, now), loadAutoSwitch(env), loadNotifySwitch(env)]);
+  const status = { ...piStatus, enabled: sw.enabled, notifyEnabled: ns.enabled };
   const today = jstTodayIso(now);
   const exp = Math.floor(now / 1000) + SETTINGS_BUTTON_TTL_SEC;
   const secret = env.BOOKING_SIGNING_SECRET;
-  const dates = [];
+  const dates: SettingsModel['dates'] = [];
   for (const d of ex.dates) dates.push({ date: d, removeData: await signAutoData(secret, 'd', d.replace(/-/g, ''), exp) });
-  const slots = [];
+  const slots: SlotRow[] = [];
   for (const s of ex.slots) {
     slots.push({ ...s, removeData: await signAutoData(secret, 's', `${s.park}_${s.date.replace(/-/g, '')}_${s.start.replace(':', '')}`, exp) });
   }
   const addData = await signAutoData(secret, 'a', '-', exp);
   // 追加枠(2026-10-25)。各行に「解除」(u)、見出しの右に「＋ 追加」(b。日付ピッカー → 時間帯とコートを選ぶカード)
-  const allowSlots = [];
+  const allowSlots: SlotRow[] = [];
   for (const s of ex.allowSlots) {
     allowSlots.push({ ...s, penalty: isPenaltyPeriod(s.date, today), removeData: await signAutoData(secret, 'u', slotValueOf(s), exp) });
   }
   const addSlotData = await signAutoData(secret, 'b', '-', exp);
-  const model = { status, dates, slots, allowSlots, addData, addSlotData, today, maxDate: addDaysIso(today, MAX_DAYS_AHEAD), note };
+  const model: SettingsModel = { status, dates, slots, allowSlots, addData, addSlotData, today, maxDate: addDaysIso(today, MAX_DAYS_AHEAD), note };
   return { flex: buildAutoSettingsFlex(model), text: autoSettingsText(model) };
 }
 // postback の値。解除(u)は 1 枠 "<公園コード>_YYYYMMDD_HHMM"。選択の切り替え(t)・決定(c)は "<公園コード>-…_YYYYMMDD_<開始時>-…_<予約済みの開始時>-…"
 // (公園・時間帯とも無ければ "0"。開始時は 2 桁)。例 "1050-1160_20261026_13-15-17_09"
 //   4 つ目の「予約済みの開始時」は 2026-11-03 追加: 日を選んだときに A・B の都の予約一覧を見て決め、以後のカードはこれを持ち回る
 //   (押すたびにサイトへ見に行かない)。この時間帯は選べない。古い形(3 つ)のカードも受け付ける
-const slotValueOf = (s) => `${s.park}_${s.date.replace(/-/g, '')}_${s.start.replace(':', '')}`;
-const hoursValueOf = (hours) => (hours.length ? [...hours].sort((a, b) => a - b).map((h) => String(h).padStart(2, '0')).join('-') : '0');
-const pickValueOf = (parks, hours, date, blocked = []) => `${parks.length ? [...parks].sort().join('-') : '0'}_${date.replace(/-/g, '')}_${hoursValueOf(hours)}_${hoursValueOf(blocked)}`;
+const slotValueOf = (s: ExclusionSlot): string => `${s.park}_${s.date.replace(/-/g, '')}_${s.start.replace(':', '')}`;
+const hoursValueOf = (hours: number[]): string => (hours.length ? hours.toSorted((a, b) => a - b).map((h) => String(h).padStart(2, '0')).join('-') : '0');
+const pickValueOf = (parks: string[], hours: number[], date: string, blocked: number[] = []): string => `${parks.length ? parks.toSorted().join('-') : '0'}_${date.replace(/-/g, '')}_${hoursValueOf(hours)}_${hoursValueOf(blocked)}`;
 // 戻り値 { park, date, start } | null
-function parseSlotValue(value) {
+function parseSlotValue(value: string): { park: string; date: string; start: string } | null {
   const m = String(value).match(/^(\d{4})_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})$/);
-  if (!m || !PARK_NAMES[m[1]]) return null;
-  return { park: m[1], date: `${m[2]}-${m[3]}-${m[4]}`, start: `${m[5]}:${m[6]}` };
+  if (!m) return null;
+  // 一致したときは 6 つの ( ) が必ず入っている(既定値の '' は型のためで、使われない)
+  const [, park = '', y = '', mo = '', d = '', hh = '', mi = ''] = m;
+  if (!PARK_NAMES[park]) return null;
+  return { park, date: `${y}-${mo}-${d}`, start: `${hh}:${mi}` };
 }
 // 戻り値 { parks: ['1040', …], hours: [13, 15, …], blocked: [9, …], date } | null。知らない公園コード・無い開始時は落とす
-function parsePickValue(value) {
+function parsePickValue(value: string): { parks: string[]; hours: number[]; blocked: number[]; date: string } | null {
   const m = String(value).match(/^(0|\d{4}(?:-\d{4})*)_(\d{4})(\d{2})(\d{2})_(0|\d{2}(?:-\d{2})*)(?:_(0|\d{2}(?:-\d{2})*))?$/);
   if (!m) return null;
-  const parks = m[1] === '0' ? [] : [...new Set(m[1].split('-'))].filter((p) => PARK_NAMES[p]);
-  const hoursOf = (v) => (!v || v === '0' ? [] : [...new Set(v.split('-').map(Number))].filter((h) => START_HOURS.includes(h)));
-  const blocked = hoursOf(m[6]);
-  return { parks, hours: hoursOf(m[5]).filter((h) => !blocked.includes(h)), blocked, date: `${m[2]}-${m[3]}-${m[4]}` };
+  // 一致したときは前の 5 つの ( ) が必ず入っている(既定値の '' は型のためで、使われない)。6 つ目(予約済み)は古いカードには無い
+  const [, parksRaw = '', y = '', mo = '', d = '', hoursRaw = '', blockedRaw] = m;
+  const parks = parksRaw === '0' ? [] : [...new Set(parksRaw.split('-'))].filter((p) => PARK_NAMES[p]);
+  const hoursOf = (v: string | undefined): number[] => (!v || v === '0' ? [] : [...new Set(v.split('-').map(Number))].filter((h) => START_HOURS.includes(h)));
+  const blocked = hoursOf(blockedRaw);
+  return { parks, hours: hoursOf(hoursRaw).filter((h) => !blocked.includes(h)), blocked, date: `${y}-${mo}-${d}` };
 }
 // その日に A・B のどちらかが既に取っている都の予約と時間が重なる開始時(2026-11-03)。results = fetchAllReservations の戻り値。
 // 戻り値 { blocked: [9, …], failed: ['太郎(都の予約)', …] }(failed があれば、その人の分は分からない)
-export function blockedHoursOf(results, date) {
+export function blockedHoursOf(results: readonly PersonReservations[] | null, date: string): { blocked: number[]; failed: string[] } {
   const { plans, failed } = buildPlans(results, []);
-  const blocked = START_HOURS.filter((h) => plans.some((p) => p.date === date && minutesOf(p.start) < (h + 2) * 60 && h * 60 < (minutesOf(p.end) ?? minutesOf(p.start) + 120)));
+  // 開始時刻は buildPlans が "HH:MM" と確かめているので、読めない(null)ことはない。?? 0 は型のため(JavaScript の比較・足し算でも null は 0 として扱われていた)
+  const startMin = (p: Plan): number => minutesOf(p.start) ?? 0;
+  const blocked = START_HOURS.filter((h) => plans.some((p) => p.date === date && startMin(p) < (h + 2) * 60 && h * 60 < (minutesOf(p.end) ?? startMin(p) + 120)));
   return { blocked, failed };
 }
-const minutesOf = (hhmm) => {
+const minutesOf = (hhmm: string | null | undefined): number | null => {
   const m = String(hhmm ?? '').match(/^(\d{1,2}):(\d{2})$/);
   return m ? Number(m[1]) * 60 + Number(m[2]) : null;
 };
 // 指定できる日か(実在する日で、今日〜今日+MAX_DAYS_AHEAD)
-const isPickableDate = (date, today) => /^\d{4}-\d{2}-\d{2}$/.test(date) && addDaysIso(date, 0) === date && date >= today && date <= addDaysIso(today, MAX_DAYS_AHEAD);
+const isPickableDate = (date: string, today: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(date) && addDaysIso(date, 0) === date && date >= today && date <= addDaysIso(today, MAX_DAYS_AHEAD);
 // その日のうち、まだ始まっていない枠の開始時
-const futureHours = (date, now) => START_HOURS.filter((h) => jstDateTimeMs(date, hhmmOf(h)) > now);
+const futureHours = (date: string, now: number): number[] => START_HOURS.filter((h) => jstDateTimeMs(date, hhmmOf(h)) > now);
 // 時間帯とコートを選ぶカード(複数選択。2026-10-25)。hours/parks = いま選んでいるもの。各行のボタンには「押した後の選択」を載せ、「決定」には今の選択を載せる。
 //   blocked = 既に予約がある開始時(押せない行「予約済み」として出す。2026-11-03)。warn = カードに添える注意(予約一覧が取れなかった等)
-async function buildPickReply(env, { date, hours, parks, blocked = [], today, now, warn = null }) {
+async function buildPickReply(
+  env: Env,
+  { date, hours, parks, blocked = [], today, now, warn = null }: { date: string; hours: number[]; parks: string[]; blocked?: number[] | undefined; today: string; now: number; warn?: string | null | undefined }
+): Promise<SettingsReply> {
   const exp = Math.floor(now / 1000) + SETTINGS_BUTTON_TTL_SEC;
   const secret = env.BOOKING_SIGNING_SECRET;
-  const hourRows = [];
+  const hourRows: HourRow[] = [];
   for (const h of futureHours(date, now)) {
     if (blocked.includes(h)) {
       hourRows.push({ hour: h, label: `${h}:00〜${h + 2}:00`, selected: false, blocked: true, data: null });
@@ -646,7 +862,7 @@ async function buildPickReply(env, { date, hours, parks, blocked = [], today, no
     const next = on ? hours.filter((x) => x !== h) : [...hours, h];
     hourRows.push({ hour: h, label: `${h}:00〜${h + 2}:00`, selected: on, data: await signAutoData(secret, 't', pickValueOf(parks, next, date, blocked), exp) });
   }
-  const parkRows = [];
+  const parkRows: ParkRow[] = [];
   for (const [park, name] of Object.entries(PARK_NAMES)) {
     const on = parks.includes(park);
     const next = on ? parks.filter((p) => p !== park) : [...parks, park];
@@ -654,7 +870,7 @@ async function buildPickReply(env, { date, hours, parks, blocked = [], today, no
   }
   const count = hours.length * parks.length;
   const confirmData = count ? await signAutoData(secret, 'c', pickValueOf(parks, hours, date, blocked), exp) : null;
-  const model = { date, penalty: isPenaltyPeriod(date, today), hours: hourRows, parks: parkRows, count, confirmData, warn };
+  const model: PickModel = { date, penalty: isPenaltyPeriod(date, today), hours: hourRows, parks: parkRows, count, confirmData, warn };
   return { flex: buildPickFlex(model), text: pickText(model) };
 }
 
@@ -663,9 +879,14 @@ export const MSG_AUTO_BAD_DATE = 'その日は指定できません(今日から
 export const MSG_AUTO_BAD_SLOT = 'その枠は指定できません(今日から 35 日先までの、まだ始まっていない枠だけ)。「せってい」からやり直してください';
 
 // 「せってい」カードのボタン(postback)を処理する。戻り値 { flex, text } | { text } | null(無視)
-//   fetchResults: A・B の都の予約一覧の取得(index.js の fetchAllReservations。追加枠の日を選んだとき、予約済みの時間帯を選べなくするのに使う。2026-11-03)。
+//   fetchResults: A・B の都の予約一覧の取得(index.ts の fetchAllReservations。追加枠の日を選んだとき、予約済みの時間帯を選べなくするのに使う。2026-11-03)。
 //   無ければ(テスト等)全部の時間帯を出す
-export async function handleAutoPostback(env, data, params, { now = Date.now(), fetchResults = null } = {}) {
+export async function handleAutoPostback(
+  env: Env,
+  data: unknown,
+  params: unknown,
+  { now = Date.now(), fetchResults = null }: { now?: number | undefined; fetchResults?: (() => Promise<PersonReservations[]>) | null | undefined } = {}
+): Promise<Reply | null> {
   const t = await verifyAutoData(env.BOOKING_SIGNING_SECRET, data, now);
   if (!t) {
     console.warn('[auto] 署名不正の postback を無視しました');
@@ -673,14 +894,15 @@ export async function handleAutoPostback(env, data, params, { now = Date.now(), 
   }
   if (t.expired) return { text: MSG_AUTO_EXPIRED };
   const today = jstTodayIso(now);
-  const fmt = (iso) => {
+  const fmt = (iso: string): string => {
     const [y, m, d] = iso.split('-').map(Number);
-    return `${m}/${d}(${'日月火水木金土'[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]})`;
+    return `${m}/${d}(${'日月火水木金土'[new Date(Date.UTC(y ?? NaN, (m ?? NaN) - 1, d ?? NaN)).getUTCDay()]})`;
   };
-  let note;
+  let note: string;
   if (t.kind === 'a') {
-    const picked = params?.date;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(picked || '') || picked < today || picked > addDaysIso(today, MAX_DAYS_AHEAD)) return { text: MSG_AUTO_BAD_DATE };
+    // params は LINE の日付ピッカーが付ける値(外から来る)。date が "YYYY-MM-DD" の文字列かを確かめる
+    const picked = prop(params, 'date');
+    if (typeof picked !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(picked) || picked < today || picked > addDaysIso(today, MAX_DAYS_AHEAD)) return { text: MSG_AUTO_BAD_DATE };
     await addExcludedDate(env, picked, now);
     note = `${fmt(picked)} を除外日に追加しました(この日は自動予約せず、空き通知もしません)`;
     console.log(`[auto] 除外日を追加: ${picked}`);
@@ -691,18 +913,18 @@ export async function handleAutoPostback(env, data, params, { now = Date.now(), 
     console.log(`[auto] 除外日を解除: ${iso}`);
   } else if (t.kind === 'b') {
     // 日付ピッカーで日を選んだ → 時間帯とコートを選ぶカードを返す(まだ KV には書かない)。その日の枠が全部始まっていれば断る
-    const date = String(params?.date || '');
+    const date = str(prop(params, 'date') || '');
     if (!isPickableDate(date, today) || !futureHours(date, now).length) return { text: MSG_AUTO_BAD_SLOT };
     // A・B の都の予約一覧を見て、既に予約がある時間帯は選べない行にする(2026-11-03)。取れなかった人がいれば注意を添えて全部出す
-    let blocked = [];
-    let warn = null;
+    let blocked: number[] = [];
+    let warn: string | null = null;
     if (typeof fetchResults === 'function') {
       try {
         const r = blockedHoursOf(await fetchResults(), date);
         blocked = r.blocked;
         if (r.failed.length) warn = `${r.failed.join('・')}が取れなかったため、予約済みの時間帯も出ています`;
       } catch (e) {
-        console.warn(`[auto] 追加枠: 予約一覧が取れませんでした(${e.message})`);
+        console.warn(`[auto] 追加枠: 予約一覧が取れませんでした(${errorMessage(e)})`);
         warn = '都の予約一覧が取れなかったため、予約済みの時間帯も出ています';
       }
     }
@@ -721,7 +943,7 @@ export async function handleAutoPostback(env, data, params, { now = Date.now(), 
       return buildPickReply(env, { date: s.date, hours, parks: s.parks, blocked: s.blocked, today, now });
     }
     if (!hours.length || !s.parks.length) return { text: MSG_AUTO_BAD_SLOT };
-    const toAdd = [];
+    const toAdd: { park: string; date: string; start: string }[] = [];
     for (const park of s.parks) for (const h of hours) toAdd.push({ park, date: s.date, start: hhmmOf(h) });
     await addAllowedSlots(env, toAdd, now);
     const added = toAdd.map((a) => `${a.park}|${a.date}|${a.start}`);
@@ -736,10 +958,12 @@ export async function handleAutoPostback(env, data, params, { now = Date.now(), 
     note = `${fmt(s.date)} ${s.start.replace(/^0/, '')} ${PARK_NAMES[s.park]} を追加枠から外しました(普段の判定に戻ります)`;
     console.log(`[auto] 追加枠を解除: ${key}`);
   } else {
-    const [park, ymd, hhmm] = t.value.split('_');
+    const [park = '', ymd, hhmm] = t.value.split('_');
+    // 値は自分で署名したものなので 3 つに分かれる。分かれなければ壊れている(JavaScript のときも ymd.slice で例外になっていた)
+    if (ymd === undefined || hhmm === undefined) throw new TypeError('除外枠の値の形が違います');
     const key = `${park}|${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}|${hhmm.slice(0, 2)}:${hhmm.slice(2, 4)}`;
     await removeExcludedSlot(env, key, now);
-    note = `${fmt(key.split('|')[1])} ${hhmm.slice(0, 2)}:${hhmm.slice(2, 4)} ${PARK_NAMES[park] || park} の除外を解除しました(空きが出れば自動予約の対象になります)`;
+    note = `${fmt(key.split('|')[1] ?? '')} ${hhmm.slice(0, 2)}:${hhmm.slice(2, 4)} ${PARK_NAMES[park] || park} の除外を解除しました(空きが出れば自動予約の対象になります)`;
     console.log(`[auto] 除外枠を解除: ${key}`);
   }
   return buildAutoSettingsReply(env, { now, note });

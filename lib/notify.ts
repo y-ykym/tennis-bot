@@ -240,7 +240,7 @@ function badge(text: string, { bg, fg }: { bg: string; fg: string }): FlexBox {
   };
 }
 
-// 左の日付タイル: 「11/14」を大きく、その下に曜日(worker/src/flex.js の dateTile と同じ形)
+// 左の日付タイル: 「11/14」を大きく、その下に曜日(worker/src/flex.ts の dateTile と同じ形)
 const TILE_WIDTH = '58px';
 function dateTile(dateStr: string): FlexBox {
   const [, m, d] = dateStr.split('-').map(Number);

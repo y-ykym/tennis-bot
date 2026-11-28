@@ -25,7 +25,7 @@
 //
 // 枠キー(除外枠・冪等判定・差分に使う): "<公園コード>|<YYYY-MM-DD>|<HH:MM 開始>"  例 "1160|2026-09-27|13:00"
 //   公園名の表記揺れ(「No.1」「公園」の有無)に影響されないよう、名前ではなく公園コードで表す。
-//   Worker 側(worker/src/auto.js)も同じ形式で組む。
+//   Worker 側(worker/src/auto.ts)も同じ形式で組む。
 //
 // TypeScript(Node 標準 + japanese-holidays)。Node が型を消してそのまま動かす。Pi・Actions からは require('…/lib/auto-rules.ts') で読む
 // ============================================================

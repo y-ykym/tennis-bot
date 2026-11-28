@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatReply, formatDate, formatTime, jstTodayIso, mergedRows, mergeSameSlot, MSG_NO_RESERVATIONS, MSG_FETCH_FAILED } from '../src/format.js';
+import { formatReply, formatDate, formatTime, jstTodayIso, mergedRows, mergeSameSlot, MSG_NO_RESERVATIONS, MSG_FETCH_FAILED } from '../src/format.ts';
 
 const A = [
   { date: '2026-09-13', start: '11:00', end: '13:00', facility: '亀戸中央公園' },

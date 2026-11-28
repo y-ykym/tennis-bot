@@ -9,7 +9,7 @@
 //   次の発言が来ると消える・最大 13 個・label は 20 文字まで。
 //
 //   このファイルは Pi(booking/)と GitHub Actions(lib/notify.ts)用。
-//   Worker 用の同じ一覧は worker/src/commands.js(ESM)にあり、両方が同じ中身であることを
+//   Worker 用の同じ一覧は worker/src/commands.ts(ESM)にあり、両方が同じ中身であることを
 //   worker/test/commands.test.mjs が確かめる(ずれたらテストが落ちる)。
 // ============================================================
 

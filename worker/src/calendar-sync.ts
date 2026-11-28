@@ -5,7 +5,7 @@
 //   元は「よやく」と同じ: 都の予約(fetchAllReservations)+ テニスベアの参加予定(fetchAllTennisbear)。
 //
 //   runCalendarSync(env, { fetchResults, fetchTb, now, push, gcal, persons, dryRun, reason })
-//     毎時 0 分の Cron(index.js の scheduled)と、Pi・Worker からの直後の同期(/auto/calendar-sync)の両方から呼ぶ。
+//     毎時 0 分の Cron(index.ts の scheduled)と、Pi・Worker からの直後の同期(/auto/calendar-sync)の両方から呼ぶ。
 //     人ごとに: 望む予定(wanted)を組み → カレンダーからボットの予定(今日以降)を一覧 → 差分を 追加 / 更新 / 削除。
 //     戻り値 { A: { inserted, updated, deleted, remaining, errors, wanted, existing }, B: …, skipped?, authFailed }
 //   removeCalendarEvent(env, slot, key)
@@ -25,10 +25,125 @@
 //   - CALENDAR_SYNC(wrangler.toml [vars]): "on" = 同期する / "dry" = やることをログに出すだけでカレンダーに触らない(初回の確認用。
 //     /auto/calendar-sync の結果にも plan が返る)/ "off" = 何もしない
 // ============================================================
-import { createGcalClient, isGcalAuthError, BOT_MARK_KEY, BOT_MARK_VALUE, BOT_ID_KEY } from './gcal.js';
-import { EVENT_INFO_URL } from './tennisbear.js';
-import { pushText } from './line.js';
-import { withPushLog } from './push-log.js';
+import { createGcalClient, isGcalAuthError, BOT_MARK_KEY, BOT_MARK_VALUE, BOT_ID_KEY } from './gcal.ts';
+import { EVENT_INFO_URL } from './tennisbear.ts';
+import { pushText } from './line.ts';
+import { withPushLog } from './push-log.ts';
+import { errorMessage, isRecord, parseJson, prop, str } from './guard.ts';
+import type { GcalClient } from './gcal.ts';
+import type { Env, Log, Person, PushFn } from './types.ts';
+
+// カレンダーに載せたい予定 1 件(都の予約・テニスベアの予定から組む)
+export interface WantedEvent {
+  key: string; // 目印('site:<予約番号>' | 'tb:<イベントID>')
+  summary: string;
+  location: string;
+  description: string;
+  startMs: number;
+  endMs: number;
+}
+
+// 都の予約のうち、予定を組むのに使う項目(site.ts の Reservation や「よやく」の行をそのまま渡せる)
+export interface SiteSource {
+  id?: string | null | undefined;
+  date?: string | null | undefined;
+  start?: string | null | undefined;
+  end?: string | null | undefined;
+  facility?: string | null | undefined;
+  purpose?: string | null | undefined;
+}
+
+// テニスベアの予定のうち、予定を組むのに使う項目(tennisbear.ts の TbEvent をそのまま渡せる)
+export interface TbSource {
+  id?: string | null | undefined;
+  date?: string | null | undefined;
+  start?: string | null | undefined;
+  end?: string | null | undefined;
+  title?: string | null | undefined;
+  facility?: string | null | undefined;
+  organizerName?: string | null | undefined;
+  tbStatus?: string | null | undefined;
+}
+
+// 1 人ぶんの取得結果(index.ts の fetchAllReservations / fetchAllTennisbear の戻り値の 1 件)。失敗なら error
+export interface SiteFetchResult {
+  slot: string;
+  reservations?: (SiteSource | null | undefined)[] | null | undefined;
+  error?: unknown;
+}
+export interface TbFetchResult {
+  slot: string;
+  events?: (TbSource | null | undefined)[] | null | undefined;
+  error?: unknown;
+}
+
+// 元ごとに「消してよいか」(取得に失敗した元は false)
+export interface AllowDelete {
+  site: boolean;
+  tb: boolean;
+}
+
+// 差分(diffEvents の戻り値)。id・key はカレンダーにある予定から取ったまま(文字列とは限らないので、使うときに文字にする)
+export interface EventDiff {
+  inserts: WantedEvent[];
+  updates: { id: unknown; w: WantedEvent }[];
+  deletes: { id: unknown; key: unknown; reason: string }[];
+}
+
+// 1 人ぶんの同期の結果
+export interface SyncStats {
+  inserted: number;
+  updated: number;
+  deleted: number;
+  errors: number;
+  remaining: number; // 上限で次回に回した件数
+  wanted: number;
+  existing: number;
+  dryRun: boolean;
+  plan?: { inserts: string[]; updates: string[]; deletes: unknown[] }; // dry-run のとき、やる予定だったこと
+  noDelete?: string[]; // 取得に失敗して削除を見送った元
+}
+// 1 人ぶんの同期が失敗したとき
+export interface SyncFailure {
+  error: unknown; // 失敗の文面
+  auth: boolean; // 認証・権限のエラーか
+}
+
+// 同期全体の結果(runCalendarSync の戻り値)
+export interface SyncSkipped {
+  skipped: 'disabled' | 'no-calendar';
+}
+export interface SyncOutcome {
+  reason: string;
+  dryRun: boolean;
+  authFailed: boolean;
+  A?: SyncStats | SyncFailure;
+  B?: SyncStats | SyncFailure;
+}
+
+// 認証・権限の失敗の記録(KV calendar_sync_state)
+export interface SyncState {
+  since: number; // 失敗が始まった時刻(ms)
+  alerted?: boolean | undefined; // LINE に知らせたか(無ければ「まだ」)
+  alertedAt?: number;
+}
+function isSyncState(v: unknown): v is SyncState {
+  return isRecord(v) && typeof v.since === 'number' && (v.alerted === undefined || typeof v.alerted === 'boolean');
+}
+
+export interface SyncOptions {
+  fetchResults?: ((slots: Person[]) => Promise<SiteFetchResult[]>) | undefined;
+  fetchTb?: ((slots: Person[]) => Promise<TbFetchResult[]>) | undefined;
+  now?: number | undefined;
+  push?: PushFn<string> | undefined;
+  gcal?: GcalClient | undefined;
+  persons?: string[] | null | undefined; // この人だけ同期する(無ければ全員)
+  dryRun?: boolean | undefined;
+  reason?: string | undefined;
+  maxChanges?: number | undefined;
+}
+
+const PEOPLE: Person[] = ['A', 'B'];
 
 export const MAX_CALENDAR_CHANGES = 20;
 // 終了時刻が取れないときの長さ(都のコートは 2 時間単位)
@@ -44,45 +159,52 @@ export const DESCRIPTION_FOOTER = '自動登録: テニス予約ボット(手で
 export const EVENT_COLOR_ID = '5';
 
 const JST_MS = 9 * 60 * 60 * 1000;
-export const jstTodayIso = (now = Date.now()) => new Date(now + JST_MS).toISOString().slice(0, 10);
-export const jstMs = (dateIso, hhmm) => Date.parse(`${dateIso}T${hhmm}:00+09:00`);
+export const jstTodayIso = (now: number = Date.now()): string => new Date(now + JST_MS).toISOString().slice(0, 10);
+export const jstMs = (dateIso: string, hhmm: string): number => Date.parse(`${dateIso}T${hhmm}:00+09:00`);
 // ミリ秒 → "YYYY-MM-DDTHH:MM:SS+09:00"(Google に渡す形)
-export const toJstIso = (ms) => `${new Date(ms + JST_MS).toISOString().slice(0, 19)}+09:00`;
+export const toJstIso = (ms: number): string => `${new Date(ms + JST_MS).toISOString().slice(0, 19)}+09:00`;
 
 // 'on' | 'dry' | 'off'(不明な値は on)
-export function calendarSyncMode(env) {
+export function calendarSyncMode(env: Env): 'on' | 'dry' | 'off' {
   const v = String(env.CALENDAR_SYNC || 'on').trim().toLowerCase();
   return v === 'off' || v === 'dry' ? v : 'on';
 }
-export function calendarSyncEnabled(env) {
+export function calendarSyncEnabled(env: Env): boolean {
   if (calendarSyncMode(env) === 'off') return false;
   return !!(env.GCAL_CLIENT_EMAIL && env.GCAL_PRIVATE_KEY);
 }
 // 書き先が登録されている人だけ(B が未登録なら A だけ)
-export function configuredCalendars(env) {
-  return ['A', 'B'].map((slot) => ({ slot, calendarId: env[`GCAL_CALENDAR_ID_${slot}`] })).filter((p) => p.calendarId);
+export function configuredCalendars(env: Env): { slot: Person; calendarId: string }[] {
+  return PEOPLE.flatMap((slot) => {
+    const calendarId = env[`GCAL_CALENDAR_ID_${slot}` as const];
+    return calendarId ? [{ slot, calendarId }] : [];
+  });
 }
 
-export const siteKey = (id) => `site:${id}`;
-export const tbKey = (id) => `tb:${id}`;
-const sourceOfKey = (key) => (String(key || '').startsWith('tb:') ? 'tb' : 'site');
+export const siteKey = (id: string): string => `site:${id}`;
+export const tbKey = (id: string): string => `tb:${id}`;
+const sourceOfKey = (key: unknown): 'tb' | 'site' => (str(key || '').startsWith('tb:') ? 'tb' : 'site');
 
-function endMsOf(startMs, dateIso, end) {
-  if (/^\d{2}:\d{2}$/.test(end || '')) {
-    const ms = jstMs(dateIso, end);
+function endMsOf(startMs: number, dateIso: string, end: string | null | undefined): number {
+  const hhmm = end || '';
+  if (/^\d{2}:\d{2}$/.test(hhmm)) {
+    const ms = jstMs(dateIso, hhmm);
     if (Number.isFinite(ms) && ms > startMs) return ms;
   }
   return startMs + DEFAULT_DURATION_MIN * 60 * 1000;
 }
 
 // 都の予約 → 望む予定。予約番号が無いもの・日付や時刻が壊れているもの・過去のものは飛ばす
-export function wantedFromSite(reservations = [], { now = Date.now() } = {}) {
+export function wantedFromSite(reservations: (SiteSource | null | undefined)[] | null | undefined = [], { now = Date.now() }: { now?: number | undefined } = {}): WantedEvent[] {
   const today = jstTodayIso(now);
-  const out = [];
+  const out: WantedEvent[] = [];
   for (const r of reservations || []) {
-    if (!r?.id || !/^\d{4}-\d{2}-\d{2}$/.test(r.date || '') || !/^\d{2}:\d{2}$/.test(r.start || '')) continue;
-    if (r.date < today) continue;
-    const startMs = jstMs(r.date, r.start);
+    // 日付・開始時刻は、形を確かめた文字列(date・start)を以降で使う
+    const date = r?.date || '';
+    const start = r?.start || '';
+    if (!r?.id || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(start)) continue;
+    if (date < today) continue;
+    const startMs = jstMs(date, start);
     if (!Number.isFinite(startMs)) continue;
     const facility = String(r.facility || '').trim();
     out.push({
@@ -91,21 +213,23 @@ export function wantedFromSite(reservations = [], { now = Date.now() } = {}) {
       location: facility,
       description: [`予約番号: ${r.id}`, r.purpose ? String(r.purpose).trim() : '', DESCRIPTION_FOOTER].filter(Boolean).join('\n'),
       startMs,
-      endMs: endMsOf(startMs, r.date, r.end),
+      endMs: endMsOf(startMs, date, r.end),
     });
   }
   return out;
 }
 
 // テニスベアの予定 → 望む予定。確定した参加・主催(tbStatus が空)だけ。キャンセル待ち・承認待ち・中止は入れない
-export function wantedFromTennisbear(events = [], { now = Date.now() } = {}) {
+export function wantedFromTennisbear(events: (TbSource | null | undefined)[] | null | undefined = [], { now = Date.now() }: { now?: number | undefined } = {}): WantedEvent[] {
   const today = jstTodayIso(now);
-  const out = [];
+  const out: WantedEvent[] = [];
   for (const ev of events || []) {
-    if (!ev?.id || !/^\d{4}-\d{2}-\d{2}$/.test(ev.date || '') || !/^\d{2}:\d{2}$/.test(ev.start || '')) continue;
+    const date = ev?.date || '';
+    const start = ev?.start || '';
+    if (!ev?.id || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(start)) continue;
     if (ev.tbStatus) continue;
-    if (ev.date < today) continue;
-    const startMs = jstMs(ev.date, ev.start);
+    if (date < today) continue;
+    const startMs = jstMs(date, start);
     if (!Number.isFinite(startMs)) continue;
     const title = String(ev.title || '').trim() || 'イベント';
     out.push({
@@ -114,14 +238,14 @@ export function wantedFromTennisbear(events = [], { now = Date.now() } = {}) {
       location: String(ev.facility || '').trim(),
       description: [ev.organizerName ? `主催: ${ev.organizerName}` : '', EVENT_INFO_URL(ev.id), DESCRIPTION_FOOTER].filter(Boolean).join('\n'),
       startMs,
-      endMs: endMsOf(startMs, ev.date, ev.end),
+      endMs: endMsOf(startMs, date, ev.end),
     });
   }
   return out;
 }
 
 // Google に渡す予定の本体
-export function eventBody(w) {
+export function eventBody(w: WantedEvent) {
   return {
     summary: w.summary,
     location: w.location || '',
@@ -133,49 +257,62 @@ export function eventBody(w) {
   };
 }
 
-const keyOf = (e) => e?.extendedProperties?.private?.[BOT_ID_KEY] || '';
-const sameEvent = (w, e) =>
-  (e.summary || '') === w.summary &&
-  (e.location || '') === (w.location || '') &&
-  (e.description || '') === (w.description || '') &&
-  (e.colorId || '') === EVENT_COLOR_ID &&
-  Date.parse(e.start?.dateTime || '') === w.startMs &&
-  Date.parse(e.end?.dateTime || '') === w.endMs;
+// カレンダーにある予定(Google の応答。形は確かめていないので、項目は 1 つずつ確かめながら読む)
+const keyOf = (e: unknown): unknown => prop(prop(prop(e, 'extendedProperties'), 'private'), BOT_ID_KEY) || '';
+const sameEvent = (w: WantedEvent, e: unknown): boolean =>
+  (prop(e, 'summary') || '') === w.summary &&
+  (prop(e, 'location') || '') === (w.location || '') &&
+  (prop(e, 'description') || '') === (w.description || '') &&
+  (prop(e, 'colorId') || '') === EVENT_COLOR_ID &&
+  Date.parse(str(prop(prop(e, 'start'), 'dateTime') || '')) === w.startMs &&
+  Date.parse(str(prop(prop(e, 'end'), 'dateTime') || '')) === w.endMs;
 
 // 望む予定とカレンダーにある予定の差分。allowDelete: 元ごとに「消してよいか」(取得に失敗した元は false)
 //   戻り値 { inserts: [w], updates: [{ id, w }], deletes: [{ id, key }] }。同じ目印が 2 件以上あれば 1 件を残して他は削除に回す
-export function diffEvents(wanted, existing, { allowDelete = { site: true, tb: true } } = {}) {
-  const byKey = new Map();
-  const deletes = [];
+export function diffEvents(wanted: WantedEvent[], existing: unknown[] | null | undefined, { allowDelete = { site: true, tb: true } }: { allowDelete?: AllowDelete | undefined } = {}): EventDiff {
+  const byKey = new Map<unknown, unknown>();
+  const deletes: EventDiff['deletes'] = [];
   for (const e of existing || []) {
     const key = keyOf(e);
     if (!key) continue;
-    if (byKey.has(key)) deletes.push({ id: e.id, key, reason: 'duplicate' });
+    if (byKey.has(key)) deletes.push({ id: prop(e, 'id'), key, reason: 'duplicate' });
     else byKey.set(key, e);
   }
-  const inserts = [];
-  const updates = [];
-  const wantedKeys = new Set();
+  const inserts: WantedEvent[] = [];
+  const updates: EventDiff['updates'] = [];
+  const wantedKeys = new Set<unknown>();
   for (const w of wanted) {
     wantedKeys.add(w.key);
     const e = byKey.get(w.key);
     if (!e) inserts.push(w);
-    else if (!sameEvent(w, e)) updates.push({ id: e.id, w });
+    else if (!sameEvent(w, e)) updates.push({ id: prop(e, 'id'), w });
   }
   for (const [key, e] of byKey) {
     if (wantedKeys.has(key)) continue;
     if (!allowDelete[sourceOfKey(key)]) continue;
-    deletes.push({ id: e.id, key, reason: 'gone' });
+    deletes.push({ id: prop(e, 'id'), key, reason: 'gone' });
   }
   return { inserts, updates, deletes };
 }
 
 // 1 人ぶんの同期。削除 → 追加 → 更新の順に、合計 maxChanges 件まで。認証・権限のエラーは投げ、それ以外は errors に数えて続ける
-export async function syncPerson(gcal, { slot, calendarId, wanted, allowDelete, now = Date.now(), maxChanges = MAX_CALENDAR_CHANGES, dryRun = false, log = () => {} }) {
+export async function syncPerson(
+  gcal: GcalClient,
+  {
+    slot,
+    calendarId,
+    wanted,
+    allowDelete,
+    now = Date.now(),
+    maxChanges = MAX_CALENDAR_CHANGES,
+    dryRun = false,
+    log = () => {},
+  }: { slot: string; calendarId: string; wanted: WantedEvent[]; allowDelete?: AllowDelete | undefined; now?: number | undefined; maxChanges?: number | undefined; dryRun?: boolean | undefined; log?: Log | undefined }
+): Promise<SyncStats> {
   const todayMs = jstMs(jstTodayIso(now), '00:00');
   const existing = await gcal.listBotEvents(calendarId, { timeMin: toJstIso(todayMs), timeMax: toJstIso(todayMs + LOOKAHEAD_DAYS * 86400000) });
   const d = diffEvents(wanted, existing, { allowDelete });
-  const stats = { inserted: 0, updated: 0, deleted: 0, errors: 0, remaining: 0, wanted: wanted.length, existing: existing.length, dryRun };
+  const stats: SyncStats = { inserted: 0, updated: 0, deleted: 0, errors: 0, remaining: 0, wanted: wanted.length, existing: existing.length, dryRun };
   const total = d.deletes.length + d.inserts.length + d.updates.length;
   if (dryRun) {
     stats.remaining = total;
@@ -184,7 +321,7 @@ export async function syncPerson(gcal, { slot, calendarId, wanted, allowDelete, 
     return stats;
   }
   let budget = maxChanges;
-  const run = async (fn, field) => {
+  const run = async (fn: () => Promise<unknown>, field: 'deleted' | 'inserted' | 'updated'): Promise<void> => {
     if (budget <= 0) return;
     budget -= 1;
     try {
@@ -193,43 +330,48 @@ export async function syncPerson(gcal, { slot, calendarId, wanted, allowDelete, 
     } catch (e) {
       if (isGcalAuthError(e)) throw e;
       stats.errors += 1;
-      log(`[gcal:${slot}] ${field} に失敗: ${e.message}`);
+      log(`[gcal:${slot}] ${field} に失敗: ${errorMessage(e)}`);
     }
   };
-  for (const x of d.deletes) await run(() => gcal.remove(calendarId, x.id), 'deleted');
+  for (const x of d.deletes) await run(() => gcal.remove(calendarId, str(x.id)), 'deleted');
   for (const w of d.inserts) await run(() => gcal.insert(calendarId, eventBody(w)), 'inserted');
-  for (const u of d.updates) await run(() => gcal.patch(calendarId, u.id, eventBody(u.w)), 'updated');
+  for (const u of d.updates) await run(() => gcal.patch(calendarId, str(u.id), eventBody(u.w)), 'updated');
   stats.remaining = Math.max(0, total - (maxChanges - budget));
   log(`[gcal:${slot}] 追加 ${stats.inserted} / 更新 ${stats.updated} / 削除 ${stats.deleted}${stats.errors ? ` / 失敗 ${stats.errors}` : ''}${stats.remaining ? ` / 残り ${stats.remaining} 件は次回` : ''}(望む ${stats.wanted} 件・カレンダー ${stats.existing} 件)`);
   return stats;
 }
 
 // 認証・権限の失敗が続いたら 1 回だけ知らせる。KV の書き込みは「失敗の始まり」「知らせた」「直った」の 3 回だけ
-export async function trackAuthFailure(env, failing, { now = Date.now(), push = pushText } = {}) {
-  push = withPushLog(env, 'calendar', push); // 送った push を KV に控える(src/push-log.js)
+export async function trackAuthFailure(env: Env, failing: boolean, { now = Date.now(), push = pushText }: { now?: number | undefined; push?: PushFn<string> | undefined } = {}): Promise<SyncState | null> {
+  push = withPushLog(env, 'calendar', push); // 送った push を KV に控える(src/push-log.ts)
   if (!env.BOOKING_KV) return null;
   const raw = await env.BOOKING_KV.get(KV_SYNC_STATE);
-  const st = raw ? JSON.parse(raw) : null;
+  const st: unknown = raw ? parseJson(raw) : null;
   if (!failing) {
     if (st) await env.BOOKING_KV.delete(KV_SYNC_STATE);
     return null;
   }
   if (!st) {
-    const next = { since: now, alerted: false };
+    const next: SyncState = { since: now, alerted: false };
     await env.BOOKING_KV.put(KV_SYNC_STATE, JSON.stringify(next));
     return next;
   }
+  // KV の値がこのファイルの書いた形でなければ、何もしない(知らせない・書き換えない。直ったときに消える)
+  if (!isSyncState(st)) return null;
   if (!st.alerted && now - st.since >= ALERT_AFTER_MS) {
     if (env.LINE_CHANNEL_ACCESS_TOKEN && env.LINE_GROUP_ID) await push(env.LINE_CHANNEL_ACCESS_TOKEN, env.LINE_GROUP_ID, MSG_CALENDAR_ALERT);
-    const next = { ...st, alerted: true, alertedAt: now };
+    const next: SyncState = { ...st, alerted: true, alertedAt: now };
     await env.BOOKING_KV.put(KV_SYNC_STATE, JSON.stringify(next));
     return next;
   }
   return st;
 }
 
-// 同期の本体。fetchResults(slots) / fetchTb(slots) は index.js が渡す(Cron と /auto/calendar-sync で待ち時間が違うため)
-export async function runCalendarSync(env, { fetchResults, fetchTb, now = Date.now(), push = pushText, gcal, persons = null, dryRun = false, reason = 'cron', maxChanges = MAX_CALENDAR_CHANGES } = {}) {
+// 同期の本体。fetchResults(slots) / fetchTb(slots) は index.ts が渡す(Cron と /auto/calendar-sync で待ち時間が違うため)
+export async function runCalendarSync(
+  env: Env,
+  { fetchResults, fetchTb, now = Date.now(), push = pushText, gcal, persons = null, dryRun = false, reason = 'cron', maxChanges = MAX_CALENDAR_CHANGES }: SyncOptions = {}
+): Promise<SyncSkipped | SyncOutcome> {
   if (!calendarSyncEnabled(env)) return { skipped: 'disabled' };
   const cals = configuredCalendars(env).filter((c) => !persons || persons.includes(c.slot));
   if (cals.length === 0) return { skipped: 'no-calendar' };
@@ -237,11 +379,21 @@ export async function runCalendarSync(env, { fetchResults, fetchTb, now = Date.n
   const slots = cals.map((c) => c.slot);
   const started = Date.now();
   const [results, tb] = await Promise.all([
-    typeof fetchResults === 'function' ? fetchResults(slots).catch((e) => (console.error(`[gcal] 都の予約の取得に失敗: ${e.message}`), null)) : Promise.resolve([]),
-    typeof fetchTb === 'function' ? fetchTb(slots).catch((e) => (console.error(`[gcal] テニスベアの予定の取得に失敗: ${e.message}`), null)) : Promise.resolve([]),
+    typeof fetchResults === 'function'
+      ? fetchResults(slots).catch((e: unknown) => {
+          console.error(`[gcal] 都の予約の取得に失敗: ${errorMessage(e)}`);
+          return null;
+        })
+      : Promise.resolve([]),
+    typeof fetchTb === 'function'
+      ? fetchTb(slots).catch((e: unknown) => {
+          console.error(`[gcal] テニスベアの予定の取得に失敗: ${errorMessage(e)}`);
+          return null;
+        })
+      : Promise.resolve([]),
   ]);
   const client = gcal || createGcalClient(env, { log: (m) => console.log(`[gcal] ${m}`) });
-  const out = { reason, dryRun, authFailed: false };
+  const out: SyncOutcome = { reason, dryRun, authFailed: false };
   for (const c of cals) {
     const site = Array.isArray(results) ? results.find((r) => r.slot === c.slot) : null;
     const t = Array.isArray(tb) ? tb.find((x) => x.slot === c.slot) : null;
@@ -254,7 +406,7 @@ export async function runCalendarSync(env, { fetchResults, fetchTb, now = Date.n
       ...(tbOk ? wantedFromTennisbear(t?.events || [], { now }) : []),
     ];
     try {
-      out[c.slot] = await syncPerson(client, {
+      const stats = await syncPerson(client, {
         slot: c.slot,
         calendarId: c.calendarId,
         wanted,
@@ -264,25 +416,26 @@ export async function runCalendarSync(env, { fetchResults, fetchTb, now = Date.n
         dryRun,
         log: (m) => console.log(m),
       });
-      if (!siteOk || !tbOk) out[c.slot].noDelete = [!siteOk ? 'site' : '', !tbOk ? 'tb' : ''].filter(Boolean);
+      out[c.slot] = stats;
+      if (!siteOk || !tbOk) stats.noDelete = [!siteOk ? 'site' : '', !tbOk ? 'tb' : ''].filter(Boolean);
     } catch (e) {
       const auth = isGcalAuthError(e);
       if (auth) out.authFailed = true;
-      out[c.slot] = { error: e.message, auth };
-      console.error(`[gcal:${c.slot}] 同期に失敗(${auth ? '認証・権限' : 'エラー'}): ${e.message}`);
+      out[c.slot] = { error: prop(e, 'message'), auth };
+      console.error(`[gcal:${c.slot}] 同期に失敗(${auth ? '認証・権限' : 'エラー'}): ${errorMessage(e)}`);
     }
   }
   try {
     await trackAuthFailure(env, out.authFailed, { now, push });
   } catch (e) {
-    console.error(`[gcal] 失敗の記録に失敗: ${e.message}`);
+    console.error(`[gcal] 失敗の記録に失敗: ${errorMessage(e)}`);
   }
   console.log(`[gcal] 同期 ${reason}${dryRun ? '(dry-run)' : ''}: ${slots.join('・')} / Google への通信 ${client.calls} 回 (${Date.now() - started}ms)`);
   return out;
 }
 
 // キャンセル完了直後に、その予約の予定だけをカレンダーから消す(都のサイトには行かない)。失敗してもログだけ。戻り値: 消した件数
-export async function removeCalendarEvent(env, slot, key, { gcal } = {}) {
+export async function removeCalendarEvent(env: Env, slot: string, key: string, { gcal }: { gcal?: GcalClient | undefined } = {}): Promise<number> {
   if (!calendarSyncEnabled(env)) return 0;
   const cal = configuredCalendars(env).find((c) => c.slot === slot);
   if (!cal) return 0;
@@ -294,11 +447,11 @@ export async function removeCalendarEvent(env, slot, key, { gcal } = {}) {
   try {
     const items = await client.listBotEvents(cal.calendarId, { key });
     let n = 0;
-    for (const it of items) if (await client.remove(cal.calendarId, it.id)) n += 1;
+    for (const it of items) if (await client.remove(cal.calendarId, str(prop(it, 'id')))) n += 1;
     console.log(`[gcal:${slot}] キャンセル直後の削除: ${n} 件`);
     return n;
   } catch (e) {
-    console.error(`[gcal:${slot}] キャンセル直後の削除に失敗(次の同期で消えます): ${e.message}`);
+    console.error(`[gcal:${slot}] キャンセル直後の削除に失敗(次の同期で消えます): ${errorMessage(e)}`);
     return 0;
   }
 }

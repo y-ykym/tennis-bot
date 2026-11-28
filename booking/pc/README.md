@@ -197,7 +197,7 @@ docker compose ps                                                      # 3 サ�
 ## §8 運用
 
 - **自動復帰**: 各サービスは `restart: unless-stopped`。Pi が再起動すれば Docker と一緒に上がる。`sudo reboot` で一度確認しておく
-- **止まったときの知らせ**: Worker が毎時 0 分に Pi の生存を確認し(`worker/src/monitor.js`。登録の有無 + トンネル越しの `/warmup` を 20 秒おきに 4 回試行)、
+- **止まったときの知らせ**: Worker が毎時 0 分に Pi の生存を確認し(`worker/src/monitor.ts`。登録の有無 + トンネル越しの `/warmup` を 20 秒おきに 4 回試行)、
   届かなければ LINE グループに「⚠️ 自宅の予約サーバーに繋がりません」を 1 回、復帰したら「✅ 復帰しました」を 1 回送る。
   最長 1 時間気づかない代わりに、トンネルの一時的な切断やコンテナの作り直しでは鳴らない。状態は KV の `monitor_state`。
   **`docker compose up -d` などの作り直しは毎時 0 分前後を避ける**(初回 2026-09-13 21:00 はデプロイの瞬間に当たって誤報した)
@@ -230,7 +230,7 @@ docker compose ps                                                      # 3 サ�
   ```
   pi-check.sh はサーバーの土台(ディスク・コンテナ・Tunnel・Worker 登録)だけを見る。作り直した booking コンテナの中で
   自動予約の照会が回り直したかは auto-check.sh でしか分からない(2026-10-01 の月次で気づいた)。
-  `auto-check.sh` の判定材料(照会ループ・空き照会の連続失敗・ブラウザの起動)と LINE の通数は Worker が毎時見て、異常のときだけ LINE に ⚠️ を出す(`worker/src/monitor.js`。2026-11-01 まで毎月 1 日に手で確認するお知らせを送っていたのをやめた)
+  `auto-check.sh` の判定材料(照会ループ・空き照会の連続失敗・ブラウザの起動)と LINE の通数は Worker が毎時見て、異常のときだけ LINE に ⚠️ を出す(`worker/src/monitor.ts`。2026-11-01 まで毎月 1 日に手で確認するお知らせを送っていたのをやめた)
   自動更新の様子: `./pi-check.sh` の「OS の更新」欄 / `sudo unattended-upgrade --dry-run --debug`(何が対象か) / `less /var/log/unattended-upgrades/unattended-upgrades.log`
 - **状態確認**: `docker compose ps` / `docker compose logs -f booking` / `./pi-check.sh`
 - **止める**: `docker compose down`(Worker の登録は 5 分で消え、ボタンは「繋がりません」を案内)

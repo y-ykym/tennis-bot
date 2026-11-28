@@ -4,15 +4,15 @@ import {
   handleAuto, verifyAutoRequest, pruneExclusions, addExcludedSlots, loadExclusions, autoStatus, signAutoData, verifyAutoData,
   buildAutoSettingsReply, handleAutoPostback, slotKeyOf, ALIVE_WITHIN_MS, MSG_AUTO_EXPIRED, MSG_AUTO_BAD_DATE, AUTO_COMMAND_TEXT,
   MSG_AUTO_BAD_SLOT, START_HOURS, hoursRangeText, addAllowedSlot, addExcludedDate, dropAllowedSlotsAt,
-} from '../src/auto.js';
-import { buildPostbackReply, cancelForLine } from '../src/index.js';
-import { relayCancelToPi } from '../src/booking.js';
-import { signAutoRequest } from '../src/auto.js';
-import { MSG_AUTO_UNAVAILABLE, MSG_CANCEL_PENDING, MSG_CANCEL_RELAY_LOST } from '../src/messages.js';
-import { handleAutoSwitchCommand, loadAutoSwitch, AUTO_ON_TEXT, AUTO_OFF_TEXT, handleNotifySwitchCommand, loadNotifySwitch } from '../src/auto.js';
-import { signCancelToken } from '../src/cancel-token.js';
-import { runMonitor, AUTO_STALL_MS, PROBE_ATTEMPTS as MONITOR_PROBE_ATTEMPTS } from '../src/monitor.js';
-import { pickTextCommandEvents } from '../src/line.js';
+} from '../src/auto.ts';
+import { buildPostbackReply, cancelForLine } from '../src/index.ts';
+import { relayCancelToPi } from '../src/booking.ts';
+import { signAutoRequest } from '../src/auto.ts';
+import { MSG_AUTO_UNAVAILABLE, MSG_CANCEL_PENDING, MSG_CANCEL_RELAY_LOST } from '../src/messages.ts';
+import { handleAutoSwitchCommand, loadAutoSwitch, AUTO_ON_TEXT, AUTO_OFF_TEXT, handleNotifySwitchCommand, loadNotifySwitch } from '../src/auto.ts';
+import { signCancelToken } from '../src/cancel-token.ts';
+import { runMonitor, AUTO_STALL_MS, PROBE_ATTEMPTS as MONITOR_PROBE_ATTEMPTS } from '../src/monitor.ts';
+import { pickTextCommandEvents } from '../src/line.ts';
 
 // Actions / Pi 側の署名実装(Node crypto)。Worker(Web Crypto)と相互に検証できることを確かめる
 import { signRequest, verifySignedRequest } from '../../lib/auto-client.ts';
@@ -374,7 +374,7 @@ test('POST /auto/tennisbear(2026-09-24): その人のテニスベアの予定を
 });
 
 test('GET /auto/plans(2026-09-27): A・B の都の予約とテニスベアの予定を 1 本にして返す(公園コード・呼び名付き)。取れなかった人は failed に名前。配線が無ければ plans:null。イベント名は返さない', async () => {
-  const { buildPlans } = await import('../src/auto.js');
+  const { buildPlans } = await import('../src/auto.ts');
   const env = { ...envOf(), LABEL_B: 'まき', SITE_USER_B: 'u2', SITE_PASS_B: 'p2' };
   const fetchResults = async () => [
     { slot: 'A', label: 'ゆう', reservations: [
@@ -403,7 +403,7 @@ test('GET /auto/plans(2026-09-27): A・B の都の予約とテニスベアの予
   const r2 = await (await handleAuto(signed('GET', '/auto/plans', undefined, NOW), env, ctx, { now: NOW, fetchResults: async () => { throw new Error('down'); }, fetchTb })).json();
   assert.equal(r2.plans.length, 2);
   assert.deepEqual(r2.failed, ['都の予約']);
-  // 配線が無い(index.js 以外から呼んだ)→ plans:null(Actions は従来どおり全部通知する)
+  // 配線が無い(index.ts 以外から呼んだ)→ plans:null(Actions は従来どおり全部通知する)
   const r3 = await (await handleAuto(signed('GET', '/auto/plans', undefined, NOW), env, ctx, { now: NOW })).json();
   assert.equal(r3.plans, null);
   // 認証なしは 401
@@ -736,7 +736,7 @@ test('/auto/cancel-line: 「はい」の data で取り消し、結果カード�
   const confirm = await cancelForLine(env, await yesTokenOf({ kind: 'c' }), { now: NOW });
   assert.equal(confirm.status, 'invalid', '確認カード用(c)の data では取り消さない');
 
-  // 入口(署名付き)。cancelLine は index.js が渡す
+  // 入口(署名付き)。cancelLine は index.ts が渡す
   const res = await handleAuto(signed('POST', '/auto/cancel-line', { data: yes }), env, ctx, { cancelLine: async (d) => ({ status: 'success', reply: { text: d.slice(0, 2) }, after: [] }) });
   assert.deepEqual(await res.json(), { status: 'success', reply: { text: yes.slice(0, 2) } });
   const unsigned = await handleAuto(new Request('https://w.example/auto/cancel-line', { method: 'POST', body: JSON.stringify({ data: yes }) }), env, ctx, { cancelLine: async () => assert.fail() });

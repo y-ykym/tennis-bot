@@ -20,8 +20,38 @@
 //   (KV は自動予約が 1 日 1,000 回の書き込み上限を使っているため。要件 §16)
 // ============================================================
 
-import { COURTS, courtByFacility, courtByTbCode } from './courts.js';
-import { isTennisbear } from './format.js';
+import { COURTS, courtByFacility, courtByTbCode } from './courts.ts';
+import { isTennisbear } from './format.ts';
+import { errorMessage, isUnknownArray, prop } from './guard.ts';
+import type { Log, PersonResult, Row, Weather } from './types.ts';
+
+interface Sky {
+  emoji: string;
+  label: string;
+  severity: number; // 大きいほど悪い天気
+}
+interface Coords {
+  lat: number;
+  lng: number;
+}
+// 1 時間ぶんの予報(Open-Meteo の応答から取ったまま。数値かどうかは使うときに確かめる)
+interface HourSample {
+  temp: unknown;
+  pop: unknown;
+  code: unknown;
+}
+// 時刻("YYYY-MM-DDTHH:00")→ その時間の予報
+type Series = Map<string, HourSample>;
+
+interface ForecastOptions {
+  fetchImpl?: typeof fetch | undefined;
+  signal?: AbortSignal | undefined;
+  log?: Log | undefined;
+}
+
+const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+// 配列の j 番目(配列でなければ undefined)
+const itemAt = (v: unknown, j: number): unknown => (isUnknownArray(v) ? v[j] : undefined);
 
 const API = 'https://api.open-meteo.com/v1/forecast';
 const FORECAST_DAYS = 16; // Open-Meteo の上限
@@ -30,7 +60,7 @@ const TIMEOUT_MS = 4000; // 「よやく」の返信を待たせないための�
 export const POP_ALERT = 50; // この降水確率(%)以上は赤字にする(表示側で使う)
 
 // WMO weather code → 絵文字と呼び名。severity は 1 つの枠に複数の時間が入るときに「悪いほう」を選ぶための順位
-const WMO = [
+const WMO: (Sky & { codes: number[] })[] = [
   { codes: [0], emoji: '☀️', label: '快晴', severity: 0 },
   { codes: [1], emoji: '🌤', label: '晴れ', severity: 1 },
   { codes: [2], emoji: '⛅', label: '薄ぐもり', severity: 2 },
@@ -42,14 +72,14 @@ const WMO = [
   { codes: [71, 73, 75, 77, 85, 86], emoji: '❄️', label: '雪', severity: 8 },
   { codes: [95, 96, 99], emoji: '⚡️', label: '雷雨', severity: 9 },
 ];
-const BY_CODE = new Map(WMO.flatMap((w) => w.codes.map((c) => [c, w])));
+const BY_CODE = new Map<number, Sky>(WMO.flatMap((w) => w.codes.map((c): [number, Sky] => [c, w])));
 // 知らないコードが来ても落とさない(モデルの更新で増えることがある)
-const UNKNOWN_SKY = { emoji: '❓', label: '天気不明', severity: 3 };
-export const skyOf = (code) => BY_CODE.get(Number(code)) || UNKNOWN_SKY;
+const UNKNOWN_SKY: Sky = { emoji: '❓', label: '天気不明', severity: 3 };
+export const skyOf = (code: unknown): Sky => BY_CODE.get(Number(code)) || UNKNOWN_SKY;
 
 // 予定 1 件の座標。テニスベアの行も台帳に載っているコートなら台帳の座標を使い、
 // 同じコートを指す都の行と必ず同じ天気になるようにする(座標が食い違うと違う値が出うる)
-export function coordsOf(r) {
+export function coordsOf(r: Row): Coords | null {
   if (isTennisbear(r)) {
     const court = courtByTbCode(r.placeCode) || courtByFacility(r.facility);
     if (court) return { lat: court.lat, lng: court.lng };
@@ -61,7 +91,7 @@ export function coordsOf(r) {
 
 // テニスベアの施設マスタには緯度経度が欠けた施設(全国 5,643 件中 26 件)と、
 // (0, 0) 付近を指す壊れた値(1 件)が混ざっている。そのまま使うとギニア湾の天気が出るので弾く
-function validCoords(lat, lng) {
+function validCoords(lat: unknown, lng: unknown): Coords | null {
   const a = Number(lat);
   const b = Number(lng);
   if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
@@ -71,10 +101,10 @@ function validCoords(lat, lng) {
 }
 
 // 同じ格子点に落ちる座標をまとめるためのキー(小数 4 桁 = 約 10m。API の格子はもっと粗い)
-const keyOf = ({ lat, lng }) => `${lat.toFixed(4)},${lng.toFixed(4)}`;
+const keyOf = ({ lat, lng }: Coords): string => `${lat.toFixed(4)},${lng.toFixed(4)}`;
 
 // 枠が使う時間(開始時刻から終了時刻の直前まで)。終了が取れない予定は開始の 1 時間だけ見る
-function hoursOf(start, end) {
+function hoursOf(start: unknown, end: unknown): number[] {
   const from = Number(String(start).slice(0, 2));
   if (!Number.isInteger(from)) return [];
   const toRaw = Number(String(end).slice(0, 2));
@@ -83,12 +113,12 @@ function hoursOf(start, end) {
 }
 
 // 1 枠ぶんの要約。気温は平均、降水確率は最大(中止の判断に使うので安全側)、空は一番悪い時間に合わせる
-export function summarize(series, date, start, end) {
+export function summarize(series: Series, date: string | null, start: unknown, end: unknown): Weather | null {
   const hours = hoursOf(start, end);
-  const picked = hours.map((h) => series.get(`${date}T${String(h).padStart(2, '0')}:00`)).filter(Boolean);
+  const picked = hours.map((h) => series.get(`${date}T${String(h).padStart(2, '0')}:00`)).filter((p) => p !== undefined);
   if (picked.length === 0) return null;
-  const temps = picked.map((p) => p.temp).filter((t) => Number.isFinite(t));
-  const pops = picked.map((p) => p.pop).filter((n) => Number.isFinite(n));
+  const temps = picked.map((p) => p.temp).filter(isFiniteNumber);
+  const pops = picked.map((p) => p.pop).filter(isFiniteNumber);
   const sky = picked.map((p) => skyOf(p.code)).reduce((a, b) => (b.severity > a.severity ? b : a));
   return {
     emoji: sky.emoji,
@@ -99,7 +129,7 @@ export function summarize(series, date, start, end) {
 }
 
 // Cache API に 30 分だけ置く。テストや Cache API の無い環境では素通し
-async function cachedJson(url, { fetchImpl, signal, log }) {
+async function cachedJson(url: string, { fetchImpl, signal, log }: { fetchImpl: typeof fetch; signal: AbortSignal | undefined; log: Log }): Promise<unknown> {
   const cache = typeof caches !== 'undefined' ? caches.default : null;
   if (cache) {
     const hit = await cache.match(url);
@@ -108,7 +138,7 @@ async function cachedJson(url, { fetchImpl, signal, log }) {
       return hit.json();
     }
   }
-  const res = await fetchImpl(url, { signal });
+  const res = await fetchImpl(url, signal ? { signal } : {});
   if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`);
   if (cache) {
     const copy = new Response(res.clone().body, res);
@@ -119,7 +149,7 @@ async function cachedJson(url, { fetchImpl, signal, log }) {
 }
 
 // 地点ごとに「"YYYY-MM-DDTHH:00" → { temp, pop, code }」の Map を作る
-export async function fetchForecasts(points, { fetchImpl = fetch, signal, log = () => {} } = {}) {
+export async function fetchForecasts(points: Coords[], { fetchImpl = fetch, signal, log = () => {} }: ForecastOptions = {}): Promise<Map<string, Series>> {
   if (points.length === 0) return new Map();
   const url =
     `${API}?latitude=${points.map((p) => p.lat).join(',')}&longitude=${points.map((p) => p.lng).join(',')}` +
@@ -127,14 +157,18 @@ export async function fetchForecasts(points, { fetchImpl = fetch, signal, log = 
   const started = Date.now();
   const payload = await cachedJson(url, { fetchImpl, signal, log });
   // 1 地点のときは配列にならない
-  const list = Array.isArray(payload) ? payload : [payload];
-  const out = new Map();
+  const list = isUnknownArray(payload) ? payload : [payload];
+  const out = new Map<string, Series>();
   points.forEach((p, i) => {
-    const h = list[i]?.hourly;
-    if (!h?.time) return;
-    const series = new Map();
-    h.time.forEach((t, j) => {
-      series.set(t, { temp: h.temperature_2m?.[j], pop: h.precipitation_probability?.[j], code: h.weather_code?.[j] });
+    const h = prop(list[i], 'hourly');
+    const times = prop(h, 'time');
+    if (!times) return;
+    // time があるのに配列でなければ、応答の形が変わっている(取得の失敗と同じ扱い = 天気なしで続行)
+    if (!isUnknownArray(times)) throw new Error('Open-Meteo の応答の形が違います(hourly.time が配列ではない)');
+    const series: Series = new Map();
+    times.forEach((t, j) => {
+      if (typeof t !== 'string') return; // 時刻が文字列でない行は引けないので持たない
+      series.set(t, { temp: itemAt(prop(h, 'temperature_2m'), j), pop: itemAt(prop(h, 'precipitation_probability'), j), code: itemAt(prop(h, 'weather_code'), j) });
     });
     out.set(keyOf(p), series);
   });
@@ -144,9 +178,9 @@ export async function fetchForecasts(points, { fetchImpl = fetch, signal, log = 
 
 // people の各予定に r.weather を付ける。天気は「あれば嬉しい」情報なので、
 // 失敗しても握りつぶして一覧の返信は必ず出す
-export async function attachWeather(people, { fetchImpl = fetch, today, signal, log = () => {} } = {}) {
+export async function attachWeather(people: PersonResult[], { fetchImpl = fetch, today, signal, log = () => {} }: ForecastOptions & { today?: string | undefined } = {}): Promise<void> {
   // 終了した予定には付けない(グレー表示で天気を出しても意味がない)
-  const targets = [];
+  const targets: { r: Row; at: Coords }[] = [];
   for (const p of people) {
     for (const r of [...(p.reservations || []), ...(p.tennisbear?.events || [])]) {
       if (!r.date || (today && r.date < today)) continue;
@@ -169,13 +203,13 @@ export async function attachWeather(people, { fetchImpl = fetch, today, signal, 
     }
   }
 
-  let forecasts;
+  let forecasts: Map<string, Series>;
   try {
     const timeout = AbortSignal.timeout(TIMEOUT_MS);
     const merged = signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : signal || timeout;
     forecasts = await fetchForecasts(points, { fetchImpl, signal: merged, log });
   } catch (e) {
-    log(`天気: 取得に失敗したので天気なしで続行 (${e.message})`);
+    log(`天気: 取得に失敗したので天気なしで続行 (${errorMessage(e)})`);
     return;
   }
 

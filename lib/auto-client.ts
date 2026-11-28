@@ -5,7 +5,7 @@
 //         再生(リプレイ)を防ぐため時刻を混ぜる:
 //           x-booking-ts   = 送信時刻(unix ミリ秒)
 //           x-booking-auth = base64url( HMAC-SHA256( secret, `${ts}\n${METHOD} ${path}\n${body}` ) )
-//         Worker 側(worker/src/auto.js の verifyAutoRequest)は ts が ±5 分以内であることも確かめる
+//         Worker 側(worker/src/auto.ts の verifyAutoRequest)は ts が ±5 分以内であることも確かめる
 //
 //   fetchAutoState(base, secret)            GET  /auto/state     → { alive, active, lastSeenAt, dates, slots } | null(失敗)
 //   sendHeartbeat(base, secret, payload)    POST /auto/heartbeat → { dates, slots }(除外一覧を返す)。失敗は throw
@@ -53,7 +53,7 @@ function signRequest(secret: string, { method, path, body = '', ts = Date.now() 
   return { 'x-booking-ts': String(ts), 'x-booking-auth': auth };
 }
 
-// Worker → Pi の署名付きリクエストを検証する(Worker 側は worker/src/auto.js の signAutoRequest。2026-11-24 取消の「はい」を Pi に頼む POST /cancel)
+// Worker → Pi の署名付きリクエストを検証する(Worker 側は worker/src/auto.ts の signAutoRequest。2026-11-24 取消の「はい」を Pi に頼む POST /cancel)
 const AUTH_WINDOW_MS = 5 * 60 * 1000;
 function verifySignedRequest(
   secret: string,
