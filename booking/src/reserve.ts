@@ -62,7 +62,7 @@ import { inPageFlow, submitApplyForm, fetchReservationListInPage } from './site-
 import { parseReservations, findReservation, isReservationListPage, pageIdOf } from './reservation-list.ts';
 import fs from 'node:fs';
 import path from 'node:path';
-import { errorMessage, firstLine, str } from './guard.ts';
+import { errorMessage, firstLine, prop, str } from './guard.ts';
 import type { Browser, BrowserContext, BrowserContextOptions, LaunchOptions as ChromiumLaunchOptions, Page } from 'playwright';
 import type { BrowserBundle, LaunchOptions, Log, MaybeCredentials, Phase, Prefetched, Reservation, ReserveDiag, ReserveOptions, ReserveResult, ReserveSlot, ReserveStatus, SearchEntry } from './types.ts';
 
@@ -746,7 +746,7 @@ export async function reserve(slot: ReserveSlot, credentials: MaybeCredentials |
     return await classify(false);
   } catch (e) {
     // 見送り(beforeApply の中止)では画面を残さない。debug-out が見送りの画面で埋まり、本物の失敗が見分けにくかった(2026-11-16)
-    if (!(e instanceof ReserveError && e.declined)) await saveDebug(page, debugDir, 'error');
+    if (!prop(e, 'declined')) await saveDebug(page, debugDir, 'error');
     // 「予約」を押した後のエラー(タイムアウト等)は、予約だけ入っている可能性があるので一覧で確かめる
     if (applySent && loggedIn && !page.isClosed()) {
       const hit = await verifyByList(page, slot, facility, log);

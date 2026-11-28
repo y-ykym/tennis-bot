@@ -177,12 +177,16 @@ export async function inPageFlow({ slot, credentials, withList = false, prefetch
       } catch {
         json = {};
       }
-      // 形が違う(result が配列でない)ときも、取れなかったときと同じ error にする
+      // 形が違う(result が配列でない・行や枠が空・枠の一覧が配列でない)ときも、取れなかったときと同じ error にする
+      // (書き換え前は、壊れた行に当たった所で例外 → error になっていた。壊れた行を飛ばして先へ進むことはしない)
       const rows = prop(json, 'result');
       if (!isList(rows)) return fail('error', '週データが取得できませんでした(セッション未認識の可能性)');
       for (const row of rows) {
+        if (row == null) return fail('error', '週データの形が想定外です(行が空)');
         const cells = prop(row, 'timeResult');
+        if (cells && typeof cells === 'object' && !isList(cells)) return fail('error', '週データの形が想定外です(枠の一覧が配列でない)');
         for (const c of isList(cells) ? cells : []) {
+          if (c == null) return fail('error', '週データの形が想定外です(枠が空)');
           if (String(prop(c, 'useDay')) === ymd && Number(prop(c, 'startTime')) === startTime) {
             cell = { startTime: prop(c, 'startTime'), endTime: prop(c, 'endTime'), rsvNum: prop(c, 'rsvNum'), selectNum: prop(c, 'selectNum'), alt: prop(c, 'alt') };
             tzoneNo = prop(row, 'tzoneNo');

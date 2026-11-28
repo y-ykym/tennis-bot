@@ -184,8 +184,8 @@ interface Session {
 const sessions = new Map<string, Session>();
 
 function slotText(p: BookingPayload): string {
-  const [y = NaN, m = NaN, d = NaN] = p.date.split('-').map(Number);
-  const dow = '日月火水木金土'[new Date(y, m - 1, d).getDay()];
+  const [y, m, d] = p.date.split('-').map(Number);
+  const dow = '日月火水木金土'[new Date(y ?? NaN, (m ?? NaN) - 1, d ?? NaN).getDay()];
   return `${PARK_NAMES[p.park] || p.park} ${m}/${d}(${dow}) ${p.startHour}:00-${Number(p.startHour) + 2}:00`;
 }
 

@@ -249,8 +249,15 @@ test('site-inpage: 週データの形が違う(null・result が配列でない�
     assert.equal(r.ok, false, weekJson);
     assert.equal(r.status, 'error', weekJson);
   }
-  // 行や枠が壊れていても落ちずに「対象の枠が無い」error
-  globalThis.fetch = fakeSite({ weekJson: '{"result":[null,5,{"timeResult":"x"},{"timeResult":[null,"y"]}]}', selectJson: '{"selectNum":1}' });
+  // 壊れた行・枠に当たったら、そこで error(飛ばして先へ進まない。書き換え前も例外 → error だった)
+  for (const weekJson of ['{"result":[null]}', '{"result":[{"timeResult":[null]}]}', '{"result":[{"timeResult":{}}]}']) {
+    globalThis.fetch = fakeSite({ weekJson, selectJson: '{"selectNum":1}' });
+    const r = await inPageFlow(flowArgs);
+    assert.equal(r.status, 'error', weekJson);
+    assert.match(r.message, /週データの形が想定外/, weekJson);
+  }
+  // 数値や文字列の行・枠は、書き換え前と同じく読み飛ばして「対象の枠が無い」error
+  globalThis.fetch = fakeSite({ weekJson: '{"result":[5,{"timeResult":"x"},{"timeResult":["y",7]}]}', selectJson: '{"selectNum":1}' });
   const r = await inPageFlow(flowArgs);
   assert.equal(r.status, 'error');
   assert.match(r.message, /週データにありません/);

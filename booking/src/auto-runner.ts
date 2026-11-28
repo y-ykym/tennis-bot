@@ -872,7 +872,8 @@ export function createAutoRunner({
       try {
         return await book(c, { credentials: creds, beforeApply, stillVacant, skipList });
       } catch (e) {
-        return { status: 'error', message: errorMessage(e) };
+        const m = prop(e, 'message'); // Error でない値を throw されたら、書き換え前と同じく理由なし
+        return { status: 'error', message: typeof m === 'string' ? m : undefined };
       }
     };
     bookAt = now();

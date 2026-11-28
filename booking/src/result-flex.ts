@@ -70,8 +70,8 @@ const STATUS_TEXT: Record<string, string> = {
 };
 
 export function slotText(slot: CardSlot): string {
-  const [y = NaN, m = NaN, d = NaN] = slot.date.split('-').map(Number);
-  const dow = DOW[new Date(y, m - 1, d).getDay()];
+  const [y, m, d] = slot.date.split('-').map(Number);
+  const dow = DOW[new Date(y ?? NaN, (m ?? NaN) - 1, d ?? NaN).getDay()]; // 日付の形が違えば、書き換え前と同じく undefined になる
   return `${m}/${d}(${dow}) ${slot.startHour}:00-${Number(slot.startHour) + 2}:00`;
 }
 

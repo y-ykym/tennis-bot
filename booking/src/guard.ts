@@ -108,14 +108,15 @@ function pickRecord<T>(v: unknown, guard: (item: unknown) => item is T): Record<
 // 知らない項目はそのまま残す(保存のときも書き戻す。書き換え前と同じ)
 export function readAutoStateData(parsed: unknown): AutoStateData | null {
   if (!isObject(parsed)) return null;
-  return {
-    ...parsed,
+  // 項目の並びは書き換え前と同じ(既定の 5 項目 → ファイルにあった他の項目)にする。保存する JSON の並びが変わらないように
+  const base: AutoStateData = { known: [], attempted: {}, own: [], seen: {}, updatedAt: null };
+  return Object.assign(base, parsed, {
     known: isUnknownArray(parsed.known) ? parsed.known.filter(isString) : [],
     attempted: pickRecord(parsed.attempted, isAttemptInfo),
     own: isUnknownArray(parsed.own) ? parsed.own.filter(isOwnEntry) : [],
     seen: pickRecord(parsed.seen, isSeenInfo),
     updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : null,
-  };
+  });
 }
 
 // ---- 持ち越しのカード(pending-line.json・pending-morning.json) ----
