@@ -16,7 +16,7 @@ import { pickTextCommandEvents } from '../src/line.ts';
 
 // Actions / Pi 側の署名実装(Node crypto)。Worker(Web Crypto)と相互に検証できることを確かめる
 import { signRequest, verifySignedRequest } from '../../lib/auto-client.ts';
-import { slotKey, pruneExclusions as libPrune } from '../../lib/auto-rules.ts';
+import { slotKey } from '../../lib/auto-rules.ts';
 
 const SECRET = 'test-signing-secret';
 const NOW = Date.parse('2026-09-14T01:00:00Z'); // JST 9/14(月) 10:00
@@ -146,7 +146,7 @@ test('API: /auto/exclusions で Pi が手放した枠を登録できる(公園�
   assert.equal(slotKeyOf(ex.slots[0]), slotKey(ex.slots[0]), 'lib/auto-rules.ts の枠キーと同じ');
 });
 
-test('除外一覧の掃除: 過ぎた日・開始時刻を過ぎた枠は落ちる(lib/auto-rules.ts と同じ結果)', () => {
+test('除外一覧の掃除: 過ぎた日・開始時刻を過ぎた枠は落ちる', () => {
   const now = Date.parse('2026-09-14T05:30:00Z'); // JST 14:30
   const ex = {
     dates: ['2026-09-13', '2026-09-14', '2026-09-20', '2026-09-20', 'bad'],
@@ -159,9 +159,6 @@ test('除外一覧の掃除: 過ぎた日・開始時刻を過ぎた枠は落ち
   const w = pruneExclusions(ex, now);
   assert.deepEqual(w.dates, ['2026-09-14', '2026-09-20']);
   assert.deepEqual(w.slots.map((s) => `${s.date} ${s.start}`), ['2026-09-14 15:00']);
-  const l = libPrune({ dates: ex.dates.filter((d) => d !== 'bad'), slots: ex.slots }, now);
-  assert.deepEqual(l.dates, w.dates);
-  assert.deepEqual(l.slots.map((s) => `${s.date} ${s.start}`), w.slots.map((s) => `${s.date} ${s.start}`));
 });
 
 test('キャンセル成功 → その枠が除外枠に載る(返信より前に KV へ)。失敗なら載せない', async () => {
@@ -540,11 +537,10 @@ test('追加枠(2026-10-25): 日付ピッカー(b)→ 時間帯とコートを�
   assert.deepEqual(await buildPostbackReply(env, badHour, { now: NOW }), { text: MSG_AUTO_BAD_SLOT }, '10 時開始の枠は無い');
   assert.deepEqual(await buildPostbackReply(env, confirm.data, { now: NOW + 2 * 3600 * 1000 }), { text: MSG_AUTO_EXPIRED });
 
-  // 開始時刻を過ぎた枠は読むときに落ちる(Worker・lib とも)。古い形(allowDates だけ)の KV でも落ちない
+  // 開始時刻を過ぎた枠は読むときに落ちる。古い形(allowDates だけ)の KV でも落ちない
   const raw = { dates: [], slots: [], allowSlots: [{ park: '1040', date: '2026-09-14', start: '09:00', end: '11:00', facility: '猿江恩賜公園' }, { park: '1040', date: '2026-09-14', start: '11:00', end: '13:00', facility: '猿江恩賜公園' }] };
   env.BOOKING_KV.store.set('auto_exclusions', JSON.stringify(raw));
   assert.deepEqual((await loadExclusions(env, NOW)).allowSlots.map(slotKeyOf), ['1040|2026-09-14|11:00']);
-  assert.deepEqual(libPrune(raw, NOW).allowSlots.map(slotKey), ['1040|2026-09-14|11:00']);
   env.BOOKING_KV.store.set('auto_exclusions', JSON.stringify({ dates: [], slots: [], allowDates: ['2026-09-16'] }));
   assert.deepEqual((await loadExclusions(env, NOW)).allowSlots, []);
 });

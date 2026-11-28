@@ -120,9 +120,11 @@ worker/                      フェーズ1.5 予約確認ボット + 1.6 予約�
                              番号は courts.ts の台帳(phone)。予約サイト・KV には行かない
   src/help.ts                フェーズ9: 「へるぷ」への返信(合言葉の一覧カード。行をタップでその合言葉を送る)。
                              合言葉は各モジュールの定数を import して出す。予約サイト・KV には行かない
-  src/commands.ts            合言葉の台帳(ひらがなの合言葉・ボタン表示)とクイックリプライ(フェーズ12)。各モジュールの
-                             COMMAND_TEXT 類はここから re-export。line.ts が reply/push の最後のメッセージにボタン列を付ける
-  src/guard.ts               外から来た値(webhook・KV・他サービスの応答)の中身を確かめる関数(lib/guard.ts と同じ考え方)
+  src/commands.ts            合言葉とクイックリプライ(フェーズ12)を Worker の中へ配る。台帳(ひらがなの合言葉・ボタン表示)は
+                             lib/quick-reply.ts が唯一の定義。各モジュールの COMMAND_TEXT 類はここから re-export。
+                             line.ts が reply/push の最後のメッセージにボタン列を付ける
+  src/guard.ts               外から来た値(webhook・KV・他サービスの応答)の中身を確かめる関数(lib/guard.ts と同じ考え方。
+                             基本の isRecord・isUnknownArray・isArrayOf は lib/guard.ts のものを使う)
   src/types.ts               Worker 全体で使う型(設定 Env・予約・テニスベアの予定・LINE のメッセージなど)
   tsconfig.json              Worker 用の型チェックの設定(直下の tsconfig.json を引き継ぎ、Workers の型を読む)
   scripts/probe-site.mjs     ローカルからログイン確認(パスワード変更後の疎通確認にも)
@@ -152,6 +154,10 @@ worker/                      フェーズ1.5 予約確認ボット + 1.6 予約�
   - ビルドの手順は増えません。`wrangler deploy` が `.ts` をそのまま束ねます(入口は `worker/wrangler.toml` の `main = "src/index.ts"`)
   - 外から来る値(LINE の webhook・都サイトの画面・テニスベア・Google カレンダー・天気・KV から読んだ値)は `worker/src/guard.ts` の関数で確かめます。共通の型は `worker/src/types.ts`
   - `npm run verify` は Worker の型チェック・検査・テスト(`npm run test:worker`)も回します。先に `worker/` でも `npm install` が要ります
+  - **Worker が `lib/` から読むのは 2 つだけ**(2026-11-28): ボタン一覧の `lib/quick-reply.ts` と、確認の基本の関数の `lib/guard.ts`(`isRecord`・`isUnknownArray`・`isArrayOf`)。`wrangler deploy` が一緒に束ねます
+    - この 2 つを直すと **Worker の次の deploy にも効きます**。Pi だけ・Worker だけに反映した間は中身が食い違うので、直したら両方に反映します
+    - この 2 つには Node 専用の機能(`fs`・`crypto` など)を書きません(Worker は Node ではないので、型チェックが止めます)
+    - 分けたままのもの: 公園の台帳(`worker/src/courts.ts` と `lib/config.ts`)・枠キー(`slotKeyOf` と `slotKey`)・同じ値の定数は、ずれたら `worker/test/lib-sync.test.mjs` が落ちます。署名は道具が違う(Worker は Web Crypto、lib は Node の crypto)ので別々で、`worker/test/auto.test.mjs` が両向きで確かめます
 - `booking/` と `test/`・`worker/test/` はまだ JavaScript です(`lib/`・`worker/src/` は `import` で読みます)。`lib/notify.ts` だけは `booking/src/token.js` を `require` で読みます(読めない環境でも通知を止めないため)
 
 ## セットアップ手順
@@ -832,9 +838,9 @@ LINE の決まり(変えられないこと):
 
 ### 仕組み(要点)
 
-- 合言葉の台帳は `worker/src/commands.ts` が唯一の定義(ひらがなの合言葉 `text`・ボタン表示 `label`)。各モジュールの `COMMAND_TEXT` 類はここから re-export
+- 合言葉の台帳は `lib/quick-reply.ts` が唯一の定義(ひらがなの合言葉 `text`・ボタン表示 `label`)。Worker は `worker/src/commands.ts` 経由でこれを読み、各モジュールの `COMMAND_TEXT` 類はそこから re-export
 - `worker/src/line.ts` の `replyMessages` / `pushMessages` が、送る配列の最後のメッセージに `quickReply` を付けます(Worker からの全送信に自動で付く)。合言葉の受け付けは今までどおり(ボタンもひらがなを送るので、判定に変更なし)
-- Pi の成立カードなど(`booking/src/result-flex.js` の `pushResult`)と GitHub Actions の空き通知(`lib/notify.ts`)は Worker のコードを同梱していないので、同じボタン一覧を `lib/quick-reply.ts`(CommonJS)に持ちます。**2 つの一覧が同じであることを `worker/test/commands.test.mjs` が確かめます**(ボタンを変えるときは両方を直す)
+- Pi の成立カードなど(`booking/src/result-flex.js` の `pushResult`)と GitHub Actions の空き通知(`lib/notify.ts`)も同じ `lib/quick-reply.ts` を読みます(2026-11-28 に 1 か所へまとめた。それまでは Worker と lib に同じ一覧が 1 つずつあった)。**ボタンを変えるときは `lib/quick-reply.ts` だけを直し、Worker の deploy と Pi の再ビルドの両方をします**(片方だけだと、送り主によってボタンが違う)
 - 既存のカードの見た目・ボタンは変えていません(「LINE で見せるものの作り方」の方針どおり)
 
 ### 有効化の手順(2026-11-06 に実施済み。コードを変えたときの再確認手順)

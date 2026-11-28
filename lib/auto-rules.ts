@@ -31,7 +31,7 @@
 // ============================================================
 import { PARKS, AUTO_BOOKING } from './config.ts';
 import { isWeekendOrHoliday, startHour } from './filter.ts';
-import { daysBetween, jstTodayIso, jstDateTimeMs, jstHHMM } from './date.ts';
+import { daysBetween, jstTodayIso, jstHHMM } from './date.ts';
 import type { AutoState, Classification, Exclusions, NormalizedExclusions, Park, Person, PlaceConflict, PlaceRelation, Plan, SlotRef } from './types.ts';
 
 // 振り分けの共通の引数。now(unix ミリ秒)と today(JST の "YYYY-MM-DD")は省くと今
@@ -339,18 +339,8 @@ function filterPlaceConflicts<T extends SlotRef>(slots: T[], plans: Plan[] | nul
   return { notify, suppressed };
 }
 
-// 除外一覧の掃除: 過ぎた除外日、開始時刻を過ぎた除外枠・追加枠を落とす(Worker と Pi の両方で同じ判定)
-function pruneExclusions(exclusions: Exclusions | null | undefined, nowMs: number = Date.now()) {
-  const today = jstTodayIso(nowMs);
-  const dates = (exclusions?.dates || []).filter((d) => d >= today);
-  const future = (s: SlotRef) => {
-    const start = s.start ?? startHHMM(s.startHour ?? s.time);
-    return s.date && start && jstDateTimeMs(s.date, start) > nowMs;
-  };
-  const slots = (exclusions?.slots || []).filter(future);
-  const allowSlots = (exclusions?.allowSlots || []).filter(future);
-  return { ...exclusions, dates: [...new Set(dates)].toSorted(), slots, allowSlots };
-}
+// (除外一覧の掃除 pruneExclusions は Worker の worker/src/auto.ts にだけある。KV を読み書きするのは Worker だけで、
+//  ここにあった同名の関数は Pi・Actions のどこからも呼ばれていなかったので 2026-11-28 に消した)
 
 export {
   parkOf,
@@ -366,7 +356,6 @@ export {
   sortCandidates,
   planAutoBooking,
   splitForNotification,
-  pruneExclusions,
   findPlaceConflict,
   pickUpgradeVictim,
   filterPlaceConflicts,

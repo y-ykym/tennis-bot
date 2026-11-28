@@ -1,6 +1,7 @@
 // worker/src/guard.ts(外から来た値の中身を確かめる関数)のテスト
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import * as libGuard from '../../lib/guard.ts';
 import { toError, errorMessage, errorName, errorStatus, isRecord, isObject, isUnknownArray, isArrayOf, isString, str, parseJson, isFlexMessage, kvOf, prop } from '../src/guard.ts';
 
 test('guard: toError は Error をそのまま返し、それ以外は Error に包む', () => {
@@ -50,6 +51,16 @@ test('guard: オブジェクト・配列の見分け', () => {
   assert.equal(isArrayOf(['a', 5], isString), false);
   assert.equal(isArrayOf('ab', isString), false);
   assert.equal(isArrayOf([], isString), true);
+});
+
+test('guard: 基本の 3 つは lib/guard.ts のものそのもの(写しを持たない)。toError だけは Worker 版が別にある', () => {
+  assert.equal(isRecord, libGuard.isRecord);
+  assert.equal(isUnknownArray, libGuard.isUnknownArray);
+  assert.equal(isArrayOf, libGuard.isArrayOf);
+  assert.notEqual(toError, libGuard.toError);
+  // 違いは 1 つだけ: Error ではないが message を持つ値を、Worker 版は message・name ごと引き継ぐ
+  assert.equal(toError({ name: 'TimeoutError', message: 'timed out' }).message, 'timed out');
+  assert.equal(libGuard.toError({ name: 'TimeoutError', message: 'timed out' }).message, 'Error ではない値が throw されました');
 });
 
 test('guard: str は JavaScript の String() と同じ結果', () => {

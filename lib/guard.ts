@@ -7,6 +7,9 @@
 //
 // 確かめるのは「型に書いた分」だけ。知らない項目が余分に付いていても通す(Worker が項目を足しても壊れない)。
 // 省略できる項目は、無い・null のどちらも通す(JSON では「無い」を null で表すことがあるため)。
+//
+// isRecord・isUnknownArray・isArrayOf は Worker(worker/src/guard.ts)も読む。Worker が束ねて読むので、
+// このファイルは Node 専用の機能(fs・crypto など)を使わない(型の import だけにする)。
 // ============================================================
 import type {
   AutoState,

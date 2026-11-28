@@ -1,7 +1,10 @@
-// 合言葉の台帳とクイックリプライ(commands.ts / lib/quick-reply.ts)のテスト
+// 合言葉の台帳とクイックリプライ(lib/quick-reply.ts が唯一の定義。commands.ts はそれを Worker の中へ配る)のテスト
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { COMMANDS, QUICK_REPLY_BUTTONS, buildQuickReply, withQuickReply } from '../src/commands.ts';
+import {
+  COMMANDS, QUICK_REPLY_BUTTONS, buildQuickReply, withQuickReply,
+  COMMAND_TEXT, EVENT_COMMAND_TEXT, AUTO_COMMAND_TEXT, CARD_COMMAND_TEXT, CONTACT_COMMAND_TEXT, HELP_COMMAND_TEXT,
+} from '../src/commands.ts';
 import { replyMessages, pushMessages } from '../src/line.ts';
 import { helpRows } from '../src/help.ts';
 
@@ -32,10 +35,35 @@ test('withQuickReply: 最後のメッセージにだけ付け、元を変えな�
   assert.deepEqual(withQuickReply(own), own);
 });
 
-test('lib/quick-reply.ts(Pi・Actions 用)は Worker と同じボタン一覧', () => {
-  assert.deepEqual(libQuickReply.QUICK_REPLY_BUTTONS, QUICK_REPLY_BUTTONS);
-  assert.deepEqual(libQuickReply.buildQuickReply(), buildQuickReply());
-  assert.deepEqual(libQuickReply.withQuickReply([{ type: 'text', text: 'a' }]), withQuickReply([{ type: 'text', text: 'a' }]));
+test('Worker のボタン一覧は lib/quick-reply.ts(Pi・Actions も読む)そのもの。写しを持たない', () => {
+  assert.equal(QUICK_REPLY_BUTTONS, libQuickReply.QUICK_REPLY_BUTTONS);
+  assert.equal(COMMANDS, libQuickReply.COMMANDS);
+  assert.equal(buildQuickReply, libQuickReply.buildQuickReply);
+  assert.equal(withQuickReply, libQuickReply.withQuickReply);
+});
+
+// まとめる前(2026-11-28 まで)の Worker・lib の一覧を、そのまま書き写したもの。まとめた後も 1 文字も変わっていないことを見る
+test('台帳とボタン一覧の中身は、まとめる前と同じ', () => {
+  assert.deepEqual(COMMANDS, [
+    { key: 'reservations', text: 'よやく', label: '📅 予約の一覧' },
+    { key: 'events', text: 'いべんと', label: '🔎 イベント' },
+    { key: 'auto', text: 'せってい', label: '⚙️ 設定' },
+    { key: 'card', text: 'うけつけ', label: '🪪 受付カード' },
+    { key: 'contacts', text: 'きゃんせる', label: '📞 電話番号' },
+    { key: 'help', text: 'へるぷ', label: '📖 使い方' },
+  ]);
+  assert.deepEqual(QUICK_REPLY_BUTTONS, [
+    { label: '📅 予約の一覧', text: 'よやく' },
+    { label: '🪪 受付カード', text: 'うけつけ' },
+    { label: '📞 電話番号', text: 'きゃんせる' },
+    { label: '🔎 イベント', text: 'いべんと' },
+    { label: '⚙️ 設定', text: 'せってい' },
+    { label: '📖 使い方', text: 'へるぷ' },
+  ]);
+  assert.deepEqual(
+    [COMMAND_TEXT, EVENT_COMMAND_TEXT, AUTO_COMMAND_TEXT, CARD_COMMAND_TEXT, CONTACT_COMMAND_TEXT, HELP_COMMAND_TEXT],
+    ['よやく', 'いべんと', 'せってい', 'うけつけ', 'きゃんせる', 'へるぷ']
+  );
 });
 
 test('replyMessages / pushMessages: 送る本文の最後のメッセージにクイックリプライが付く', async () => {

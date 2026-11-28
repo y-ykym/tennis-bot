@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  slotKey, isPenaltyPeriod, isFreeCancelLastDay, isPastLastDayDeadline, personFor, classifySlot, sortCandidates, planAutoBooking, splitForNotification, pruneExclusions, maxPerDayFor,
+  slotKey, isPenaltyPeriod, isFreeCancelLastDay, isPastLastDayDeadline, personFor, classifySlot, sortCandidates, planAutoBooking, splitForNotification, maxPerDayFor,
   findPlaceConflict, filterPlaceConflicts, pickUpgradeVictim,
 } from '../lib/auto-rules.ts';
 import { AUTO_BOOKING } from '../lib/config.ts';
@@ -122,21 +122,7 @@ test('通知の振り分け: Pi が生きていれば対象期間の枠は通知
   assert.equal(u.piAlive, false);
 });
 
-test('除外一覧の掃除: 過ぎた日と開始時刻を過ぎた枠を落とす', () => {
-  const now = Date.parse('2026-09-14T05:30:00Z'); // JST 9/14 14:30
-  const pruned = pruneExclusions(
-    {
-      dates: ['2026-09-13', '2026-09-14', '2026-09-20', '2026-09-20'],
-      slots: [
-        { park: '1040', date: '2026-09-14', start: '13:00' }, // 開始済み
-        { park: '1040', date: '2026-09-14', start: '15:00' }, // まだ
-        { park: '1160', date: '2026-09-13', start: '09:00' },
-      ],
-    },
-    now
-  );
-  assert.deepEqual(pruned.dates, ['2026-09-14', '2026-09-20']);
-  assert.deepEqual(pruned.slots.map((s) => `${s.date} ${s.start}`), ['2026-09-14 15:00']);
+test('その日の終わりの時刻(JST 23:59:59 の unix 秒)', () => {
   assert.equal(jstEndOfDaySec('2026-09-14'), Math.floor(Date.parse('2026-09-14T14:59:59Z') / 1000));
 });
 
@@ -316,11 +302,6 @@ test('追加枠(2026-10-25。11-03 までは「対象に追加した枠」): all
   const slots = [slot('猿江恩賜公園', '2026-09-17', '09:00-11:00'), slot('猿江恩賜公園', '2026-09-17', '11:00-13:00')];
   assert.deepEqual(splitForNotification(slots, { today: TODAY, autoState: state }).notify.map((s) => s.time), ['11:00-13:00']);
   assert.deepEqual(splitForNotification(slots, { today: TODAY, autoState: { ...state, alive: false } }).notify.map((s) => s.time), ['09:00-11:00', '11:00-13:00']);
-
-  // 掃除: 開始時刻を過ぎた枠は落ちる
-  const pruned = pruneExclusions({ dates: [], slots: [], allowSlots: [{ park: '1040', date: '2026-09-14', start: '09:00' }, { park: '1040', date: '2026-09-14', start: '11:00' }] }, Date.parse('2026-09-14T01:00:00Z'));
-  assert.deepEqual(pruned.allowSlots.map((s) => s.start), ['11:00']);
-  assert.deepEqual(pruneExclusions({ dates: [], slots: [] }, Date.parse('2026-09-14T01:00:00Z')).allowSlots, []);
 });
 
 test('乗り換えで取り消す予約の選び方(2026-11-22): 優先順の低い公園・時間が重ならない・テニスベアと重ならない・残りと場所がぶつからない', () => {

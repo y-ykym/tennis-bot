@@ -3,12 +3,16 @@
 //
 // 考え方は lib/guard.ts と同じ: まず unknown として受け取り、ここの関数で確かめてから型を付ける
 // (`as` で型を言い張るのは禁止。npm run lint が止める)。
-// Worker は lib/ を読まない作り(courts.ts の説明を参照)なので、基本の関数だけ同じものをここにも置いている。
+// 基本の 3 つ(isRecord・isUnknownArray・isArrayOf)は lib/guard.ts のものをそのまま使う(2026-11-28 に 1 か所へまとめた)。
+// toError は分けたまま: Worker 版だけ「Error ではないが message を持つ値」(打ち切りの例外)を引き継ぐ。
 //
 // 確かめるのは「使う分」だけ。知らない項目が余分に付いていても通す。
 // ============================================================
 
+import { isArrayOf, isRecord, isUnknownArray } from '../../lib/guard.ts';
 import type { Env, FlexMessage } from './types.ts';
+
+export { isArrayOf, isRecord, isUnknownArray };
 
 // catch した値を Error として扱う。Error ならそのまま返す(name・status などの目印は付いたまま)
 export function toError(e: unknown): Error {
@@ -39,23 +43,9 @@ export function errorStatus(e: unknown): unknown {
   return isObject(e) ? e.status : undefined;
 }
 
-// 配列でも null でもない、ふつうのオブジェクトか
-export function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
 // null ではないオブジェクトか(配列も通す。「項目を読んでも落ちない値か」を見るだけ)
 export function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null;
-}
-
-// 配列か(中身は unknown のまま。Array.isArray だと中身が any になってしまうため)
-export function isUnknownArray(v: unknown): v is unknown[] {
-  return Array.isArray(v);
-}
-
-export function isArrayOf<T>(v: unknown, guard: (item: unknown) => item is T): v is T[] {
-  return isUnknownArray(v) && v.every(guard);
 }
 
 export const isString = (v: unknown): v is string => typeof v === 'string';
