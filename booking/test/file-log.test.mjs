@@ -29,9 +29,16 @@ test('dir が無ければ何もしない。書けない場所でも例外を出�
   const none = createFileLog({ dir: '' });
   none.write('x');
   const logs = [];
-  const bad = createFileLog({ dir: '/proc/no-such-dir/logs', log: (m) => logs.push(m) });
+  // 書けない場所 = ふつうのファイルの下(フォルダを作れない)。macOS でも Linux でもすぐ失敗する。
+  // 以前は '/proc/no-such-dir/logs' を使っていたが、Linux では Node の mkdirSync(recursive) が /proc の下で
+  // 終わらなくなり、GitHub Actions の検査が 10 分で打ち切られた(2026-11-28。macOS には /proc が無いので気づかなかった)
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'file-log-'));
+  const file = path.join(tmp, 'not-a-dir');
+  fs.writeFileSync(file, 'x');
+  const bad = createFileLog({ dir: path.join(file, 'logs'), log: (m) => logs.push(m) });
   bad.write('x');
   bad.write('y');
   assert.equal(logs.length, 1);
   assert.match(logs[0], /ログファイルに書けません/);
+  fs.rmSync(tmp, { recursive: true, force: true });
 });
