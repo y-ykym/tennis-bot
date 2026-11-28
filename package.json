@@ -2,14 +2,28 @@
   "name": "tennis-court-monitor",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "東京都スポーツ施設予約システムのテニスコート空き監視・LINE通知",
   "scripts": {
-    "check": "node check.js",
-    "dry-run": "node check.js --dry-run",
-    "test:logic": "MOCK_SLOTS_FILE=test/mock-slots.json node check.js --dry-run",
-    "test": "node --test \"test/**/*.test.mjs\""
+    "check": "node check.ts",
+    "dry-run": "node check.ts --dry-run",
+    "test:logic": "MOCK_SLOTS_FILE=test/mock-slots.json node check.ts --dry-run",
+    "test": "node --test \"test/**/*.test.mjs\"",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --type-aware lib check.ts",
+    "verify": "npm run typecheck && npm run lint && npm test"
   },
   "dependencies": {
     "japanese-holidays": "^1.0.10"
+  },
+  "devDependencies": {
+    "@line/bot-sdk": "^11.4.0",
+    "@types/node": "^22.20.7",
+    "oxlint": "^1.95.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=22.18"
   }
 }

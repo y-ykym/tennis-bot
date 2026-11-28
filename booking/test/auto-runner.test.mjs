@@ -9,9 +9,7 @@ import { createAutoState } from '../src/auto-state.js';
 import { createBookingQueue } from '../src/booking-queue.js';
 import { verifyCancelToken } from '../src/cancel-token.js';
 
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
-const { AUTO_BOOKING } = require('../../lib/config.js');
+import { AUTO_BOOKING } from '../../lib/config.ts';
 // このファイルのテストの多くは土日の日付で「上限 1 件」の動きを見ているので、土日祝の上限もここでは 1 件に固定する。
 // 本番の値(土日祝 2 件。2026-11-21)での動きは「土日祝は 1 日 2 件まで」のテストで、値を戻して確かめる
 const HOLIDAY_MAX = AUTO_BOOKING.MAX_PER_DAY_HOLIDAY;
@@ -1324,7 +1322,7 @@ test('即やり直し(2026-11-08): error の後の空き照会で枠が消えて
   assert.equal(h.state.attemptStatus('1040|2026-09-29|19:00'), 'error');
 });
 
-// 一部の 公園×週 だけ取れなかった照会(lib/scrape.js が failures を添えて返す)を模す
+// 一部の 公園×週 だけ取れなかった照会(lib/scrape.ts が failures を添えて返す)を模す
 const partial = (slots, failures) => Object.assign([...slots], { failures: failures.map(([name, code, week, message]) => ({ park: { name, code }, week, error: new Error(message) })) });
 
 test('照会の部分採用(2026-11-08): 一部の公園×週が取れなかったら、その分は前回の結果で補い、枠が「消えた」ことにしない。取れた公園の新しい空きは普通に予約する', async () => {

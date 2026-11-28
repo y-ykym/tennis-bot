@@ -1,9 +1,7 @@
-// lib/site-notice.js: 都サイトの「お知らせ」ページ(本物の障害・メンテナンスの応答)の判定
+// lib/site-notice.ts: 都サイトの「お知らせ」ページ(本物の障害・メンテナンスの応答)の判定
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
-const { isSiteNoticePage, siteNoticeError, carrySiteNotice } = require('../lib/site-notice.js');
+import { isSiteNoticePage, siteNoticeError, carrySiteNotice } from '../lib/site-notice.ts';
 
 // 2026-11-07 01:09 に Pi の last-scrape-failure.html に残った実物(整形のみ)
 const NOTICE = `<html><head><meta http-equiv="content-type" content="text/html;charset=Shift_JIS"/><title>

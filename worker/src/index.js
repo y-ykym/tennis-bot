@@ -95,7 +95,7 @@ const CRON_REQUEST_TIMEOUT_MS = 40000;
 // テニスベアの取得全体の上限(都より短く。遅れても都の予約は返す)
 const TB_BUDGET_MS = 12000;
 // GET /auto/plans(Actions が空き通知を送る直前に A・B の予定を取る。2026-09-27)の都の予約の待ち。LINE の返信期限に縛られないが、
-// Actions 側(lib/auto-client.js の PLANS_TIMEOUT_MS = 60 秒)が待ちきれる範囲に収める(1 通信 30 秒・全体 50 秒・再試行は 20 秒まで)
+// Actions 側(lib/auto-client.ts の PLANS_TIMEOUT_MS = 60 秒)が待ちきれる範囲に収める(1 通信 30 秒・全体 50 秒・再試行は 20 秒まで)
 const PLANS_FETCH_BUDGET_MS = 50000;
 const PLANS_RETRY_UNTIL_MS = 20000;
 const PLANS_REQUEST_TIMEOUT_MS = 30000;

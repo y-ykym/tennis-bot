@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { codeHash, configSnapshot, CONFIG_NAMES } from '../src/boot-info.js';
 
-test('codeHash: 中身が同じなら置き場所が違っても同じ。1 文字変われば変わる。.js / .mjs 以外と node_modules は見ない', () => {
+test('codeHash: 中身が同じなら置き場所が違っても同じ。1 文字変われば変わる。.js / .mjs / .ts 以外と node_modules は見ない', () => {
   const mk = () => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-'));
     fs.mkdirSync(path.join(d, 'sub'));

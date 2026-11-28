@@ -3,9 +3,9 @@
 //
 //   定期的に(AUTO_BOOKING.POLL_INTERVAL_MS と POLL_SCHEDULE。9〜12 時・14〜15 時・16〜20 時・0〜1 時は 1 分、12 時台・20〜24 時は 30 秒、7〜9 時・13 時台・15 時台は 2 分、1〜2 時は 3 分、2〜7 時は 10 分。
 //   30 秒未満にはしない。「前回の開始から間隔ぶん後」に次を始め、照会自体が間隔を超えたときは MIN_GAP_MS だけ空けて次を始める):
-//     空き照会(lib/scrape.js。ログイン不要の JSON)→ 監視条件(lib/filter.js)→ 前回との差分 = 新しく出た空き
+//     空き照会(lib/scrape.ts。ログイン不要の JSON)→ 監視条件(lib/filter.ts)→ 前回との差分 = 新しく出た空き
 //     → Worker に「生きている」合図(heartbeat)を送り、応答で除外日・除外枠を受け取る
-//     → lib/auto-rules.js で振り分け(ペナルティ期間・除外日・除外枠は見送り。ただし「せってい」で 1 枠ずつ選んだ「追加枠」は対象。追加枠は 1 日の上限・場所の判定も掛けない)、
+//     → lib/auto-rules.ts で振り分け(ペナルティ期間・除外日・除外枠は見送り。ただし「せってい」で 1 枠ずつ選んだ「追加枠」は対象。追加枠は 1 日の上限・場所の判定も掛けない)、
 //       利用日ごとに公園→時間帯の優先順に並べる
 //     → 候補を 1 件ずつ予約の行列(booking-queue.js)に入れる。行列は 1 件ずつ実行し、手動(LINE ボタン)を優先する
 //     → 一時エラー(error)で終わった枠は、直近の照会でまだ空いていれば待たずにその場でもう一度予約する(ERROR_RETRY_NOW_MAX=1 回。2026-11-08)
@@ -18,7 +18,7 @@
 //     その利用日の残り枚数が 0 なら見送り(ログイン不要)。
 //     手元の予約一覧(Worker の /auto/plans で 1 時間ごとに取り直す A・B の都の予約。成立分はその場で足す)でその日が上限でも見送り(ログイン不要。2026-11-19)。
 //     次に Worker からその人のテニスベアの予定を取り(/auto/tennisbear。10 分は使い回す)、候補と時間が重なる予定(場所を問わず)、
-//     または時間が接する別の場所の予定があれば見送り 'conflict'(ログイン不要。2026-09-24 追加。lib/auto-rules.js の findPlaceConflict)。
+//     または時間が接する別の場所の予定があれば見送り 'conflict'(ログイン不要。2026-09-24 追加。lib/auto-rules.ts の findPlaceConflict)。
 //     テニスベアの予定が取れなければ、直近 60 分以内の結果があればそれで判定し、無ければ見送る(判定できないため予約しない)。
 //     そうでなければ reserve() を reservationList + beforeApply 付きで呼び、ログイン直後の予約一覧でその日の件数を数え、
 //     上限(平日 MAX_PER_DAY 件・土日祝 MAX_PER_DAY_HOLIDAY 件。テニスベアの予定は数えない)なら予約せず 'capped'。同じ一覧で、候補と時間が重なる予約・接する別の公園の予約が
@@ -31,7 +31,7 @@
 //
 //   乗り換え(2026-11-22 本人指示): その日が既に上限まで埋まっていても、候補がいまの予約より優先順の高い公園(大島 → 猿江 → 木場 → 亀戸)で、
 //     時間が重ならなければ、候補を先に予約してから、優先順のいちばん低い予約を Worker(POST /auto/cancel)に頼んで取り消す。
-//     取り消す予約の選び方は lib/auto-rules.js の pickUpgradeVictim(A・B のテニスベアの予定と重なる予約は取り消さない)。
+//     取り消す予約の選び方は lib/auto-rules.ts の pickUpgradeVictim(A・B のテニスベアの予定と重なる予約は取り消さない)。
 //     対象は自動予約の対象の日だけ(利用日が今日+4 日以降 = 取消にペナルティが付かない。追加枠の予約では乗り換えない)。
 //     平日は猿江しか見ないので、実質は土日祝だけ。取消に失敗したら成立カードで知らせる(予約が 1 件多い状態)。AUTO_UPGRADE=0 で止める
 //   名義を替えた乗り換え(2026-11-26 本人指示): 候補がいまの予約と同じ時間だと、都のサイトが同じ人の同じ時間の 2 件目を断るので上の乗り換えができない。
@@ -51,23 +51,22 @@
 //   空き照会が連続で失敗(サイトのメンテナンス・長い障害): BACKOFF_AFTER 回目から次の照会までの間隔を BACKOFF_STEPS_MS の順に広げ、
 //     1 回成功したら通常の間隔に戻す(2026-09-27。定期メンテの時間帯の決め打ち lib/maintenance.js は撤去。
 //     旧システムの公表値「毎月 27 日 12:00〜28 日 8:45」で稼働中のサイトを 21 時間飛ばしたため。新システムに定期メンテの公表は無い)
-//     都サイトの「お知らせ」ページ(lib/site-notice.js)が返った失敗も同じく 3 回目から広げるが、広げるのは 3 分まで(NOTICE_BACKOFF_STEPS_MS)。
+//     都サイトの「お知らせ」ページ(lib/site-notice.ts)が返った失敗も同じく 3 回目から広げるが、広げるのは 3 分まで(NOTICE_BACKOFF_STEPS_MS)。
 //     2026-11-09〜10 の夜に出たお知らせ 31 回のうち 20 回は 1 回きり・8 回は 2 回続きの短い不調で、長い 3 回も「つながりにくい」状態だった
 //     (同時刻の GitHub 側は 3 回に 1 回ほど成功)。1 回目から広げて 15 分まで伸ばすと、夜の 2 時間 18 分で 9 回しか照会できなかった(2026-11-11)
 //
 //   ログには利用者番号・パスワード・鍵・Cookie を出さない。見送りの理由は必ず出す
 // ============================================================
-import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import { signCancelToken } from './cancel-token.js';
 import { buildResultFlex } from './result-flex.js';
 import { createPollStats } from './poll-stats.js';
 
-const require = createRequire(import.meta.url);
-const { AUTO_BOOKING, PARKS } = require('../../lib/config.js');
-const { isTargetSlot } = require('../../lib/filter.js');
-const { jstTodayIso, jstEndOfDaySec, jstHHMM, daysBetween } = require('../../lib/date.js');
-const { slotKey, parkOf, planAutoBooking, classifySlot, isFreeCancelLastDay, isPenaltyPeriod, startHHMM, findPlaceConflict, maxPerDayFor, pickUpgradeVictim, personFor } = require('../../lib/auto-rules.js');
+import { AUTO_BOOKING, PARKS } from '../../lib/config.ts';
+import { scrapeAvailability, createPersistentScraper, createListScraper } from '../../lib/scrape.ts';
+import { isTargetSlot } from '../../lib/filter.ts';
+import { jstTodayIso, jstEndOfDaySec, jstHHMM, daysBetween } from '../../lib/date.ts';
+import { slotKey, parkOf, planAutoBooking, classifySlot, isFreeCancelLastDay, isPenaltyPeriod, startHHMM, findPlaceConflict, maxPerDayFor, pickUpgradeVictim, personFor } from '../../lib/auto-rules.ts';
 
 // 除外一覧はこれより古いものを使わない(Worker に繋がらない間は、これを過ぎたら予約しない)
 const EXCLUSIONS_MAX_AGE_MS = 30 * 60 * 1000;
@@ -93,7 +92,7 @@ export const ERROR_RETRY_NOW_MAX = 1;
 export const ERROR_REQUEUE_MAX = 2;
 // 照会が間隔より長くかかったとき、次の照会までに最低これだけ空ける
 export const MIN_GAP_MS = 15 * 1000;
-// 空き照会で一部の 公園×週 だけ取れなかったとき(lib/scrape.js の failures)、その分は前回の結果で補って照会を続ける(2026-11-08)。
+// 空き照会で一部の 公園×週 だけ取れなかったとき(lib/scrape.ts の failures)、その分は前回の結果で補って照会を続ける(2026-11-08)。
 // 補うのに使う「その公園を最後にきちんと取れた時刻」がこれより古ければ、補わずに従来どおり照会の失敗(スキップ)にする
 // (古い結果で補い続けると、取られた枠が空いたままに見えたり、新しい空きを見逃したまま照会が「成功」になるため)
 export const PARTIAL_CARRY_MAX_MS = 10 * 60 * 1000;
@@ -476,7 +475,7 @@ export function createAutoRunner({
       consecutiveFailures = 0;
       lastFailureWasNotice = false;
       await hb; // 照会の間に届いているのが普通。ここから下は受け取った除外一覧・追加枠・スイッチで判定する
-      // 監視対象(平日は猿江 19:00 だけ・土日祝は全部。lib/filter.js)に加えて、「せってい」の追加枠はいつでも見る
+      // 監視対象(平日は猿江 19:00 だけ・土日祝は全部。lib/filter.ts)に加えて、「せってい」の追加枠はいつでも見る
       // (平日の 17:00 や大島・亀戸は監視対象ではないため、これが無いと追加しても見てもらえない。2026-10-25)
       const allowKeys = new Set((exclusions?.allowSlots || []).map(slotKey));
       const targets = slots.filter((s) => isTargetSlot(s) || allowKeys.has(slotKey(s)));
@@ -1099,7 +1098,7 @@ export function createAutoRunner({
 
 // 空き照会の関数を作る。MOCK_SLOTS_FILE があればファイルを読む(dry-run の確認用)。
 // 実サイトは既定で「公園 × 週 = 16 本のセッションを持ち続け、毎回は週の JSON だけを全部同時に取る」
-// (lib/scrape.js の createPersistentScraper。3 公園のとき 1 回の照会 約 50 秒 → 約 10 秒、通信 18 → 12 回。2026-10-25。4 公園は 24 → 16 回)。
+// (lib/scrape.ts の createPersistentScraper。3 公園のとき 1 回の照会 約 50 秒 → 約 10 秒、通信 18 → 12 回。2026-10-25。4 公園は 24 → 16 回)。
 // AUTO_SCRAPE_WEEKS=0 で従来の「公園ごとに新しいセッションで 4 週を順番に取る」に戻す(AUTO_SCRAPE_CONCURRENCY 公園を同時、既定 3)
 export function createScraper({
   mockFile = process.env.MOCK_SLOTS_FILE,
@@ -1111,7 +1110,6 @@ export function createScraper({
   if (mockFile) {
     return async () => JSON.parse(fs.readFileSync(mockFile, 'utf8'));
   }
-  const { scrapeAvailability, createPersistentScraper, createListScraper } = require('../../lib/scrape.js');
   if (listApi) {
     log('[auto] 空き照会の方式: 空いている枠だけ返る一覧 JSON を公園ごとに 1 本取る(AUTO_SCRAPE_LIST=0 で公園 × 週の方式)');
     return createListScraper({ log });

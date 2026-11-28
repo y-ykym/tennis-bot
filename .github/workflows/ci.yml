@@ -1,0 +1,73 @@
+name: ci
+
+# push のたびに「型チェック → 検査(any の禁止など)→ テスト」を自動で回す(2026-11-28)。
+# 失敗すると GitHub から push した人にメールが届く。空き通知(monitor.yml)とは別に動き、互いに待たせない。
+# state.json だけの自動コミット(update state [skip ci])では動かない
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - state.json
+      - 'docs/**'
+      - '**.md'
+  pull_request:
+  workflow_dispatch: # 手動実行
+
+# 同じブランチで新しい push が来たら、古い方の検査は打ち切る
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TZ: Asia/Tokyo # monitor.yml・Pi と同じ
+  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' # テストはブラウザを起動しない
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22 = 空き通知(monitor.yml)が動く版、24 = Pi のイメージ・手元の版
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            booking/package-lock.json
+            worker/package-lock.json
+
+      - name: 依存パッケージをインストール(lib・Actions 用)
+        run: npm ci
+
+      - name: 型チェック(lib/・check.ts)
+        run: npm run typecheck
+
+      - name: 検査(any と型の言い張りの禁止など。lib/・check.ts)
+        run: npm run lint
+
+      - name: テスト(lib・check.ts)
+        run: npm test
+
+      - name: テスト(booking = Pi 側)
+        working-directory: booking
+        run: |
+          npm ci
+          npm test
+
+      # Worker のテストは Node 22 だと 7 本が途中で打ち切られる(lib/ の TypeScript 化より前から。Worker 本体は Cloudflare で動くので 24 だけで見る)
+      - name: テスト(worker)
+        if: matrix.node == '24'
+        working-directory: worker
+        run: |
+          npm ci
+          npm test

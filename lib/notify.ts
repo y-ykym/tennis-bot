@@ -23,39 +23,78 @@
 // altText(プッシュ通知バナーに出る文字列)は開かなくても内容が分かる要約にする。
 // formatMessage() はdry-run表示用のプレーンテキスト版。
 // ============================================================
-const Holidays = require('japanese-holidays');
-const { PARKS } = require('./config');
-const { jstTodayYmd, ymdToIso } = require('./date');
-const { isPenaltyPeriod } = require('./auto-rules');
-const { withQuickReply } = require('./quick-reply'); // 合言葉のボタン列(クイックリプライ)
+import { createRequire } from 'node:module';
+import Holidays from 'japanese-holidays';
+import { PARKS } from './config.ts';
+import { jstTodayYmd, ymdToIso } from './date.ts';
+import { isPenaltyPeriod } from './auto-rules.ts';
+import { withQuickReply } from './quick-reply.ts'; // 合言葉のボタン列(クイックリプライ)
+import { isRecord, toError } from './guard.ts';
+import type { messagingApi } from '@line/bot-sdk'; // 型だけ借りる(実行時には読み込まない)
+import type { LineError, Person, Slot } from './types.ts';
+
+// LINE 公式の型(Flex Message の部品)
+type FlexMessage = messagingApi.FlexMessage;
+type FlexBox = messagingApi.FlexBox;
+type FlexButton = messagingApi.FlexButton;
+type FlexComponent = messagingApi.FlexComponent;
+
+const require = createRequire(import.meta.url);
+
+// booking/src/token.js のうち、ここで使う分の型
+interface TokenLib {
+  sign(payload: object, secret: string): string;
+  slotExpiry(date: string, startHour: number): number;
+}
+
+// 予約ボタンの設定(bookingConfig の戻り値)
+interface BookingConfig {
+  base: string;
+  secret: string;
+  people: { person: Person; label: string }[];
+}
+
+// 1 バブルの見出しに使う数(buildBubble の引数)
+interface BubbleInfo {
+  total: number;
+  part: number;
+  parts: number;
+  rest: number;
+  altText?: string;
+}
 
 // フェーズ2 予約ボタン用の署名モジュール(booking/src/token.js は ESM。Node 22.12+ は require() で読める)
-let tokenLib = null;
+function isTokenLib(v: unknown): v is TokenLib {
+  return isRecord(v) && typeof v.sign === 'function' && typeof v.slotExpiry === 'function';
+}
+let tokenLib: TokenLib | null = null;
 try {
-  tokenLib = require('../booking/src/token.js');
+  const mod: unknown = require('../booking/src/token.js');
+  tokenLib = isTokenLib(mod) ? mod : null;
 } catch {
   tokenLib = null; // 読めない環境ではボタン無しで送る(通知自体は止めない)
 }
 
 // 予約ボタンの設定。URL・鍵・呼び名(1 人以上)が揃っていなければ無効(ボタン無し)。
 // people: ボタンを出す予約者。LABEL_A / LABEL_B が設定されている人だけ(呼び名がボタンの文字になる)
-function bookingConfig() {
+function bookingConfig(): BookingConfig | null {
   const base = (process.env.BOOKING_BASE_URL || '').replace(/\/$/, '');
   const secret = process.env.BOOKING_SIGNING_SECRET || '';
   if (!base || !secret || !tokenLib) return null;
-  const people = ['A', 'B']
+  const people = (['A', 'B'] as const)
     .map((person) => ({ person, label: String(process.env[`LABEL_${person}`] || '').trim() }))
     .filter((p) => p.label);
   return people.length ? { base, secret, people } : null;
 }
 
 // 枠 → 予約ボタンの列(予約支援サーバーへの署名付きURL)。公園コードが分からない枠には付けない(空配列)
-function bookingButtons(slot, cfg) {
+function bookingButtons(slot: Slot, cfg: BookingConfig): FlexButton[] {
   const park = PARKS.find((p) => String(slot.facility).includes(p.keyword));
   const startHour = Number(String(slot.time).match(/^0?(\d{1,2}):/)?.[1]);
-  if (!park || !startHour) return [];
-  const base = { park: park.code, date: slot.date, startHour, people: 2, exp: tokenLib.slotExpiry(slot.date, startHour) };
-  const button = (label, action, color) => ({
+  const lib = tokenLib; // cfg がある = tokenLib は読めている(bookingConfig が確かめている)
+  if (!park || !startHour || !lib) return [];
+  const base = { park: park.code, date: slot.date, startHour, people: 2, exp: lib.slotExpiry(slot.date, startHour) };
+  const button = (action: messagingApi.PostbackAction, color: string): FlexButton => ({
     type: 'button',
     style: 'primary',
     height: 'sm',
@@ -69,19 +108,19 @@ function bookingButtons(slot, cfg) {
   // 古い署名 URL を開いて予約が成立したため。長さが万一 300 を超えたらボタン無しで送り、ログに残す
   return cfg.people.flatMap((p) => {
     const label = `${p.label}で予約`.slice(0, 40); // Flex のボタン label 上限
-    const token = tokenLib.sign({ ...base, person: p.person }, cfg.secret);
+    const token = lib.sign({ ...base, person: p.person }, cfg.secret);
     const data = `book|${token}`;
     if (data.length > 300) {
       console.warn(`予約ボタンの data が ${data.length} 文字で LINE の上限 300 を超えるためボタンを付けません: ${slot.date} ${slot.time} ${slot.facility}`);
       return [];
     }
     const displayText = `${p.label}で予約: ${dateLabel(slot.date)} ${shortTime(slot.time)} ${shortFacility(slot.facility)}`.slice(0, 300);
-    return [button(label, { type: 'postback', label, data, displayText }, PERSON_COLORS[p.person])];
+    return [button({ type: 'postback', label, data, displayText }, PERSON_COLORS[p.person])];
   });
 }
 
 // 予約者ごとのボタン色(押し間違い防止。A=LINE 緑、B=青)
-const PERSON_COLORS = { A: '#15803D', B: '#2563EB' }; // A の緑は白文字が読める濃さに(以前の #06C755 はコントラスト 2.26)
+const PERSON_COLORS: Record<Person, string> = { A: '#15803D', B: '#2563EB' }; // A の緑は白文字が読める濃さに(以前の #06C755 はコントラスト 2.26)
 // 1通(1バブル)に載せる枠数の上限(読みやすさの都合。12件を超える分は続きの通へ)
 // ※LINEのFlex Messageはバブルあたり30KBの制限(以前は10KB)。予約ボタン付きは1件あたり約1.5KB(A/B 2つ)なので
 //   12件で約20KBに収まる。buildFlexMessages() が実サイズも測り、超えるときは1通の件数を減らして続きの通
@@ -111,17 +150,17 @@ const COLOR_MUTED = '#6B7280';
 const COLOR_LINE = '#E5E7EB';
 const COLOR_SOON = '#DC2626'; // 今日/明日/明後日
 
-function toDate(dateStr) {
-  const [y, m, d] = dateStr.split('-').map(Number);
+function toDate(dateStr: string): Date {
+  const [y = NaN, m = NaN, d = NaN] = dateStr.split('-').map(Number);
   return new Date(y, m - 1, d);
 }
 
-function dateLabel(dateStr) {
+function dateLabel(dateStr: string): string {
   const [, m, d] = dateStr.split('-').map(Number);
   return `${m}/${d}(${DOW_JA[toDate(dateStr).getDay()]})`;
 }
 
-function dayColors(dateStr) {
+function dayColors(dateStr: string): { bg: string; fg: string } {
   const date = toDate(dateStr);
   if (Holidays.isHoliday(date) || date.getDay() === 0) return DAY_COLORS.sun;
   if (date.getDay() === 6) return DAY_COLORS.sat;
@@ -129,26 +168,26 @@ function dayColors(dateStr) {
 }
 
 // 直近の日付だけ「今日/明日/明後日」の補足ラベルを返す(それ以外はnull)
-function relativeLabel(dateStr) {
+function relativeLabel(dateStr: string): string | null {
   const today = toDate(ymdToIso(jstTodayYmd()));
-  const diff = Math.round((toDate(dateStr) - today) / 86400000);
+  const diff = Math.round((toDate(dateStr).getTime() - today.getTime()) / 86400000);
   return ['今日', '明日', '明後日'][diff] || null;
 }
 
-// 施設名を短縮表記に(config.jsのkeywordを流用。altText等の文字数対策)
-function shortFacility(facility) {
+// 施設名を短縮表記に(config.tsのkeywordを流用。altText等の文字数対策)
+function shortFacility(facility: string): string {
   const park = PARKS.find((p) => String(facility).includes(p.keyword));
   return park ? park.keyword : facility;
 }
 
 // "09:00-11:00" → "9-11時"(分が00でない枠が現れたらそのまま返す)
-function shortTime(time) {
+function shortTime(time: string): string {
   const m = String(time).match(/^0?(\d{1,2}):00-0?(\d{1,2}):00$/);
   return m ? `${m[1]}-${m[2]}時` : String(time);
 }
 
-function sortSlots(slots) {
-  return [...slots].sort(
+function sortSlots(slots: Slot[]): Slot[] {
+  return slots.toSorted(
     (a, b) =>
       a.date.localeCompare(b.date) ||
       a.time.localeCompare(b.time) ||
@@ -157,11 +196,11 @@ function sortSlots(slots) {
 }
 
 // dry-run表示用のプレーンテキスト(実際に送られるFlexと同じ並び順・内容)
-function formatMessage(slots) {
+function formatMessage(slots: Slot[]): string {
   const sorted = sortSlots(slots);
   const shown = sorted.slice(0, MAX_SLOTS);
   const lines = ['🎾 新しい空きが出ました!'];
-  let prevDate = null;
+  let prevDate: string | null = null;
   for (const s of shown) {
     if (s.date !== prevDate) {
       const rel = relativeLabel(s.date);
@@ -176,7 +215,7 @@ function formatMessage(slots) {
 }
 
 // プッシュ通知バナーに出る要約(Flexの必須項目。上限400字)
-function buildAltText(sorted) {
+function buildAltText(sorted: Slot[]): string {
   const head = sorted
     .slice(0, 2)
     .map((s) => `${dateLabel(s.date)}${shortFacility(s.facility)} ${shortTime(s.time)}`)
@@ -186,7 +225,7 @@ function buildAltText(sorted) {
 }
 
 // 面数バッジ(角丸)
-function badge(text, { bg, fg }) {
+function badge(text: string, { bg, fg }: { bg: string; fg: string }): FlexBox {
   return {
     type: 'box',
     layout: 'vertical',
@@ -203,7 +242,7 @@ function badge(text, { bg, fg }) {
 
 // 左の日付タイル: 「11/14」を大きく、その下に曜日(worker/src/flex.js の dateTile と同じ形)
 const TILE_WIDTH = '58px';
-function dateTile(dateStr) {
+function dateTile(dateStr: string): FlexBox {
   const [, m, d] = dateStr.split('-').map(Number);
   const { bg, fg } = dayColors(dateStr);
   return {
@@ -216,26 +255,26 @@ function dateTile(dateStr) {
     paddingAll: '6px',
     contents: [
       { type: 'text', text: `${m}/${d}`, size: 'lg', weight: 'bold', color: fg, align: 'center', adjustMode: 'shrink-to-fit' },
-      { type: 'text', text: DOW_JA[toDate(dateStr).getDay()], size: 'xs', color: fg, align: 'center' },
+      { type: 'text', text: DOW_JA[toDate(dateStr).getDay()] ?? '', size: 'xs', color: fg, align: 'center' },
     ],
   };
 }
 
 // "09:00-11:00" → "9:00 - 11:00"(「よやく」と同じ書き方。形が違えばそのまま返す)
-function tileTime(time) {
+function tileTime(time: string): string {
   const m = String(time).match(/^0?(\d{1,2}:\d{2})-0?(\d{1,2}:\d{2})$/);
   return m ? `${m[1]} - ${m[2]}` : String(time);
 }
 
 // 新しい空きを 1〜MAX_MESSAGES 通の Flex Message に分けて返す(1通目が要約の altText を持つ)
-function buildFlexMessages(slots) {
+function buildFlexMessages(slots: Slot[]): FlexMessage[] {
   const sorted = sortSlots(slots);
-  const chunks = [];
+  const chunks: Slot[][] = [];
   let i = 0;
   while (i < sorted.length && chunks.length < MAX_MESSAGES) {
     // この通に載る件数を、10KB に収まるまで減らす(最低1件)。見出しの通番は最終形と数バイトしか変わらないので仮の値で測る
     let n = Math.min(MAX_SLOTS, sorted.length - i);
-    const probe = (k) => buildBubble(sorted.slice(i, i + k), { total: sorted.length, part: 9, parts: 9, rest: 99 });
+    const probe = (k: number) => buildBubble(sorted.slice(i, i + k), { total: sorted.length, part: 9, parts: 9, rest: 99 });
     while (n > 1 && Buffer.byteLength(JSON.stringify(probe(n).contents), 'utf8') > MAX_BUBBLE_BYTES) n -= 1;
     chunks.push(sorted.slice(i, i + n));
     i += n;
@@ -246,44 +285,45 @@ function buildFlexMessages(slots) {
   );
 }
 
-// 互換用: 1通目だけ返す(テスト・dry-run 表示で使う)
-function buildFlexMessage(slots) {
+// 互換用: 1通目だけ返す(テスト・dry-run 表示で使う)。枠が 0 件なら undefined
+function buildFlexMessage(slots: Slot[]): FlexMessage | undefined {
   return buildFlexMessages(slots)[0];
 }
 
 // 1バブル分。shown はこの通に載せる枠、total は全体の件数、part/parts は通番、rest は最後の通にだけ付く「…ほかN件」
-function buildBubble(shown, { total, part, parts, rest, altText }) {
+function buildBubble(shown: Slot[], { total, part, parts, rest, altText }: BubbleInfo): FlexMessage {
   const cfg = bookingConfig();
   const today = ymdToIso(jstTodayYmd());
 
   // 日ごとにまとめる(shown は日付 → 時間の順に並んでいる)
-  const days = [];
+  const days: Slot[][] = [];
   for (const s of shown) {
     const last = days[days.length - 1];
-    if (last && last[0].date === s.date) last.push(s);
+    if (last && last[0]?.date === s.date) last.push(s);
     else days.push([s]);
   }
 
-  const body = [];
+  const body: FlexComponent[] = [];
   days.forEach((slots, di) => {
-    const date = slots[0].date;
+    const first = slots[0];
+    if (!first) return; // days の各要素は 1 件以上ある
+    const date = first.date;
     if (di > 0) body.push({ type: 'separator', margin: 'lg', color: COLOR_LINE });
-    const right = [];
+    const right: FlexComponent[] = [];
     // 日付についての情報は、タイルの右隣に 1 回だけ(枠ごとに繰り返さない)。
     // 「⚠ 取消にペナルティ」= この日の枠は取り消すとペナルティ(1 点)が付く = 自動予約の対象外で、押すなら本気で
     const rel = relativeLabel(date);
     const penalty = isPenaltyPeriod(date, today);
     if (rel || penalty) {
-      right.push({
-        type: 'text',
-        contents: [
-          ...(rel ? [{ type: 'span', text: rel, size: 'xs', weight: 'bold', color: COLOR_SOON }] : []),
-          ...(penalty ? [{ type: 'span', text: `${rel ? '  ' : ''}${PENALTY_LABEL}`, size: 'xs', weight: 'bold', color: PENALTY_COLOR }] : []),
-        ],
-      });
+      const spans: messagingApi.FlexSpan[] = [];
+      if (rel) spans.push({ type: 'span', text: rel, size: 'xs', weight: 'bold', color: COLOR_SOON });
+      if (penalty) spans.push({ type: 'span', text: `${rel ? '  ' : ''}${PENALTY_LABEL}`, size: 'xs', weight: 'bold', color: PENALTY_COLOR });
+      right.push({ type: 'text', contents: spans });
     }
     slots.forEach((s, i) => {
       const buttons = cfg ? bookingButtons(s, cfg) : [];
+      // 予約者ごとのボタンは枠の下に1行で並べる(横幅が足りないため)
+      const buttonRow: FlexBox[] = buttons.length ? [{ type: 'box', layout: 'horizontal', margin: 'sm', spacing: 'sm', contents: buttons }] : [];
       right.push({
         type: 'box',
         layout: 'vertical',
@@ -307,8 +347,7 @@ function buildBubble(shown, { total, part, parts, rest, altText }) {
               badge(s.count === 1 ? '残1面' : `${s.count}面`, s.count === 1 ? BADGE_LAST_ONE : BADGE_NORMAL),
             ],
           },
-          // 予約者ごとのボタンは枠の下に1行で並べる(横幅が足りないため)
-          ...(buttons.length ? [{ type: 'box', layout: 'horizontal', margin: 'sm', spacing: 'sm', contents: buttons }] : []),
+          ...buttonRow,
         ],
       });
     });
@@ -354,7 +393,7 @@ function buildBubble(shown, { total, part, parts, rest, altText }) {
   };
 }
 
-async function sendLineMessage(slots) {
+async function sendLineMessage(slots: Slot[]): Promise<void> {
   const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
   const to = process.env.LINE_USER_ID;
   if (!token || !to) {
@@ -370,7 +409,7 @@ async function sendLineMessage(slots) {
   });
   if (!res.ok) {
     const body = await res.text();
-    const err = new Error(`LINE通知に失敗: HTTP ${res.status} ${body}`);
+    const err: LineError = new Error(`LINE通知に失敗: HTTP ${res.status} ${body}`);
     err.status = res.status;
     err.quotaExceeded = isQuotaExceeded(res.status, body);
     throw err;
@@ -379,21 +418,22 @@ async function sendLineMessage(slots) {
 
 // 今月の通数を使い切ったときの応答か(429 + "You have reached your monthly limit.")。
 // 同じ 429 でも一時的な送りすぎ(rate limit)は別物なので、本文で見分ける。
-// 使い切ったら月が替わるまで何度送っても同じなので、check.js はこれを失敗にしない(2026-11-16)
-function isQuotaExceeded(status, body) {
+// 使い切ったら月が替わるまで何度送っても同じなので、check.ts はこれを失敗にしない(2026-11-16)
+function isQuotaExceeded(status: number, body: string | null | undefined): boolean {
   return status === 429 && /monthly limit/i.test(String(body || ''));
 }
 
 // 予約支援サーバーのウォームアップ(BOOKING_BASE_URL が無ければ何もしない)。結果は通知に影響させない
-async function warmupBookingServer() {
+async function warmupBookingServer(): Promise<void> {
   const base = (process.env.BOOKING_BASE_URL || '').replace(/\/$/, '');
   if (!base) return;
   try {
     const res = await fetch(`${base}/warmup`, { signal: AbortSignal.timeout(8000) });
     console.log(`予約支援サーバーをウォームアップしました (HTTP ${res.status})`);
-  } catch (e) {
+  } catch (err) {
+    const e = toError(err);
     console.log(`予約支援サーバーのウォームアップに失敗(無視): ${e.message}`);
   }
 }
 
-module.exports = { isQuotaExceeded, sendLineMessage, formatMessage, buildFlexMessage, buildFlexMessages, warmupBookingServer };
+export { isQuotaExceeded, sendLineMessage, formatMessage, buildFlexMessage, buildFlexMessages, warmupBookingServer };

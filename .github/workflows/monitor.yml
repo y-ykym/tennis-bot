@@ -53,7 +53,7 @@ jobs:
           LABEL_B: ${{ secrets.LABEL_B }}
           # mock-test時はサイトにアクセスせず、モックデータで実際にLINEへ送信する
           MOCK_SLOTS_FILE: ${{ inputs.mode == 'mock-test' && 'test/mock-slots.json' || '' }}
-        run: node check.js
+        run: node check.ts
 
       - name: 失敗時のデバッグ用レスポンスを保存
         if: failure()

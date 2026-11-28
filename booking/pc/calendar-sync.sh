@@ -19,7 +19,7 @@ for a in "$@"; do
   esac
 done
 docker compose exec -T -e SYNC_PERSON="$PERSON" -e SYNC_DRY="$DRY" booking node -e '
-const { triggerCalendarSync } = require("/app/lib/auto-client.js");
+const { triggerCalendarSync } = require("/app/lib/auto-client.ts");
 const person = process.env.SYNC_PERSON || undefined;
 const dryRun = process.env.SYNC_DRY === "true";
 const base = (process.env.WORKER_URL || process.env.BOOKING_PUBLIC_URL || "").replace(/\/$/, "");

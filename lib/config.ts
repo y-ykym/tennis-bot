@@ -8,9 +8,11 @@
 //   weekdayStartHours : 平日に監視する枠の開始時刻(時)。空配列なら平日は監視しない
 //   priority: フェーズ3 自動予約で同じ利用日に候補が複数あるときの公園の優先順(小さいほど先に試す)
 //
-// 土日祝は全公園・全時間帯を監視する(lib/filter.js参照)
+// 土日祝は全公園・全時間帯を監視する(lib/filter.ts参照)
 // ============================================================
-const PARKS = [
+import type { Park, Person, PollScheduleRow } from './types.ts';
+
+const PARKS: Park[] = [
   { name: '猿江恩賜公園', code: '1040', keyword: '猿江', weekdayStartHours: [19], priority: 2 },
   { name: '亀戸中央公園', code: '1050', keyword: '亀戸中央', weekdayStartHours: [], priority: 4 },
   { name: '大島小松川公園', code: '1160', keyword: '大島小松川', weekdayStartHours: [], priority: 1 },
@@ -26,7 +28,7 @@ const AUTO_BOOKING = {
   // (取れても取消の猶予が無いため。要件 #11)。+5 日以降の枠には締切なし。判定は見つけた時と「予約」の直前の両方で行う
   LAST_DAY_DEADLINE: '23:35',
   // 利用日ごとの上限件数(手動で取った予約も数える。テニスベアのイベントは数えない)。2026-09-17 に 2 → 1
-  // MAX_PER_DAY = 平日、MAX_PER_DAY_HOLIDAY = 土日祝(2026-11-21 に 1 → 2。本人指示)。使う側は lib/auto-rules.js の maxPerDayFor(利用日)
+  // MAX_PER_DAY = 平日、MAX_PER_DAY_HOLIDAY = 土日祝(2026-11-21 に 1 → 2。本人指示)。使う側は lib/auto-rules.ts の maxPerDayFor(利用日)
   MAX_PER_DAY: 1,
   MAX_PER_DAY_HOLIDAY: 2,
   // 隣接の判定(2026-09-24 追加): その人の同じ日の予定(都の予約・テニスベアのイベント)と時間が重なる候補は自動予約しない(同時にはできない)。
@@ -38,7 +40,7 @@ const AUTO_BOOKING = {
   // 同じ利用日に候補が複数あるときの時間帯(開始時刻)の優先順。2026-09-17 に変更
   HOUR_PRIORITY: [11, 9, 15, 13, 17, 19],
   // 予約者: 平日(利用日基準)は B、土日祝は A
-  PERSON_BY_DAY: { weekday: 'B', holiday: 'A' },
+  PERSON_BY_DAY: { weekday: 'B', holiday: 'A' } satisfies { weekday: Person; holiday: Person },
   // 申込人数
   PEOPLE: 2,
   // Pi 側の空き照会の間隔(ミリ秒)と、その下限(これより短くしない。要件 §7)。
@@ -88,11 +90,11 @@ const AUTO_BOOKING = {
     { FROM: '13:00', TO: '14:00', POLL_INTERVAL_MS: 2 * 60 * 1000 },
     { FROM: '15:00', TO: '16:00', POLL_INTERVAL_MS: 2 * 60 * 1000 },
     { FROM: '20:00', TO: '24:00', POLL_INTERVAL_MS: 30 * 1000 },
-  ],
+  ] satisfies PollScheduleRow[],
   // Pi の最後の照会がこの時間以内なら「自動予約は生きている」とみなす(Worker が Pi の /auto/status を直接聞いて判定。Actions が通知を絞る条件)。
   // 最も広い 10 分間隔(2〜7 時) + 照会の所要でも切れないよう 12 分(worker/src/auto.js の ALIVE_WITHIN_MS と同じ値。
   // 2026-11-01 に 5 分 → 12 分。Pi が止まってから Actions が受け皿に回るまでの遅れも 12 分になる)
   ALIVE_WITHIN_MS: 12 * 60 * 1000,
 };
 
-module.exports = { PARKS, AUTO_BOOKING };
+export { PARKS, AUTO_BOOKING };

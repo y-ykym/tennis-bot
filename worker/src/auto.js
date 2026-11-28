@@ -12,7 +12,7 @@
 //   Pi の生存・モードは KV に書かない(2026-09-16 変更)。1 分ごとに書くと KV 無料枠(書き込み 1 日 1,000 回)を URL 登録と合わせて超え、
 //   Worker がエラーを返して Pi が除外一覧を取れなくなった。代わりに、必要なときだけ登録済みの URL(トンネル)越しに Pi の /auto/status を聞く
 //
-//   API(Pi と Actions から。認証は lib/auto-client.js と同じ HMAC + 時刻):
+//   API(Pi と Actions から。認証は lib/auto-client.ts と同じ HMAC + 時刻):
 //     GET  /auto/state        → { alive, active, mode, lastSeenAt, dates, slots, allowSlots }   Actions が通知を絞る判断に使う(Pi を直接 probe する)
 //     POST /auto/heartbeat    { active, mode, ... } → 除外一覧 { dates, slots, allowSlots }     Pi が 1 分おきに呼ぶ(除外一覧の取得。KV には書かない)
 //     POST /auto/exclusions   { addSlots: [{ park, date, start, end, facility, reason }], dropAllowSlots: [{ date } | { date, start }] } → 除外一覧
@@ -30,7 +30,7 @@
 //     GET  /auto/plans        → { plans: [{ person, label, source:'site'|'tennisbear', date, start, end, park, facility }], failed: ['太郎(都の予約)', …] }
 //                             Actions が空き通知を送る直前に呼ぶ(2026-09-27)。A・B 両方の都の予約(index.js の fetchAllReservations)と
 //                             テニスベアの予定(fetchAllTennisbear)を 1 本の配列にして返す。Actions は時間が重なる枠を通知せず、
-//                             接する枠は同じ公園だけ通知する(lib/auto-rules.js の filterPlaceConflicts)。取れなかった人の分は failed に名前を入れ、
+//                             接する枠は同じ公園だけ通知する(lib/auto-rules.ts の filterPlaceConflicts)。取れなかった人の分は failed に名前を入れ、
 //                             取れた分だけ返す(Actions はその分だけ判定する = 安全側は「通知する」)。取得の関数は index.js が handleAuto の
 //                             オプション(fetchResults / fetchTb)で渡す(auto.js → index.js の循環 import を避ける)。配線が無ければ plans:null。
 //                             イベント名は返さない・ログにも出さない(/auto/tennisbear と同じ)
@@ -51,7 +51,7 @@
 //              署名は cancel-token.js と同じ HMAC 先頭 16 バイト
 //     キャンセル成功時(index.js)→ addExcludedSlots() で除外枠に(LINE の返信より先に KV へ書く)
 //
-//   枠キーは lib/auto-rules.js と同じ "<公園コード>|<YYYY-MM-DD>|<HH:MM>"。過ぎた除外日・開始時刻を過ぎた除外枠は読むときに落とす
+//   枠キーは lib/auto-rules.ts と同じ "<公園コード>|<YYYY-MM-DD>|<HH:MM>"。過ぎた除外日・開始時刻を過ぎた除外枠は読むときに落とす
 // ============================================================
 import { PARK_NAMES, courtByTbCode, courtByFacility } from './courts.js';
 import { buildAutoSettingsFlex, autoSettingsText, buildPickFlex, pickText } from './auto-flex.js';
@@ -68,7 +68,7 @@ export const KV_NOTIFY_SWITCH = 'notify_switch'; // { enabled: boolean, at }。�
 export const AUTO_POSTBACK_PREFIX = 'x|';
 export const KV_EXCLUSIONS = 'auto_exclusions';
 const KV_URL_KEY = 'booking_url'; // booking.js と同じ(Pi のトンネル URL)
-// Pi の最後の照会がこの時間以内なら「照会ループは生きている」扱い(lib/config.js の AUTO_BOOKING.ALIVE_WITHIN_MS と同じ値。
+// Pi の最後の照会がこの時間以内なら「照会ループは生きている」扱い(lib/config.ts の AUTO_BOOKING.ALIVE_WITHIN_MS と同じ値。
 // Pi は日中 1 分・深夜 3 分おきに照会するので、その間隔 + 照会の所要でも切れない 5 分)
 // 2026-11-01: 2〜6 時の照会が 10 分間隔になったため 5 分 → 12 分(5 分のままだと深夜に Pi が死んだ扱いになり、Actions が全通知・毎時監視が警告する)
 export const ALIVE_WITHIN_MS = 12 * 60 * 1000;
@@ -84,10 +84,10 @@ const TENNISBEAR_BUDGET_MS = 8000;
 const SETTINGS_BUTTON_TTL_SEC = 60 * 60;
 // 除外日に指定できる範囲(今日から)
 export const MAX_DAYS_AHEAD = 35;
-// ペナルティ日数(サイトの penaltyday)。lib/config.js の AUTO_BOOKING.PENALTY_DAYS・penalty-alert.js の DEFAULT_PENALTY_DAYS と同じ値。
+// ペナルティ日数(サイトの penaltyday)。lib/config.ts の AUTO_BOOKING.PENALTY_DAYS・penalty-alert.js の DEFAULT_PENALTY_DAYS と同じ値。
 // 追加枠の利用日が 今日〜今日+この日数 なら、取消にペナルティが付く旨をカードの注記に添える
 export const PENALTY_DAYS = 3;
-// サイトの枠の開始時刻(2 時間枠。lib/config.js の AUTO_BOOKING.HOUR_PRIORITY と同じ 6 つ)。「追加枠を追加」のカードの時間帯の行はこの 6 つ
+// サイトの枠の開始時刻(2 時間枠。lib/config.ts の AUTO_BOOKING.HOUR_PRIORITY と同じ 6 つ)。「追加枠を追加」のカードの時間帯の行はこの 6 つ
 export const START_HOURS = [9, 11, 13, 15, 17, 19];
 const SIG_BYTES = 16;
 
@@ -139,7 +139,7 @@ export function hoursRangeText(hours) {
   return parts.join('・');
 }
 
-// ---- 枠キー(lib/auto-rules.js と同じ形式) ----
+// ---- 枠キー(lib/auto-rules.ts と同じ形式) ----
 export function parkCodeOf(facilityOrCode) {
   const s = String(facilityOrCode ?? '');
   if (PARK_NAMES[s]) return s;
@@ -333,13 +333,13 @@ export async function autoStatus(env, now = Date.now(), { attempts = PROBE_ATTEM
   return { ...base, registered: true, reason: `Pi に届きません(${reason})` };
 }
 
-// ---- 署名付きリクエストの作成(Worker → Pi。Pi 側は lib/auto-client.js の verifySignedRequest で検証。2026-11-24) ----
+// ---- 署名付きリクエストの作成(Worker → Pi。Pi 側は lib/auto-client.ts の verifySignedRequest で検証。2026-11-24) ----
 export async function signAutoRequest(secret, { method, path, body = '', ts = Date.now() }) {
   const auth = b64u(await hmac(secret, `${ts}\n${method.toUpperCase()} ${path}\n${body}`));
   return { 'x-booking-ts': String(ts), 'x-booking-auth': auth };
 }
 
-// ---- 署名付きリクエストの検証(lib/auto-client.js の signRequest と対) ----
+// ---- 署名付きリクエストの検証(lib/auto-client.ts の signRequest と対) ----
 export async function verifyAutoRequest(secret, { method, path, body = '', ts, auth }, now = Date.now()) {
   if (!secret || !ts || !auth) return false;
   const t = Number(ts);

@@ -6,10 +6,8 @@ import {
 } from '../src/calendar-sync.js';
 import { GcalError } from '../src/gcal.js';
 import { handleAuto } from '../src/auto.js';
-import { createRequire } from 'node:module';
 
-const require = createRequire(import.meta.url);
-const { signRequest } = require('../../lib/auto-client.js');
+import { signRequest } from '../../lib/auto-client.ts';
 
 const NOW = Date.parse('2026-10-08T03:00:00Z'); // JST 10/8(木) 12:00
 const ENV = {

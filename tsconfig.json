@@ -1,0 +1,25 @@
+{
+  // 型チェック専用(npm run typecheck)。JavaScript への変換はしない。
+  // 実行時は Node(22.18 以降)が .ts の型を消してそのまま動かすので、ビルドの手順は増えない。
+  // そのため「消すだけで動く書き方」に限る(erasableSyntaxOnly: enum・namespace などは使えない)
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "nodenext",
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "strict": true,
+    // strict に加えて、見落としやすい間違いも止める
+    "noUncheckedIndexedAccess": true, // 配列・辞書から取った値は「無いかもしれない」として扱う
+    "exactOptionalPropertyTypes": true, // 省略できる項目に undefined をわざわざ入れない
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": ["lib/**/*.ts", "check.ts"]
+}

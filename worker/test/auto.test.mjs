@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import {
   handleAuto, verifyAutoRequest, pruneExclusions, addExcludedSlots, loadExclusions, autoStatus, signAutoData, verifyAutoData,
   buildAutoSettingsReply, handleAutoPostback, slotKeyOf, ALIVE_WITHIN_MS, MSG_AUTO_EXPIRED, MSG_AUTO_BAD_DATE, AUTO_COMMAND_TEXT,
@@ -15,10 +14,9 @@ import { signCancelToken } from '../src/cancel-token.js';
 import { runMonitor, AUTO_STALL_MS, PROBE_ATTEMPTS as MONITOR_PROBE_ATTEMPTS } from '../src/monitor.js';
 import { pickTextCommandEvents } from '../src/line.js';
 
-const require = createRequire(import.meta.url);
 // Actions / Pi 側の署名実装(Node crypto)。Worker(Web Crypto)と相互に検証できることを確かめる
-const { signRequest, verifySignedRequest } = require('../../lib/auto-client.js');
-const { slotKey, pruneExclusions: libPrune } = require('../../lib/auto-rules.js');
+import { signRequest, verifySignedRequest } from '../../lib/auto-client.ts';
+import { slotKey, pruneExclusions as libPrune } from '../../lib/auto-rules.ts';
 
 const SECRET = 'test-signing-secret';
 const NOW = Date.parse('2026-09-14T01:00:00Z'); // JST 9/14(月) 10:00
@@ -145,10 +143,10 @@ test('API: /auto/exclusions で Pi が手放した枠を登録できる(公園�
   assert.equal(ex.slots.length, 1, '同じ枠は 1 件、知らない公園は無視');
   assert.deepEqual(ex.slots[0], { ...ex.slots[0], park: '1160', facility: '大島小松川公園', start: '13:00', end: '15:00', reason: 'released' });
   assert.equal(slotKeyOf(ex.slots[0]), `1160|${future}|13:00`);
-  assert.equal(slotKeyOf(ex.slots[0]), slotKey(ex.slots[0]), 'lib/auto-rules.js の枠キーと同じ');
+  assert.equal(slotKeyOf(ex.slots[0]), slotKey(ex.slots[0]), 'lib/auto-rules.ts の枠キーと同じ');
 });
 
-test('除外一覧の掃除: 過ぎた日・開始時刻を過ぎた枠は落ちる(lib/auto-rules.js と同じ結果)', () => {
+test('除外一覧の掃除: 過ぎた日・開始時刻を過ぎた枠は落ちる(lib/auto-rules.ts と同じ結果)', () => {
   const now = Date.parse('2026-09-14T05:30:00Z'); // JST 14:30
   const ex = {
     dates: ['2026-09-13', '2026-09-14', '2026-09-20', '2026-09-20', 'bad'],
@@ -707,7 +705,7 @@ test('relayCancelToPi: 署名付きで Pi の /cancel に頼む。トンネル�
   const seen = [];
   const piOk = async (url, init) => {
     seen.push(url);
-    // Pi 側の検証(lib/auto-client.js)で通る署名か
+    // Pi 側の検証(lib/auto-client.ts)で通る署名か
     const ok = verifySignedRequest(SECRET, { method: 'POST', path: '/cancel', body: init.body, ts: init.headers['x-booking-ts'], auth: init.headers['x-booking-auth'] });
     assert.equal(ok, true);
     assert.deepEqual(JSON.parse(init.body), { data: 'Y', waitMs: 20000 });
@@ -745,7 +743,7 @@ test('/auto/cancel-line: 「はい」の data で取り消し、結果カード�
   assert.equal(unsigned.status, 401);
 });
 
-test('署名: Worker の signAutoRequest を Pi(lib/auto-client.js の verifySignedRequest)で検証できる', async () => {
+test('署名: Worker の signAutoRequest を Pi(lib/auto-client.ts の verifySignedRequest)で検証できる', async () => {
   const ts = Date.now();
   const h = await signAutoRequest(SECRET, { method: 'POST', path: '/cancel', body: '{"a":1}', ts });
   assert.equal(verifySignedRequest(SECRET, { method: 'POST', path: '/cancel', body: '{"a":1}', ts: h['x-booking-ts'], auth: h['x-booking-auth'] }), true);

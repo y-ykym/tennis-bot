@@ -6,7 +6,7 @@
 //         つまり 利用日 = 今日 + 4 日 の予約は「今日中」が無料で手放せる最後の日。日付が変わると自動的にペナルティ対象になる。
 //
 //   いつ: 毎朝 9:00 JST(予告)と 毎日 23:35 JST(最終確認)。
-//         23:35 は フェーズ3 自動予約の LAST_DAY_DEADLINE(lib/config.js)と同じ時刻で、
+//         23:35 は フェーズ3 自動予約の LAST_DAY_DEADLINE(lib/config.ts)と同じ時刻で、
 //         「この時刻以降は +4 日の枠を自動では取らない」= 対象の予約がこれ以上増えなくなる瞬間。
 //
 //   何を: 対象の予約だけを並べた Flex カードを LINE グループに push。各行に「キャンセル」ボタン(フェーズ1.6 と同じ postback)。
@@ -44,7 +44,7 @@ export const MORNING_CRON = '0 0 * * *';
 export const DEADLINE_CRON = '35 14 * * *';
 export const PENALTY_ALERT_CRONS = [MORNING_CRON, DEADLINE_CRON];
 
-// 一覧から penaltyday が取れなかった予約の既定値(サイトの hidden と lib/config.js の AUTO_BOOKING.PENALTY_DAYS は 3)
+// 一覧から penaltyday が取れなかった予約の既定値(サイトの hidden と lib/config.ts の AUTO_BOOKING.PENALTY_DAYS は 3)
 export const DEFAULT_PENALTY_DAYS = 3;
 // その日に送った予約番号の控え(KV)。{ date: 'YYYY-MM-DD', ids: ['予約番号', ...] }
 export const KV_SENT_KEY = 'penalty_alert_sent';

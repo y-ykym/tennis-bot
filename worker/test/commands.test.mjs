@@ -1,13 +1,11 @@
-// 合言葉の台帳とクイックリプライ(commands.js / lib/quick-reply.js)のテスト
+// 合言葉の台帳とクイックリプライ(commands.js / lib/quick-reply.ts)のテスト
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { COMMANDS, QUICK_REPLY_BUTTONS, buildQuickReply, withQuickReply } from '../src/commands.js';
 import { replyMessages, pushMessages } from '../src/line.js';
 import { helpRows } from '../src/help.js';
 
-const require = createRequire(import.meta.url);
-const libQuickReply = require('../../lib/quick-reply.js');
+import * as libQuickReply from '../../lib/quick-reply.ts';
 
 test('台帳: 合言葉・ボタン表示が重複せず、label は 20 文字以内', () => {
   const all = COMMANDS.flatMap((c) => [c.text, c.label]);
@@ -34,7 +32,7 @@ test('withQuickReply: 最後のメッセージにだけ付け、元を変えな�
   assert.deepEqual(withQuickReply(own), own);
 });
 
-test('lib/quick-reply.js(Pi・Actions 用)は Worker と同じボタン一覧', () => {
+test('lib/quick-reply.ts(Pi・Actions 用)は Worker と同じボタン一覧', () => {
   assert.deepEqual(libQuickReply.QUICK_REPLY_BUTTONS, QUICK_REPLY_BUTTONS);
   assert.deepEqual(libQuickReply.buildQuickReply(), buildQuickReply());
   assert.deepEqual(libQuickReply.withQuickReply([{ type: 'text', text: 'a' }]), withQuickReply([{ type: 'text', text: 'a' }]));

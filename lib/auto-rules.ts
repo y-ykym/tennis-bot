@@ -1,7 +1,7 @@
 // ============================================================
 // フェーズ3 自動予約の判断ルール(Pi 側の照会ループと、Actions 側の通知の振り分けが共通で使う)
 //
-// 要件(docs/PROMPT_フェーズ3_自動予約.md §2)をコードにしたもの。設定値は lib/config.js の AUTO_BOOKING と PARKS。
+// 要件(docs/PROMPT_フェーズ3_自動予約.md §2)をコードにしたもの。設定値は lib/config.ts の AUTO_BOOKING と PARKS。
 //   - ペナルティ期間(利用日 <= 今日 + PENALTY_DAYS)の枠は自動予約しない → 従来どおり通知する
 //   - 利用日 = 今日+4 日 の枠は LAST_DAY_DEADLINE(23:35)以降は自動予約しない → 従来どおり通知する
 //     ※ 対象かどうかは「見つけた時」と「予約の直前」の両方で判定する(23:59 に見つけて 00:01 に予約すると +3 日になるため)。
@@ -20,36 +20,59 @@
 //     同じ公園でなければ見送る(別の場所だと移動が間に合わない)。2026-09-24 追加。判定は予約直前に、都の予約一覧と
 //     テニスベアの予定を実際に見て行う(booking/src/auto-runner.js)
 //   - 空き通知(Actions)にも同じ制限を掛ける(2026-09-27 追加): A・B どちらかの予定と時間が重なる枠は通知しない。
-//     時間が接する枠は同じ公園のものだけ通知する。予定は Worker の GET /auto/plans から取る(check.js → filterPlaceConflicts)。
+//     時間が接する枠は同じ公園のものだけ通知する。予定は Worker の GET /auto/plans から取る(check.ts → filterPlaceConflicts)。
 //     取れなければ従来どおり全部通知(安全側。除外一覧が取れないときと同じ考え)
 //
 // 枠キー(除外枠・冪等判定・差分に使う): "<公園コード>|<YYYY-MM-DD>|<HH:MM 開始>"  例 "1160|2026-09-27|13:00"
 //   公園名の表記揺れ(「No.1」「公園」の有無)に影響されないよう、名前ではなく公園コードで表す。
 //   Worker 側(worker/src/auto.js)も同じ形式で組む。
 //
-// CommonJS(Node 標準 + japanese-holidays)。Pi の ESM からは import { ... } from '../../lib/auto-rules.js' で読める
+// TypeScript(Node 標準 + japanese-holidays)。Node が型を消してそのまま動かす。Pi・Actions からは require('…/lib/auto-rules.ts') で読む
 // ============================================================
-const { PARKS, AUTO_BOOKING } = require('./config');
-const { isWeekendOrHoliday, startHour } = require('./filter');
-const { daysBetween, jstTodayIso, jstDateTimeMs, jstHHMM } = require('./date');
+import { PARKS, AUTO_BOOKING } from './config.ts';
+import { isWeekendOrHoliday, startHour } from './filter.ts';
+import { daysBetween, jstTodayIso, jstDateTimeMs, jstHHMM } from './date.ts';
+import type { AutoState, Classification, Exclusions, NormalizedExclusions, Park, Person, PlaceConflict, PlaceRelation, Plan, SlotRef } from './types.ts';
+
+// 振り分けの共通の引数。now(unix ミリ秒)と today(JST の "YYYY-MM-DD")は省くと今
+interface ClassifyOptions {
+  now?: number;
+  today?: string;
+  exclusions?: Exclusions | NormalizedExclusions | null;
+}
+
+// 通知・自動予約から外した枠と、その理由
+interface Suppressed<T> {
+  slot: T;
+  kind: Classification['kind'] | 'notify_off' | 'conflict';
+  reason: string;
+  allowed?: boolean;
+  plan?: Plan;
+}
+
+interface ConflictOptions {
+  gapMinutes?: number;
+  defaultMinutes?: number;
+  overlapOnly?: boolean;
+}
 
 // 施設名(サイト表記・「No.1」付き等)または公園コードから PARKS の要素を返す。見つからなければ null
-function parkOf(facilityOrCode) {
+function parkOf(facilityOrCode: string | null | undefined): Park | null {
   const s = String(facilityOrCode ?? '');
   return PARKS.find((p) => p.code === s) || PARKS.find((p) => s.includes(p.keyword)) || null;
 }
 
 // "09:00-11:00" / "9:00" / 9 → "09:00"
-function startHHMM(timeOrHour) {
+function startHHMM(timeOrHour: string | number | null | undefined): string | null {
   const h = typeof timeOrHour === 'number' ? timeOrHour : startHour(timeOrHour);
   return h == null ? null : `${String(h).padStart(2, '0')}:00`;
 }
 
 // 枠キー。受け付ける形:
-//   空き枠   { facility, date, time:'13:00-15:00' }          (lib/scrape.js の Slot)
+//   空き枠   { facility, date, time:'13:00-15:00' }          (lib/scrape.ts の Slot)
 //   予約     { facility, date, start:'13:00' }               (予約一覧の行)
 //   予約指示 { park:'1160', date, startHour:13 }             (booking/src の slot)
-function slotKey(s) {
+function slotKey(s: SlotRef): string {
   const park = parkOf(s.park ?? s.facility);
   const code = park ? park.code : String(s.park ?? s.facility ?? '?');
   const start = s.start ?? startHHMM(s.startHour ?? s.time);
@@ -57,33 +80,33 @@ function slotKey(s) {
 }
 
 // 利用日がペナルティ期間(取り消すとペナルティが付く = 自動予約しない期間)か。today は JST の "YYYY-MM-DD"
-function isPenaltyPeriod(dateIso, todayIso = jstTodayIso()) {
+function isPenaltyPeriod(dateIso: string, todayIso: string = jstTodayIso()): boolean {
   return daysBetween(todayIso, dateIso) <= AUTO_BOOKING.PENALTY_DAYS;
 }
 
 // 利用日 = 今日 + PENALTY_DAYS + 1(自動予約の対象のうち、ペナルティなしで取り消せるのが今日 23:59 までの枠)か
-function isFreeCancelLastDay(dateIso, todayIso = jstTodayIso()) {
+function isFreeCancelLastDay(dateIso: string, todayIso: string = jstTodayIso()): boolean {
   return daysBetween(todayIso, dateIso) === AUTO_BOOKING.PENALTY_DAYS + 1;
 }
 
 // 利用日 = 今日+4 日 の枠が締切(LAST_DAY_DEADLINE)を過ぎているか。now は unix ミリ秒
-function isPastLastDayDeadline(dateIso, nowMs = Date.now()) {
+function isPastLastDayDeadline(dateIso: string, nowMs: number = Date.now()): boolean {
   return isFreeCancelLastDay(dateIso, jstTodayIso(nowMs)) && jstHHMM(nowMs) >= AUTO_BOOKING.LAST_DAY_DEADLINE;
 }
 
 // 利用日の曜日で予約者を決める(平日=B、土日祝=A)
-function personFor(dateIso) {
+function personFor(dateIso: string): Person {
   return isWeekendOrHoliday(dateIso) ? AUTO_BOOKING.PERSON_BY_DAY.holiday : AUTO_BOOKING.PERSON_BY_DAY.weekday;
 }
 
 // 利用日ごとの上限件数(平日 = MAX_PER_DAY、土日祝 = MAX_PER_DAY_HOLIDAY。2026-11-21)
-function maxPerDayFor(dateIso) {
+function maxPerDayFor(dateIso: string): number {
   return isWeekendOrHoliday(dateIso) ? AUTO_BOOKING.MAX_PER_DAY_HOLIDAY : AUTO_BOOKING.MAX_PER_DAY;
 }
 
 // 除外一覧を照合しやすい形に。exclusions = { dates: ['YYYY-MM-DD'], slots: [{ park|facility, date, start }], allowSlots: [{ park|facility, date, start }] }(Worker の KV の形)
 //   allowSlots = 追加枠(無ければ空)。除外枠と同じ枠キーで照合する
-function normalizeExclusions(exclusions) {
+function normalizeExclusions(exclusions?: Exclusions | null): NormalizedExclusions {
   const dates = new Set((exclusions?.dates || []).map(String));
   const slots = new Set((exclusions?.slots || []).map(slotKey));
   const allowSlots = new Set((exclusions?.allowSlots || []).map(slotKey));
@@ -98,8 +121,11 @@ function normalizeExclusions(exclusions) {
 //   excluded_date 除外日 → 自動予約せず、通知もしない
 //   excluded_slot 除外枠(人が手放した枠)→ 自動予約せず、通知もしない
 //   unknown_park  監視対象の公園に紐づかない(通常は filter で落ちている)→ 従来どおり通知
-function classifySlot(slot, { now = Date.now(), today = jstTodayIso(now), exclusions } = {}) {
-  const ex = exclusions && exclusions.dates instanceof Set && exclusions.allowSlots instanceof Set ? exclusions : normalizeExclusions(exclusions);
+function isNormalized(exclusions: Exclusions | NormalizedExclusions | null | undefined): exclusions is NormalizedExclusions {
+  return !!exclusions && exclusions.dates instanceof Set && exclusions.allowSlots instanceof Set;
+}
+function classifySlot(slot: SlotRef, { now = Date.now(), today = jstTodayIso(now), exclusions }: ClassifyOptions = {}): Classification {
+  const ex = isNormalized(exclusions) ? exclusions : normalizeExclusions(exclusions);
   const park = parkOf(slot.park ?? slot.facility);
   if (!park) return { kind: 'unknown_park', reason: '監視対象の公園ではない' };
   const key = slotKey(slot);
@@ -118,27 +144,29 @@ function classifySlot(slot, { now = Date.now(), today = jstTodayIso(now), exclus
 }
 
 // 公園の優先順 → 時間帯の優先順(→ 念のため日付)で並べる。同じ利用日の候補を並べるのに使う
-function compareCandidates(a, b) {
+function compareCandidates(a: SlotRef, b: SlotRef): number {
   if (a.date !== b.date) return a.date.localeCompare(b.date);
   const pa = parkOf(a.park ?? a.facility)?.priority ?? 99;
   const pb = parkOf(b.park ?? b.facility)?.priority ?? 99;
   if (pa !== pb) return pa - pb;
-  const rank = (s) => {
-    const i = AUTO_BOOKING.HOUR_PRIORITY.indexOf(startHour(s.time ?? startHHMM(s.startHour)));
+  const rank = (s: SlotRef): number => {
+    const hour = startHour(s.time ?? startHHMM(s.startHour));
+    const i = hour == null ? -1 : AUTO_BOOKING.HOUR_PRIORITY.indexOf(hour);
     return i < 0 ? 99 : i;
   };
   return rank(a) - rank(b);
 }
-function sortCandidates(slots) {
-  return [...slots].sort(compareCandidates);
+function sortCandidates<T extends SlotRef>(slots: T[]): T[] {
+  return slots.toSorted(compareCandidates);
 }
 
 // 新しく出た空きを、自動予約の候補(利用日ごと・優先順)と見送り(理由付き)に分ける。
 // 戻り値 { byDate: Map<date, [{ ...slot, key, park(code), startHour, person }]>, skipped: [{ slot, kind, reason }] }
-function planAutoBooking(newSlots, { now = Date.now(), today = jstTodayIso(now), exclusions } = {}) {
+function planAutoBooking<T extends SlotRef>(newSlots: T[], { now = Date.now(), today = jstTodayIso(now), exclusions }: { now?: number; today?: string; exclusions?: Exclusions | null } = {}) {
+  type Candidate = T & { key: string; park: string; facility: string; startHour: number | null; person: Person };
   const ex = normalizeExclusions(exclusions);
-  const byDate = new Map();
-  const skipped = [];
+  const byDate = new Map<string, Candidate[]>();
+  const skipped: Suppressed<T>[] = [];
   for (const slot of sortCandidates(newSlots)) {
     const c = classifySlot(slot, { now, today, exclusions: ex });
     if (c.kind !== 'auto') {
@@ -146,7 +174,8 @@ function planAutoBooking(newSlots, { now = Date.now(), today = jstTodayIso(now),
       continue;
     }
     const park = parkOf(slot.park ?? slot.facility);
-    const cand = {
+    if (!park) continue; // classifySlot が auto を返した = 公園は見つかっている(ここには来ない)
+    const cand: Candidate = {
       ...slot,
       key: slotKey(slot),
       park: park.code,
@@ -154,8 +183,12 @@ function planAutoBooking(newSlots, { now = Date.now(), today = jstTodayIso(now),
       startHour: slot.startHour ?? startHour(slot.time),
       person: personFor(slot.date),
     };
-    if (!byDate.has(slot.date)) byDate.set(slot.date, []);
-    byDate.get(slot.date).push(cand);
+    let list = byDate.get(slot.date);
+    if (!list) {
+      list = [];
+      byDate.set(slot.date, list);
+    }
+    list.push(cand);
   }
   return { byDate, skipped };
 }
@@ -168,15 +201,18 @@ function planAutoBooking(newSlots, { now = Date.now(), today = jstTodayIso(now),
 //   ただし autoState が取れなければ除外一覧も分からないので全部通知
 // 戻り値 { notify: Slot[], suppressed: [{ slot, kind, reason }] }
 //   autoState.notifyEnabled === false(LINE の「つうちおふ」)なら空き通知カードは全部止める
-function splitForNotification(newSlots, { now = Date.now(), today = jstTodayIso(now), autoState } = {}) {
+function splitForNotification<T extends SlotRef>(
+  newSlots: T[],
+  { now = Date.now(), today = jstTodayIso(now), autoState }: { now?: number; today?: string; autoState?: AutoState | null } = {}
+): { notify: T[]; suppressed: Suppressed<T>[]; piAlive: boolean } {
   if (!autoState) return { notify: [...newSlots], suppressed: [], piAlive: false };
   const piAlive = !!(autoState.alive && autoState.active);
   if (autoState.notifyEnabled === false) {
-    return { notify: [], suppressed: newSlots.map((slot) => ({ slot, kind: 'notify_off', reason: 'LINE の「つうちおふ」で空き通知を止めている' })), piAlive };
+    return { notify: [], suppressed: newSlots.map((slot) => ({ slot, kind: 'notify_off' as const, reason: 'LINE の「つうちおふ」で空き通知を止めている' })), piAlive };
   }
   const ex = normalizeExclusions(autoState);
-  const notify = [];
-  const suppressed = [];
+  const notify: T[] = [];
+  const suppressed: Suppressed<T>[] = [];
   for (const slot of newSlots) {
     const c = classifySlot(slot, { now, today, exclusions: ex });
     if (c.kind === 'excluded_slot' || c.kind === 'excluded_date') suppressed.push({ slot, ...c });
@@ -187,7 +223,7 @@ function splitForNotification(newSlots, { now = Date.now(), today = jstTodayIso(
 }
 
 // "HH:MM" → その日の 0:00 からの分。読めなければ null
-function minutesOf(hhmm) {
+function minutesOf(hhmm: string | null | undefined): number | null {
   const m = String(hhmm ?? '').match(/^(\d{1,2}):(\d{2})$/);
   if (!m) return null;
   return Number(m[1]) * 60 + Number(m[2]);
@@ -202,7 +238,11 @@ function minutesOf(hhmm) {
 //   - 終了時刻が無い予定は defaultMinutes の長さと仮定する
 //   - 候補の長さは 2 時間(サイトの 1 枠)
 //   - overlapOnly:true なら時間が重なる予定だけを見て、接する別の場所の予定は見ない(追加枠。場所は本人が指定済み。2026-11-03)
-function findPlaceConflict(candidate, plans, { gapMinutes = AUTO_BOOKING.ADJACENT_GAP_MINUTES, defaultMinutes = AUTO_BOOKING.DEFAULT_EVENT_MINUTES, overlapOnly = false } = {}) {
+function findPlaceConflict<P extends Plan>(
+  candidate: SlotRef,
+  plans: P[] | null | undefined,
+  { gapMinutes = AUTO_BOOKING.ADJACENT_GAP_MINUTES, defaultMinutes = AUTO_BOOKING.DEFAULT_EVENT_MINUTES, overlapOnly = false }: ConflictOptions = {}
+): PlaceConflict<P> | null {
   const cPark = parkOf(candidate.park ?? candidate.facility);
   const cStart = minutesOf(startHHMM(candidate.startHour ?? candidate.time));
   if (!cPark || cStart == null) return null;
@@ -212,7 +252,7 @@ function findPlaceConflict(candidate, plans, { gapMinutes = AUTO_BOOKING.ADJACEN
     const pStart = minutesOf(plan.start);
     if (pStart == null) continue;
     const pEnd = minutesOf(plan.end) ?? pStart + defaultMinutes;
-    let relation = null;
+    let relation: PlaceRelation | null = null;
     if (pStart < cEnd && cStart < pEnd) relation = 'overlap';
     else if (pEnd <= cStart && cStart - pEnd <= gapMinutes) relation = 'before';
     else if (cEnd <= pStart && pStart - cEnd <= gapMinutes) relation = 'after';
@@ -242,21 +282,26 @@ function findPlaceConflict(candidate, plans, { gapMinutes = AUTO_BOOKING.ADJACEN
 // 複数あれば 公園の優先順が低い方 → 時間帯の優先順が低い方 を選ぶ。
 // ペナルティ期間かどうかはここでは見ない(候補が自動予約の対象 = 利用日が今日+4 日以降、であることを呼び出し側が確かめている。同じ日なので取消も無料)
 // sameTime = true(2026-11-26): 逆に「候補と時間が重なる予約」だけを選ぶ。もう一人の名義で候補を先に取ってから取り消す、名義を替えた乗り換え用
-function pickUpgradeVictim(candidate, reservations, { protectedPlans = [], defaultMinutes = AUTO_BOOKING.DEFAULT_EVENT_MINUTES, sameTime = false } = {}) {
+function pickUpgradeVictim<R extends Plan>(
+  candidate: SlotRef,
+  reservations: R[] | null | undefined,
+  { protectedPlans = [], defaultMinutes = AUTO_BOOKING.DEFAULT_EVENT_MINUTES, sameTime = false }: { protectedPlans?: Plan[]; defaultMinutes?: number; sameTime?: boolean } = {}
+): R | null {
   const cPark = parkOf(candidate.park ?? candidate.facility);
   const cStart = minutesOf(startHHMM(candidate.startHour ?? candidate.time));
   if (!cPark || cStart == null) return null;
   const cEnd = cStart + 120;
   const sameDay = (reservations || []).filter((r) => r && r.date === candidate.date);
-  const span = (p) => {
+  const span = (p: Plan): [number, number] | null => {
     const s = minutesOf(p.start);
     return s == null ? null : [s, minutesOf(p.end) ?? s + defaultMinutes];
   };
-  const hourRank = (r) => {
-    const i = AUTO_BOOKING.HOUR_PRIORITY.indexOf(startHour(r.start));
+  const hourRank = (r: Plan): number => {
+    const hour = startHour(r.start);
+    const i = hour == null ? -1 : AUTO_BOOKING.HOUR_PRIORITY.indexOf(hour);
     return i < 0 ? 99 : i;
   };
-  const options = [];
+  const options: { r: R; priority: number; rank: number }[] = [];
   for (const r of sameDay) {
     const rPark = parkOf(r.park ?? r.facility);
     const t = span(r);
@@ -282,10 +327,10 @@ function pickUpgradeVictim(candidate, reservations, { protectedPlans = [], defau
 //   都の予約とテニスベアの予定を 1 本にしたもの)。null/undefined(取れなかった)なら何も落とさない(安全側 = 従来どおり全部通知)。
 //   同じ公園に接しているだけの枠は通知する(自動予約の判定 findPlaceConflict と同じルール)
 // 戻り値 { notify: Slot[], suppressed: [{ slot, kind: 'conflict', reason, plan }] }
-function filterPlaceConflicts(slots, plans, opts) {
+function filterPlaceConflicts<T extends SlotRef>(slots: T[], plans: Plan[] | null | undefined, opts?: ConflictOptions): { notify: T[]; suppressed: Suppressed<T>[] } {
   if (!Array.isArray(plans)) return { notify: [...slots], suppressed: [] };
-  const notify = [];
-  const suppressed = [];
+  const notify: T[] = [];
+  const suppressed: Suppressed<T>[] = [];
   for (const slot of slots) {
     const hit = findPlaceConflict(slot, plans, opts);
     if (hit) suppressed.push({ slot, kind: 'conflict', reason: hit.reason, plan: hit.plan });
@@ -295,19 +340,19 @@ function filterPlaceConflicts(slots, plans, opts) {
 }
 
 // 除外一覧の掃除: 過ぎた除外日、開始時刻を過ぎた除外枠・追加枠を落とす(Worker と Pi の両方で同じ判定)
-function pruneExclusions(exclusions, nowMs = Date.now()) {
+function pruneExclusions(exclusions: Exclusions | null | undefined, nowMs: number = Date.now()) {
   const today = jstTodayIso(nowMs);
   const dates = (exclusions?.dates || []).filter((d) => d >= today);
-  const future = (s) => {
+  const future = (s: SlotRef) => {
     const start = s.start ?? startHHMM(s.startHour ?? s.time);
     return s.date && start && jstDateTimeMs(s.date, start) > nowMs;
   };
   const slots = (exclusions?.slots || []).filter(future);
   const allowSlots = (exclusions?.allowSlots || []).filter(future);
-  return { ...exclusions, dates: [...new Set(dates)].sort(), slots, allowSlots };
+  return { ...exclusions, dates: [...new Set(dates)].toSorted(), slots, allowSlots };
 }
 
-module.exports = {
+export {
   parkOf,
   startHHMM,
   slotKey,

@@ -1,11 +1,9 @@
-// lib/scrape.js の createPersistentScraper(週別セッションを持ち続ける取り方)のテスト。通信は偽のセッションで置き換える
+// lib/scrape.ts の createPersistentScraper(週別セッションを持ち続ける取り方)のテスト。通信は偽のセッションで置き換える
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
-// 失敗応答の保存先(debug/)にテストの偽応答を溜めない。lib/scrape.js は読み込み時に環境変数を見るので require より前に設定する
+// 失敗応答の保存先(debug/)にテストの偽応答を溜めない。lib/scrape.ts は読み込み時に環境変数を見るので require より前に設定する
 process.env.SCRAPE_DEBUG_DIR = '';
-const { createPersistentScraper } = require('../lib/scrape.js');
+const { createPersistentScraper } = await import('../lib/scrape.ts');
 
 const PARKS = [
   { name: '猿江恩賜公園', code: '1040' },
@@ -232,4 +230,23 @@ test('トップが都サイトの「お知らせ」ページ(本物の障害)な
   });
   assert.equal(scrape.stats().sessions, 0);
   assert.ok(site.calls.top <= 3, `トップへの通信は打ち切りの 3 回まで(実際 ${site.calls.top} 回)`);
+});
+
+test('空きのセルの形が違う(開始時刻が無い)週データは、おかしな枠を作らずに失敗にする(2026-11-28)', async () => {
+  const bad = (useDay) => JSON.stringify({ result: [{ timeResult: [{ alt: '空き', useDay: Number(useDay), endTime: 1100, rsvNum: 1 }] }] });
+  const site = fakeSite({ week: (session, form) => (session.park.code === '1050' ? bad(form.useDay) : undefined) });
+  const { scrape } = make(site);
+  const slots = await scrape();
+  assert.ok(slots.length > 0 && slots.every((s) => s.facility === '猿江恩賜公園'), '取れた公園の分だけ返る');
+  assert.equal(slots.failures.length, 2, '亀戸の 2 週が失敗');
+  assert.match(slots.failures[0].error.message, /週データの形が想定外/);
+});
+
+test('空きでないセルは項目が欠けていても気にしない。項目が文字列の数字でも読める', async () => {
+  const body = (useDay) => JSON.stringify({ result: [{ timeResult: [{ alt: '予約あり' }, { alt: '空き', useDay: String(useDay), startTime: '900', endTime: '1100', rsvNum: '2' }] }] });
+  const site = fakeSite({ week: (session, form) => body(form.useDay) });
+  const { scrape } = make(site);
+  const slots = await scrape();
+  assert.equal(slots.failures.length, 0);
+  assert.ok(slots.every((s) => s.time === '09:00-11:00' && s.count === 2 && /^\d{4}-\d{2}-\d{2}$/.test(s.date)));
 });
