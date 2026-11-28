@@ -12,7 +12,7 @@
 //   LINE の決まり: ボタンは bot のメッセージにしか付かない・スマホ版 LINE だけに出る・次の発言が来ると消える・
 //   最大 13 個・ボタンの大きさと文字の大きさは変えられない。
 //
-//   Pi と GitHub Actions 用の同じボタン一覧は lib/quick-reply.js(CommonJS)。両方が同じ中身であることを
+//   Pi と GitHub Actions 用の同じボタン一覧は lib/quick-reply.ts(CommonJS)。両方が同じ中身であることを
 //   test/commands.test.mjs が確かめる(ずれたらテストが落ちる)。
 // ============================================================
 
@@ -34,7 +34,7 @@ export const CARD_COMMAND_TEXT = byKey('card').text;
 export const CONTACT_COMMAND_TEXT = byKey('contacts').text;
 export const HELP_COMMAND_TEXT = byKey('help').text;
 
-// クイックリプライのボタン一覧(lib/quick-reply.js と同じ中身)。並びはよく使う順(2026-11-06 本人決定)。へるぷカードの行の順とは別
+// クイックリプライのボタン一覧(lib/quick-reply.ts と同じ中身)。並びはよく使う順(2026-11-06 本人決定)。へるぷカードの行の順とは別
 const QUICK_REPLY_ORDER = ['reservations', 'card', 'contacts', 'events', 'auto', 'help'];
 export const QUICK_REPLY_BUTTONS = QUICK_REPLY_ORDER.map((k) => ({ label: byKey(k).label, text: byKey(k).text }));
 

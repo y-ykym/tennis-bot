@@ -1,10 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 
-const require = createRequire(import.meta.url);
-const { buildFlexMessages } = require('../lib/notify.js');
-const { jstTodayYmd, ymdToIso } = require('../lib/date.js');
+import { buildFlexMessages, isQuotaExceeded } from '../lib/notify.ts';
+import { jstTodayYmd, ymdToIso } from '../lib/date.ts';
 
 const find = (n, pred, out = []) => {
   if (!n || typeof n !== 'object') return out;
@@ -38,8 +36,6 @@ test('空き通知カード(2026-11-10): 日ごとに日付タイル 1 つ。「
 });
 
 test('isQuotaExceeded: 今月の通数切れ(429 + monthly limit)だけ true。一時的な送りすぎや他のエラーは false', async () => {
-  const { createRequire } = await import('node:module');
-  const { isQuotaExceeded } = createRequire(import.meta.url)('../lib/notify.js');
   assert.equal(isQuotaExceeded(429, '{"message":"You have reached your monthly limit."}'), true);
   assert.equal(isQuotaExceeded(429, '{"message":"The API rate limit has been exceeded. Try again later."}'), false);
   assert.equal(isQuotaExceeded(400, '{"message":"You have reached your monthly limit."}'), false);

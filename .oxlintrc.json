@@ -1,0 +1,21 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // correctness = 間違いの可能性が高い書き方、suspicious = 怪しい書き方。どちらも失敗にする
+  "categories": { "correctness": "error", "suspicious": "error" },
+  "rules": {
+    // any の禁止(書いた any と、JSON.parse などから紛れ込む any の両方)
+    "typescript/no-explicit-any": "error",
+    "typescript/no-unsafe-assignment": "error",
+    "typescript/no-unsafe-member-access": "error",
+    "typescript/no-unsafe-call": "error",
+    "typescript/no-unsafe-return": "error",
+    "typescript/no-unsafe-argument": "error",
+    // 型を言い張る書き方(as・!)の禁止。外から来た値は lib/guard.ts で確かめてから型を付ける
+    "typescript/no-unsafe-type-assertion": "error",
+    "typescript/no-non-null-assertion": "error",
+    // 呼ぶ側(booking/・テスト)がまだ JavaScript なので、守りの String(…) を残している。全部 TypeScript になったら有効にする
+    "typescript/no-unnecessary-type-conversion": "off",
+    // 関数の中の小さな補助関数は、使う場所の近くに置く方が読みやすいので許す
+    "unicorn/consistent-function-scoping": "off"
+  }
+}

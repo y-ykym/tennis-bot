@@ -22,7 +22,23 @@
 //                                           待ち時間は長め(PLANS_TIMEOUT_MS)。失敗は null(呼び出し側は従来どおり全部通知する)
 //   fetchPlansOrThrow(base, secret)         同じ GET /auto/plans。失敗は throw(Pi が 1 時間ごとに A・B の都の予約一覧を手元に持つのに使う。2026-11-19)
 // ============================================================
-const { createHmac, timingSafeEqual } = require('crypto');
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { isAutoState, isCancelLineResponse, isCancelResponse, isExclusions, isPlansResponse, isTennisbearPlansResponse, isUnknownArray, toError } from './guard.ts';
+import type { AutoState, CancelLineResponse, CancelResponse, Exclusions, Person, Plan, PlansResponse, SlotRef, TennisbearPlansResponse } from './types.ts';
+
+// 予定の一覧が実際に入っている応答
+type PlansResponseWithPlans = PlansResponse & { plans: Plan[] };
+function hasPlans(res: PlansResponse): res is PlansResponseWithPlans {
+  return isUnknownArray(res.plans);
+}
+
+// 署名の材料(ts を省くと今の時刻)
+interface SignInput {
+  method: string;
+  path: string;
+  body?: string;
+  ts?: number;
+}
 
 const TIMEOUT_MS = 10000;
 // /auto/plans は Worker が A・B の予約一覧(都のサイト。実測 12 秒前後、遅い夜は 40 秒超)を取ってから返すので長めに待つ
@@ -30,7 +46,7 @@ const PLANS_TIMEOUT_MS = 60000;
 // /auto/calendar-sync は都の予約(12 秒前後、遅い夜は 40 秒超)+ Google への書き込み(1 件 0.3 秒程度)を待つ
 const SYNC_TIMEOUT_MS = 120000;
 
-function signRequest(secret, { method, path, body = '', ts = Date.now() }) {
+function signRequest(secret: string, { method, path, body = '', ts = Date.now() }: SignInput): { 'x-booking-ts': string; 'x-booking-auth': string } {
   if (!secret) throw new Error('署名鍵(BOOKING_SIGNING_SECRET)が未設定です');
   const data = `${ts}\n${method.toUpperCase()} ${path}\n${body}`;
   const auth = createHmac('sha256', secret).update(data).digest('base64url');
@@ -39,7 +55,11 @@ function signRequest(secret, { method, path, body = '', ts = Date.now() }) {
 
 // Worker → Pi の署名付きリクエストを検証する(Worker 側は worker/src/auto.js の signAutoRequest。2026-11-24 取消の「はい」を Pi に頼む POST /cancel)
 const AUTH_WINDOW_MS = 5 * 60 * 1000;
-function verifySignedRequest(secret, { method, path, body = '', ts, auth }, now = Date.now()) {
+function verifySignedRequest(
+  secret: string,
+  { method, path, body = '', ts, auth }: { method: string; path: string; body?: string; ts?: string | number | null; auth?: string | null },
+  now: number = Date.now()
+): boolean {
   if (!secret || !ts || !auth) return false;
   const t = Number(ts);
   if (!Number.isFinite(t) || Math.abs(now - t) > AUTH_WINDOW_MS) return false;
@@ -48,38 +68,48 @@ function verifySignedRequest(secret, { method, path, body = '', ts, auth }, now 
   return expected.length === given.length && timingSafeEqual(expected, given);
 }
 
-async function call(base, secret, method, path, payload, { timeoutMs = TIMEOUT_MS } = {}) {
+// 応答の形は呼び出す API ごとに違うので、ここでは unknown で返す。下の各関数が expectShape で中身を確かめてから型を付ける
+async function call(base: string, secret: string, method: string, path: string, payload?: unknown, { timeoutMs = TIMEOUT_MS }: { timeoutMs?: number } = {}): Promise<unknown> {
   const body = payload === undefined ? '' : JSON.stringify(payload);
-  const headers = { ...signRequest(secret, { method, path, body }) };
+  const headers: Record<string, string> = { ...signRequest(secret, { method, path, body }) };
   if (body) headers['content-type'] = 'application/json';
   const res = await fetch(`${String(base).replace(/\/$/, '')}${path}`, {
     method,
     headers,
-    body: body || undefined,
+    ...(body ? { body } : {}),
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`Worker HTTP ${res.status} ${path}`);
-  return res.status === 204 ? null : res.json();
+  if (res.status === 204) return null;
+  const data: unknown = await res.json();
+  return data;
 }
 
-async function fetchAutoState(base, secret) {
+// Worker の応答が約束の形か確かめる。違えば通信の失敗と同じく throw(呼び出し側の「失敗したとき」の動きに任せる)
+function expectShape<T>(data: unknown, guard: (v: unknown) => v is T, path: string): T {
+  if (!guard(data)) throw new Error(`Worker の応答の形が想定外です ${path}`);
+  return data;
+}
+
+async function fetchAutoState(base: string, secret: string): Promise<AutoState | null> {
   try {
-    return await call(base, secret, 'GET', '/auto/state');
-  } catch (e) {
+    return expectShape(await call(base, secret, 'GET', '/auto/state'), isAutoState, '/auto/state');
+  } catch (err) {
+    const e = toError(err);
     console.log(`自動予約の状態を取得できませんでした(Pi は止まっている扱いで全部通知します): ${e.message}`);
     return null;
   }
 }
 
-function sendHeartbeat(base, secret, payload) {
-  return call(base, secret, 'POST', '/auto/heartbeat', payload);
+async function sendHeartbeat(base: string, secret: string, payload: unknown): Promise<Exclusions> {
+  return expectShape(await call(base, secret, 'POST', '/auto/heartbeat', payload), isExclusions, '/auto/heartbeat');
 }
 
-function addExcludedSlots(base, secret, slots) {
+function addExcludedSlots(base: string, secret: string, slots: SlotRef[]): Promise<unknown> {
   return call(base, secret, 'POST', '/auto/exclusions', { addSlots: slots });
 }
 
-function dropAllowedSlots(base, secret, slots) {
+function dropAllowedSlots(base: string, secret: string, slots: { date: string }[]): Promise<unknown> {
   return call(base, secret, 'POST', '/auto/exclusions', { dropAllowSlots: slots });
 }
 
@@ -87,34 +117,35 @@ function dropAllowedSlots(base, secret, slots) {
 // → { status: 'success'|'not_found'|'mismatch'|'failed'|'unknown'|'penalty'|'auth_error', reservation? }。Worker が都のサイトにログインして取り消し、
 // 成功したら除外枠にも載せる。通信の失敗は throw(呼び出し側 booking/src/auto-runner.js が 1 回だけやり直す)
 const CANCEL_TIMEOUT_MS = 60000;
-function cancelReservationViaWorker(base, secret, target) {
-  return call(base, secret, 'POST', '/auto/cancel', target, { timeoutMs: CANCEL_TIMEOUT_MS });
+async function cancelReservationViaWorker(base: string, secret: string, target: unknown): Promise<CancelResponse> {
+  return expectShape(await call(base, secret, 'POST', '/auto/cancel', target, { timeoutMs: CANCEL_TIMEOUT_MS }), isCancelResponse, '/auto/cancel');
 }
 
 // LINE の取消「はい」(2026-11-24): Pi が Worker に取消を頼み、最後まで待つ。POST /auto/cancel-line { data } → { status, reply: { text, flex? } | null }。
 // Worker 側の上限は 100 秒(都サイトが混む夜でも見届ける)。通信の失敗は throw
 const CANCEL_LINE_TIMEOUT_MS = 150000;
-function cancelLineViaWorker(base, secret, data) {
-  return call(base, secret, 'POST', '/auto/cancel-line', { data }, { timeoutMs: CANCEL_LINE_TIMEOUT_MS });
+async function cancelLineViaWorker(base: string, secret: string, data: unknown): Promise<CancelLineResponse> {
+  return expectShape(await call(base, secret, 'POST', '/auto/cancel-line', { data }, { timeoutMs: CANCEL_LINE_TIMEOUT_MS }), isCancelLineResponse, '/auto/cancel-line');
 }
 
-function fetchTennisbearPlans(base, secret, person) {
-  return call(base, secret, 'POST', '/auto/tennisbear', { person });
+async function fetchTennisbearPlans(base: string, secret: string, person: Person): Promise<TennisbearPlansResponse> {
+  return expectShape(await call(base, secret, 'POST', '/auto/tennisbear', { person }), isTennisbearPlansResponse, '/auto/tennisbear');
 }
 
-function triggerCalendarSync(base, secret, person, { dryRun = false, reason = 'booked' } = {}) {
+function triggerCalendarSync(base: string, secret: string, person: Person, { dryRun = false, reason = 'booked' }: { dryRun?: boolean; reason?: string } = {}): Promise<unknown> {
   return call(base, secret, 'POST', '/auto/calendar-sync', { person, dryRun, reason }, { timeoutMs: SYNC_TIMEOUT_MS });
 }
 
-async function fetchPlans(base, secret) {
+async function fetchPlans(base: string, secret: string): Promise<PlansResponseWithPlans | null> {
   try {
-    const res = await call(base, secret, 'GET', '/auto/plans', undefined, { timeoutMs: PLANS_TIMEOUT_MS });
-    if (!res || !Array.isArray(res.plans)) {
+    const res = await fetchPlansOrThrow(base, secret);
+    if (!res || !hasPlans(res)) {
       console.log('A・B の予定が取れませんでした(Worker に取得の配線が無い)。重なりの判定はせず、従来どおり通知します');
       return null;
     }
     return res;
-  } catch (e) {
+  } catch (err) {
+    const e = toError(err);
     console.log(`A・B の予定を取得できませんでした(重なりの判定はせず、従来どおり通知します): ${e.message}`);
     return null;
   }
@@ -122,8 +153,10 @@ async function fetchPlans(base, secret) {
 
 // fetchPlans と同じ GET /auto/plans だが、失敗は throw する(Pi が A・B の都の予約一覧を手元に持つのに使う。2026-11-19。
 // 呼び出し側 booking/src/auto-runner.js の refreshSiteList が理由をログに出して、従来どおりログインして数える動きに戻る)
-function fetchPlansOrThrow(base, secret) {
-  return call(base, secret, 'GET', '/auto/plans', undefined, { timeoutMs: PLANS_TIMEOUT_MS });
+// 応答が空(null)のときは null のまま返す(呼び出し側が「予定が返らなかった」として扱う)
+async function fetchPlansOrThrow(base: string, secret: string): Promise<PlansResponse | null> {
+  const data = await call(base, secret, 'GET', '/auto/plans', undefined, { timeoutMs: PLANS_TIMEOUT_MS });
+  return data == null ? null : expectShape(data, isPlansResponse, '/auto/plans');
 }
 
-module.exports = { signRequest, verifySignedRequest, cancelLineViaWorker, fetchAutoState, sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlans, fetchPlansOrThrow, triggerCalendarSync, cancelReservationViaWorker };
+export { signRequest, verifySignedRequest, cancelLineViaWorker, fetchAutoState, sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlans, fetchPlansOrThrow, triggerCalendarSync, cancelReservationViaWorker };

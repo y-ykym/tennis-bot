@@ -8,7 +8,7 @@
 //
 // payload = { park: '1050', date: '2026-09-17', startHour: 15, people: 2, person: 'A', exp: <unix秒> }
 // 秘密鍵は環境変数 BOOKING_SIGNING_SECRET(通知側の GitHub Secrets と、予約サーバー側の Secret Manager に同じ値)。
-// Node 標準の crypto だけで動く(lib/notify.js からも booking/server からも同じコードを使う)。
+// Node 標準の crypto だけで動く(lib/notify.ts からも booking/server からも同じコードを使う)。
 // ============================================================
 import { createHmac, timingSafeEqual } from 'node:crypto';
 

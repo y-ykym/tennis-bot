@@ -8,7 +8,7 @@
 //     公園ごとに新しいセッションで 4 週を順番に取る(GitHub Actions の空き通知用)
 //   function createPersistentScraper(options): () => Promise<Slot[]>
 //     公園 × 週 のセッションを持ち続け、毎回は週の JSON だけを同時に取る(Pi の自動予約用。約 10 秒。詳細は末尾)
-//   function createListScraper(options): () => Promise<Slot[]>(GitHub Actions の空き通知 check.js も 2026-11-21 からこれを 1 回だけ呼ぶ)
+//   function createListScraper(options): () => Promise<Slot[]>(GitHub Actions の空き通知 check.ts も 2026-11-21 からこれを 1 回だけ呼ぶ)
 //     「空き状況画面(日付順)」の一覧 JSON(空いている枠だけ返る)を公園ごとに 1 本取る(Pi の自動予約用。約 1〜2 秒。2026-11-08。詳細は末尾)
 //     一部の 公園×週 だけが取れなかったときは、取れた分を返し、戻り値の配列に failures([{ park, week, error }])を添える
 //     (呼び出し側が前回の結果で補う。2026-11-08)。全部失敗・「お知らせ」ページのときは従来どおり throw
@@ -30,13 +30,48 @@
 //
 // ログイン・予約等の書き込み操作は一切しない(読み取りのみ)。
 // 失敗時(メンテナンス画面・想定外の応答)は debug/ にレスポンスを保存してから throw する
-// → check.js が捕まえて「スキップ」として静かに処理し、GitHub Actionsがartifactとして回収する。
+// → check.ts が捕まえて「スキップ」として静かに処理し、GitHub Actionsがartifactとして回収する。
 // ============================================================
-const fs = require('fs');
-const path = require('path');
-const { PARKS } = require('./config'); // 監視対象の公園(name, code)
-const { jstTodayYmd, addDays, ymdToIso } = require('./date');
-const { isSiteNoticePage, siteNoticeError, carrySiteNotice } = require('./site-notice');
+import fs from 'node:fs';
+import path from 'node:path';
+import { PARKS } from './config.ts'; // 監視対象の公園(name, code)
+import { jstTodayYmd, addDays, ymdToIso } from './date.ts';
+import { isSiteNoticePage, siteNoticeError, carrySiteNotice } from './site-notice.ts';
+import { isRecord, isScalar, isUnknownArray, toError } from './guard.ts';
+import type { Park, ScrapeFailure, Scraper, SessionRequest, SiteError, Slot, SlotList } from './types.ts';
+
+// 検索条件を載せ終えたセッション(openSession の戻り値)
+interface SearchSession {
+  request: SessionRequest;
+  instCd: string;
+  facility: string;
+}
+// 持ち続けるセッション。createdAt / usedAt は unix ミリ秒
+interface PooledSearchSession extends SearchSession {
+  createdAt: number;
+  usedAt: number;
+  fromYmd: string;
+}
+interface ListSession {
+  request: SessionRequest;
+  createdAt: number;
+  usedAt: number;
+}
+// 1 回の照会の中で共有する数(セッションの用意に失敗した回数)
+interface PollState {
+  openFailures: number;
+}
+// 取り手の共通の設定(テストでは通信・時計・ログを差し替える)
+interface ScraperOptions {
+  parks?: Park[];
+  sessionMaxAgeMs?: number;
+  sessionIdleMaxMs?: number;
+  maxAttempts?: number;
+  createSession?: () => SessionRequest;
+  now?: () => number;
+  todayYmd?: () => string;
+  log?: (message: string) => void;
+}
 
 const BASE_URL = 'https://kouen.sports.metro.tokyo.lg.jp';
 
@@ -50,29 +85,30 @@ const TIMEOUT_MS = 30000;
 // 連続リクエストの間に置く小休止(サイトへの負荷配慮)
 const REQUEST_INTERVAL_MS = 300;
 // 失敗時のレスポンス保存先。環境変数 SCRAPE_DEBUG_DIR で変えられる(空文字なら保存しない。Pi の 1 分周期でファイルを溜めないため)
-const DEBUG_DIR = process.env.SCRAPE_DEBUG_DIR !== undefined ? process.env.SCRAPE_DEBUG_DIR : path.join(__dirname, '..', 'debug');
+const DEBUG_DIR = process.env.SCRAPE_DEBUG_DIR !== undefined ? process.env.SCRAPE_DEBUG_DIR : path.join(import.meta.dirname, '..', 'debug');
 // 「想定外の応答」の最新 1 件だけを残すファイル(上書き。Pi 用。空なら残さない)。
 // Pi の docker-compose.yml で /var/lib/booking/last-scrape-failure.html。2026-11-07 にここで本物の障害応答を記録し、
-// 「お知らせ」ページの判定(lib/site-notice.js)を作った。それ以外の想定外の応答が来たときの材料として残し続ける
+// 「お知らせ」ページの判定(lib/site-notice.ts)を作った。それ以外の想定外の応答が来たときの材料として残し続ける
 const LAST_FAILURE_FILE = process.env.SCRAPE_LAST_FAILURE_FILE || '';
 
 const USER_AGENT =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // 時刻コード(900, 1100, 1900など)→ "09:00"
-function formatTime(code) {
+function formatTime(code: number): string {
   const h = String(Math.floor(code / 100)).padStart(2, '0');
   const m = String(code % 100).padStart(2, '0');
   return `${h}:${m}`;
 }
 
-function saveDebugResponse(label, body) {
+function saveDebugResponse(label: string, body: string): void {
   if (LAST_FAILURE_FILE) {
     try {
       fs.writeFileSync(LAST_FAILURE_FILE, `<!-- saved ${new Date().toISOString()} label=${label} -->\n${body}`);
-    } catch (e) {
+    } catch (err) {
+      const e = toError(err);
       console.error(`想定外の応答の保存に失敗: ${e.message}`);
     }
   }
@@ -83,19 +119,20 @@ function saveDebugResponse(label, body) {
     const file = path.join(DEBUG_DIR, `error-${stamp}-${label}.html`);
     fs.writeFileSync(file, body);
     console.error(`デバッグ用にレスポンスを保存しました: ${file}`);
-  } catch (e) {
+  } catch (err) {
+    const e = toError(err);
     console.error(`レスポンス保存に失敗: ${e.message}`);
   }
 }
 
 // Cookie(JSESSIONID)を持ち回る簡易HTTPセッション。
 // レスポンスはShift_JIS(Windows-31J)なのでデコードして文字列で返す
-function createSession() {
-  const cookies = new Map();
+function createSession(): SessionRequest {
+  const cookies = new Map<string, string>();
   // skipInterval: 連続しない単発の通信(持ち続けたセッションで一覧 JSON を 1 本だけ取るとき)は小休止を置かない(2026-11-21)
   return async function request(pathname, form, { skipInterval = false } = {}) {
     if (!skipInterval) await sleep(REQUEST_INTERVAL_MS);
-    const headers = { 'user-agent': USER_AGENT };
+    const headers: Record<string, string> = { 'user-agent': USER_AGENT };
     if (form) headers['content-type'] = 'application/x-www-form-urlencoded';
     if (cookies.size > 0) {
       headers.cookie = [...cookies].map(([k, v]) => `${k}=${v}`).join('; ');
@@ -103,11 +140,11 @@ function createSession() {
     const res = await fetch(BASE_URL + pathname, {
       method: form ? 'POST' : 'GET',
       headers,
-      body: form ? new URLSearchParams(form).toString() : undefined,
+      ...(form ? { body: new URLSearchParams(form).toString() } : {}),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     for (const sc of res.headers.getSetCookie()) {
-      const pair = sc.split(';')[0];
+      const pair = sc.split(';')[0] ?? '';
       const eq = pair.indexOf('=');
       if (eq > 0) cookies.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
     }
@@ -121,14 +158,14 @@ function createSession() {
 }
 
 // hidden input の value を取り出す(属性順は name → value で固定されている)
-function hiddenValue(html, name) {
+function hiddenValue(html: string, name: string): string | null {
   const m = html.match(new RegExp(`name="${name}"[^>]*value="([^"]*)"`));
-  return m ? m[1] : null;
+  return m?.[1] ?? null;
 }
 
 // セッションを用意する: トップページで Cookie を取り、検索条件(公園・種目)をセッションに載せる。
 // 返り値 { request, instCd, facility } を fetchWeek に渡す。メンテナンス画面・想定外の応答は throw
-async function openSession(park, fromYmd, makeSession = createSession) {
+async function openSession(park: Park, fromYmd: string, makeSession: () => SessionRequest = createSession): Promise<SearchSession> {
   const request = makeSession();
   // トップページでセッションCookieを取得(メンテナンス中はここで検索画面が返らない)
   const top = await request('/web/index.jsp');
@@ -168,7 +205,7 @@ async function openSession(park, fromYmd, makeSession = createSession) {
 
 // 1 週分(fromYmd から week 週目)の空き状況 JSON を取り、空きセルだけ Slot にして返す。
 // 同じセッションに同時に 2 本以上投げてはいけない(都サイトは片方しか処理せず、中身 0 バイトの 200 を返す。2026-10-25 実測)
-async function fetchWeek(session, park, fromYmd, week) {
+async function fetchWeek(session: SearchSession, park: Park, fromYmd: string, week: number): Promise<Slot[]> {
   const useDay = addDays(fromYmd, week * 7);
   const body = await session.request('/web/rsvWOpeInstSrchVacantAjaxAction.do', {
     displayNo: 'prwrc2000',
@@ -179,7 +216,7 @@ async function fetchWeek(session, park, fromYmd, week) {
     clearFlag: '0',
   });
 
-  let json;
+  let json: unknown;
   try {
     json = JSON.parse(body);
   } catch {
@@ -191,20 +228,35 @@ async function fetchWeek(session, park, fromYmd, week) {
   // result: 時間帯ごとの行 / timeResult: 7日分のセル。正常な応答なら空きが無くても行(時間帯)は必ずある。
   // 行が無い・配列でない = セッション未認識などの不完全な応答とみなし、やり直す
   // (黙って 0 件扱いにすると、次回その週の空きが「新しく出た」と誤検出され、二重通知や自動予約の誤動作につながる)
-  if (!Array.isArray(json.result) || json.result.length === 0) {
+  // 都サイトの JSON は外から来る値なので、使う項目の形を確かめてから使う。形が違えば「想定外の応答」として失敗にする
+  // (黙って使うと、日付や時間がおかしい枠ができて「新しく出た空き」と誤検出される)
+  const badShape = () => {
+    saveDebugResponse(`${park.code}-week${week}-shape`, body);
+    return new Error(`週データの形が想定外です (公園:${park.name} useDay:${useDay})`);
+  };
+  if (!isRecord(json)) throw badShape();
+  const rows = json.result;
+  if (!isUnknownArray(rows) || rows.length === 0) {
     saveDebugResponse(`${park.code}-week${week}-empty`, body);
     throw new Error(`週データに時間帯の行がありません (公園:${park.name} useDay:${useDay})`);
   }
-  const slots = [];
+  const slots: Slot[] = [];
   // alt="空き"(画面の🟣)のセルだけが空き枠で、rsvNumが空き面数
-  for (const row of json.result) {
-    for (const cell of row.timeResult || []) {
+  for (const row of rows) {
+    if (!isRecord(row)) throw badShape();
+    const cells = row.timeResult || [];
+    if (!isUnknownArray(cells)) throw badShape();
+    for (const cell of cells) {
+      if (!isRecord(cell)) throw badShape();
       if (cell.alt !== '空き') continue;
+      // useDay = YYYYMMDD、startTime / endTime = 900, 1100 など(数値のことも文字列のこともある)、rsvNum = 空き面数
+      const { useDay: cellDay, startTime, endTime, rsvNum } = cell;
+      if (!isScalar(cellDay) || !isScalar(startTime) || !isScalar(endTime)) throw badShape();
       slots.push({
         facility: session.facility,
-        date: ymdToIso(String(cell.useDay)),
-        time: `${formatTime(cell.startTime)}-${formatTime(cell.endTime)}`,
-        count: Number(cell.rsvNum),
+        date: ymdToIso(String(cellDay)),
+        time: `${formatTime(Number(startTime))}-${formatTime(Number(endTime))}`,
+        count: Number(rsvNum),
       });
     }
   }
@@ -212,8 +264,8 @@ async function fetchWeek(session, park, fromYmd, week) {
 }
 
 // 1公園分: 検索条件をセッションに載せ、週JSONを WEEKS_PER_PARK 週分、順番に取得する
-async function scrapePark(session, park, fromYmd) {
-  const slots = [];
+async function scrapePark(session: SearchSession, park: Park, fromYmd: string): Promise<Slot[]> {
+  const slots: Slot[] = [];
   for (let week = 0; week < WEEKS_PER_PARK; week++) {
     slots.push(...(await fetchWeek(session, park, fromYmd, week)));
   }
@@ -222,23 +274,24 @@ async function scrapePark(session, park, fromYmd) {
 
 // 1 公園分を、新しいセッションから最大 MAX_ATTEMPTS 回やり直しつつ取る
 const MAX_ATTEMPTS = 3;
-async function scrapeParkWithRetry(park, fromYmd) {
+async function scrapeParkWithRetry(park: Park, fromYmd: string): Promise<Slot[]> {
   // サーバ側が一時的に不安定なことがわりとある(502や、セッション未認識のまま
   // 検索条件が載らない応答)。公園単位で新しいセッションからやり直す
   for (let attempt = 1; ; attempt++) {
     try {
       const session = await openSession(park, fromYmd);
       return await scrapePark(session, park, fromYmd);
-    } catch (e) {
-      if (attempt >= MAX_ATTEMPTS) throw new Error(`${park.name} の取得に失敗: ${e.message}`);
+    } catch (err) {
+      const e = toError(err);
+      if (attempt >= MAX_ATTEMPTS) throw new Error(`${park.name} の取得に失敗: ${e.message}`, { cause: err });
       console.log(`${park.name}: 取得をやり直します (${e.message})`);
     }
   }
 }
 
 // 念のため重複除去(同一 施設×日付×時間帯 は1件に)
-function dedupe(slots) {
-  const seen = new Set();
+function dedupe(slots: Slot[]): Slot[] {
+  const seen = new Set<string>();
   return slots.filter((s) => {
     const key = `${s.facility}|${s.date}|${s.time}`;
     if (seen.has(key)) return false;
@@ -248,11 +301,11 @@ function dedupe(slots) {
 }
 
 // options.concurrency: 同時に取る公園の数(既定 1 = 従来どおり順番に)。
-// 公園ごとに新しいセッションを作り、4 週を順番に取る(1 公園 6 通信・約 40〜50 秒)。GitHub Actions の空き通知(check.js)はこれ。
+// 公園ごとに新しいセッションを作り、4 週を順番に取る(1 公園 6 通信・約 40〜50 秒)。GitHub Actions の空き通知(check.ts)はこれ。
 // 公園ごとに別セッションなので互いに干渉しない
-async function scrapeAvailability({ concurrency = 1 } = {}) {
+async function scrapeAvailability({ concurrency = 1 }: { concurrency?: number } = {}): Promise<Slot[]> {
   const fromYmd = jstTodayYmd();
-  const slots = [];
+  const slots: Slot[] = [];
   const n = Math.max(1, Math.min(Number(concurrency) || 1, PARKS.length));
   for (let i = 0; i < PARKS.length; i += n) {
     const results = await Promise.all(PARKS.slice(i, i + n).map((park) => scrapeParkWithRetry(park, fromYmd)));
@@ -285,17 +338,17 @@ function createPersistentScraper({
   now = Date.now,
   todayYmd = jstTodayYmd,
   log = console.log,
-} = {}) {
-  const pool = new Map(); // `${公園コード}|${週}` → { request, instCd, facility, createdAt, fromYmd }
+}: ScraperOptions & { weeksPerPark?: number; concurrency?: number } = {}): Scraper {
+  const pool = new Map<string, PooledSearchSession>(); // `${公園コード}|${週}` → { request, instCd, facility, createdAt, fromYmd }
   let created = 0;
   // 1 回の照会の中でセッション作成(トップ + 検索)に失敗した回数。メンテナンス中などサイト全体が落ちているときに
   // 16 本 × 3 回 = 最大 96 通信を投げないよう、この回数に達したら残りはやり直さずにその照会を失敗にする
   const MAX_OPEN_FAILURES_PER_POLL = 3;
 
-  async function fetchOne(park, week, fromYmd, state) {
+  async function fetchOne(park: Park, week: number, fromYmd: string, state: PollState): Promise<Slot[]> {
     const key = `${park.code}|${week}`;
     for (let attempt = 1; ; attempt++) {
-      let session = pool.get(key);
+      let session: PooledSearchSession | null | undefined = pool.get(key);
       if (session && (now() - session.createdAt > sessionMaxAgeMs || now() - session.usedAt > sessionIdleMaxMs || session.fromYmd !== fromYmd)) {
         pool.delete(key);
         session = null;
@@ -315,19 +368,17 @@ function createPersistentScraper({
         session.usedAt = now();
         try {
           return await fetchWeek(session, park, fromYmd, week);
-        } catch (e) {
+        } catch (err) {
+          const e = toError(err);
           // 「時間帯の行がありません」(result が空)はセッションを失ったときだけでなく一時的にも起きる(2026-10-26 未明に 65 回中 23 回)。
           // 捨てて作り直す(トップ + 検索 + 週 = 3 通信)前に、同じセッションでもう 1 回だけ取り直す(1 通信)
           if (!/時間帯の行がありません/.test(e.message)) throw e;
-          try {
-            const slots = await fetchWeek(session, park, fromYmd, week);
-            log(`${park.name} ${week + 1} 週目: 空の応答のあと同じセッションで取り直して成功`);
-            return slots;
-          } catch (e2) {
-            throw e2;
-          }
+          const slots = await fetchWeek(session, park, fromYmd, week);
+          log(`${park.name} ${week + 1} 週目: 空の応答のあと同じセッションで取り直して成功`);
+          return slots;
         }
-      } catch (e) {
+      } catch (err) {
+        const e = toError(err);
         pool.delete(key); // 失敗したセッションは捨てて次は新しく作る
         if (opening) state.openFailures++;
         // 「お知らせ」ページ = 都サイト全体が止まっている。この公園をやり直さず、他の取り手も新しいセッションを作らない
@@ -342,24 +393,27 @@ function createPersistentScraper({
 
   async function scrape() {
     const fromYmd = todayYmd();
-    const tasks = [];
+    const tasks: { park: Park; week: number }[] = [];
     for (const park of parks) for (let week = 0; week < weeksPerPark; week++) tasks.push({ park, week });
     const n = concurrency > 0 ? Math.min(concurrency, tasks.length) : tasks.length;
-    const results = new Array(tasks.length);
-    const errors = [];
-    const failures = []; // 取れなかった 公園×週(やり直しても駄目だったもの)
-    const state = { openFailures: 0 };
+    const results: (Slot[] | undefined)[] = Array.from({ length: tasks.length });
+    const errors: SiteError[] = [];
+    const failures: ScrapeFailure[] = []; // 取れなかった 公園×週(やり直しても駄目だったもの)
+    const state: PollState = { openFailures: 0 };
     let next = 0;
     // n 本の「取り手」が仕事の山から順に取る。1 本が失敗しても他は最後まで待つ
     // (途中で投げ出すと、進行中の通信が次の照会と同じセッションで重なり、空の応答になるため)
     const worker = async () => {
       while (next < tasks.length) {
         const i = next++;
+        const task = tasks[i];
+        if (!task) break;
         try {
-          results[i] = await fetchOne(tasks[i].park, tasks[i].week, fromYmd, state);
-        } catch (e) {
+          results[i] = await fetchOne(task.park, task.week, fromYmd, state);
+        } catch (err) {
+          const e = toError(err);
           errors.push(e);
-          failures.push({ park: tasks[i].park, week: tasks[i].week, error: e });
+          failures.push({ park: task.park, week: task.week, error: e });
         }
       }
     };
@@ -368,7 +422,7 @@ function createPersistentScraper({
     if (errors.length > 0 && (errors.some((e) => e.siteNotice) || errors.length >= tasks.length)) throw errors.find((e) => e.siteNotice) || errors[0];
     // 一部だけ失敗したときは、取れた分を返して失敗を添える(2026-11-08。それまでは 12 本のうち 1 本の 502 で照会全体を捨て、
     // 1 日 10 回ほど「1 分間見えない」時間ができていた。30 日で 288 回、11〜12 時台に集中)
-    const slots = dedupe(results.filter(Boolean).flat());
+    const slots: SlotList = dedupe(results.filter((r) => !!r).flat());
     slots.failures = failures;
     return slots;
   }
@@ -411,12 +465,12 @@ function createListScraper({
   now = Date.now,
   todayYmd = jstTodayYmd,
   log = console.log,
-} = {}) {
-  const pool = new Map(); // 公園コード → { request, createdAt, usedAt }
+}: ScraperOptions & { days?: number; limit?: number; recheckEmpty?: boolean; retrySameSession?: boolean } = {}): Scraper {
+  const pool = new Map<string, ListSession>(); // 公園コード → { request, createdAt, usedAt }
   let created = 0;
   const MAX_OPEN_FAILURES_PER_POLL = 3;
 
-  async function openListSession() {
+  async function openListSession(): Promise<ListSession> {
     const request = makeSession();
     const top = await request('/web/index.jsp');
     if (!top.includes('rsvWOpeInstSrchVacantAction')) {
@@ -430,8 +484,8 @@ function createListScraper({
   // 1 公園分の一覧を(続きがあれば全部)取り、時間帯ごとの Slot にして返す
   // skipFirstInterval: 最初の 1 本の前の小休止(0.3 秒)を省く。使い回しのセッションでは直前に通信が無く、休む意味がない
   // (トップの直後・続きのページは連続した通信なので従来どおり休む)
-  async function fetchList(session, park, fromYmd, { skipFirstInterval = false } = {}) {
-    const byKey = new Map();
+  async function fetchList(session: ListSession, park: Park, fromYmd: string, { skipFirstInterval = false }: { skipFirstInterval?: boolean } = {}): Promise<{ slots: Slot[]; total: number }> {
+    const byKey = new Map<string, Slot>();
     let offset = 0;
     for (let page = 0; page < LIST_MAX_PAGES; page++) {
       const body = await session.request('/web/rsvWOpeUnreservedSearchAjaxAction.do', {
@@ -447,46 +501,61 @@ function createListScraper({
         dayofweekClearFlg: '1',
         timezoneClearFlg: '1',
       }, { skipInterval: skipFirstInterval && page === 0 });
-      let json;
+      let json: unknown;
       try {
         json = JSON.parse(body);
       } catch {
         saveDebugResponse(`${park.code}-list`, body);
         throw new Error(`一覧データがJSONではありません (公園:${park.name})`);
       }
-      if (!json || !Array.isArray(json.results) || typeof json.all !== 'number') {
+      // 使う項目: all(全件数)・next(続きの位置)・results(行)・ErrManager(都サイトの一時的な失敗のときだけ付く)
+      const results = isRecord(json) ? json.results : undefined;
+      const all = isRecord(json) ? json.all : undefined;
+      const next = isRecord(json) ? json.next : undefined;
+      if (!isUnknownArray(results) || typeof all !== 'number') {
         saveDebugResponse(`${park.code}-list-shape`, body);
-        const err = new Error(`一覧データの形が想定外です (公園:${park.name})`);
+        const err: SiteError = new Error(`一覧データの形が想定外です (公園:${park.name})`);
         // { ErrManager: { message: 'データ通信を正しく行うことができませんでした…' } } は都サイトの一時的な失敗で、セッションは生きている
         // (2026-11-21 の計測: 440 通信で 4 回。4 回とも同じセッションですぐ取り直すと通った。docs/site-notes.md「追加調査 2026-11-21」6.)
-        if (json && json.ErrManager) err.transient = true;
+        if (isRecord(json) && json.ErrManager) err.transient = true;
         throw err;
       }
-      for (const r of json.results) {
+      for (const r of results) {
+        // 行の項目: bcd(公園コード)・mediaFlg(2 = 予約ボタンが出ない行)・useYmd(YYYYMMDD)・
+        //   sTimeZones / eTimeZones('1100|1300')・sTime / eTime・fieldCnt(空き面数)。数値のことも文字列のこともある
+        const badRow = () => {
+          saveDebugResponse(`${park.code}-list-shape`, body);
+          return new Error(`一覧データの形が想定外です (公園:${park.name})`);
+        };
+        if (!isRecord(r) || !isScalar(r.bcd)) throw badRow();
         if (String(r.bcd) !== park.code) {
           saveDebugResponse(`${park.code}-list-park`, body);
           throw new Error(`一覧データが別の公園のものです (公園:${park.name} 応答:${r.bcd})`);
         }
         if (Number(r.mediaFlg) === 2) continue; // 予約ボタンが出ない行(画面では「-」)
-        const starts = String(r.sTimeZones ?? r.sTime).split('|');
-        const ends = String(r.eTimeZones ?? r.eTime).split('|');
+        const useYmd = r.useYmd;
+        const startZones = r.sTimeZones ?? r.sTime;
+        const endZones = r.eTimeZones ?? r.eTime;
+        if (!isScalar(useYmd) || !isScalar(startZones) || !isScalar(endZones)) throw badRow();
+        const starts = String(startZones).split('|');
+        const ends = String(endZones).split('|');
         for (let i = 0; i < starts.length; i++) {
-          const key = `${r.useYmd}|${starts[i]}`;
+          const key = `${useYmd}|${starts[i]}`;
           const prev = byKey.get(key);
           const count = Number(r.fieldCnt) || 0;
           if (prev) prev.count += count;
-          else byKey.set(key, { facility: park.name, date: ymdToIso(String(r.useYmd)), time: `${formatTime(Number(starts[i]))}-${formatTime(Number(ends[i] ?? starts[i]))}`, count });
+          else byKey.set(key, { facility: park.name, date: ymdToIso(String(useYmd)), time: `${formatTime(Number(starts[i]))}-${formatTime(Number(ends[i] ?? starts[i]))}`, count });
         }
       }
-      if (json.results.length === 0 || typeof json.next !== 'number' || json.next > json.all) break;
-      offset = json.next;
+      if (results.length === 0 || typeof next !== 'number' || next > all) break;
+      offset = next;
     }
     return { slots: [...byKey.values()].filter((s) => s.count > 0), total: byKey.size };
   }
 
-  async function fetchPark(park, fromYmd, state) {
+  async function fetchPark(park: Park, fromYmd: string, state: PollState): Promise<Slot[]> {
     for (let attempt = 1; ; attempt++) {
-      let session = pool.get(park.code);
+      let session: ListSession | null | undefined = pool.get(park.code);
       if (session && (now() - session.createdAt > sessionMaxAgeMs || now() - session.usedAt > sessionIdleMaxMs)) {
         pool.delete(park.code);
         session = null;
@@ -505,11 +574,12 @@ function createListScraper({
           created++;
         }
         session.usedAt = now();
-        let slots;
-        let total;
+        let slots: Slot[];
+        let total: number;
         try {
           ({ slots, total } = await fetchList(session, park, fromYmd, { skipFirstInterval: reused }));
-        } catch (e) {
+        } catch (err) {
+          const e = toError(err);
           // 都サイトの一時的な失敗(ErrManager)は、セッションを作り直さず同じセッションで 1 回だけ取り直す(増える往復が 2 → 1。
           // 照会の 6〜8% で約 7 秒遅れていたのが 3〜4 秒になる)。これも失敗したら、下の catch で従来どおりセッションを作り直す
           if (!e.transient || !retrySameSession) throw e;
@@ -526,7 +596,8 @@ function createListScraper({
           log(`${park.name}: 一覧が空だったので新しいセッションで取り直しました(${total === 0 ? '空きなしを確認' : `${slots.length} 件`})`);
         }
         return slots;
-      } catch (e) {
+      } catch (err) {
+        const e = toError(err);
         pool.delete(park.code);
         if (opening) state.openFailures++;
         if (e.siteNotice) state.openFailures = MAX_OPEN_FAILURES_PER_POLL;
@@ -540,14 +611,15 @@ function createListScraper({
 
   async function scrape() {
     const fromYmd = todayYmd();
-    const state = { openFailures: 0 };
-    const errors = [];
-    const failures = [];
+    const state: PollState = { openFailures: 0 };
+    const errors: SiteError[] = [];
+    const failures: ScrapeFailure[] = [];
     const results = await Promise.all(
       parks.map(async (park) => {
         try {
           return await fetchPark(park, fromYmd, state);
-        } catch (e) {
+        } catch (err) {
+          const e = toError(err);
           errors.push(e);
           failures.push({ park, week: null, error: e });
           return null;
@@ -555,7 +627,7 @@ function createListScraper({
       })
     );
     if (errors.length > 0 && (errors.some((e) => e.siteNotice) || errors.length >= parks.length)) throw errors.find((e) => e.siteNotice) || errors[0];
-    const slots = results.filter(Boolean).flat();
+    const slots: SlotList = results.filter((r) => !!r).flat();
     slots.failures = failures;
     return slots;
   }
@@ -563,4 +635,4 @@ function createListScraper({
   return scrape;
 }
 
-module.exports = { scrapeAvailability, createPersistentScraper, createListScraper };
+export { scrapeAvailability, createPersistentScraper, createListScraper };

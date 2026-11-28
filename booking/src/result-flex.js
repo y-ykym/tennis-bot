@@ -10,10 +10,8 @@
 //   pushResult(message, { token, to })                                              → LINE push(失敗時は例外)
 // ============================================================
 
-import { createRequire } from 'node:module';
 
-const require = createRequire(import.meta.url);
-const { withQuickReply } = require('../../lib/quick-reply.js'); // 合言葉のボタン列(クイックリプライ)
+import { withQuickReply } from '../../lib/quick-reply.ts'; // 合言葉のボタン列(クイックリプライ)
 
 const DOW = ['日', '月', '火', '水', '木', '金', '土'];
 // 配色・形は全カード共通の決まり(2026-11-10 の見直し。docs/flex-design-final.html):
@@ -202,7 +200,7 @@ export function buildChallengeFlex({ slot, facility, label = '', url, minutes = 
 // 自宅回線は数秒の瞬断が多く、1 回の fetch が "fetch failed" で落ちることがある(2026-09-13 に予約成功の結果カードが届かなかった)。
 // 通信エラーと 5xx は間を置いて最大 retries 回やり直す。4xx(形式不備・認証)はやり直しても無駄なので即エラー
 export async function pushResult(message, { token, to }, { retries = 3, delayMs = 3000 } = {}) {
-  // 最後のメッセージにクイックリプライ(合言葉のボタン列。lib/quick-reply.js)を付ける
+  // 最後のメッセージにクイックリプライ(合言葉のボタン列。lib/quick-reply.ts)を付ける
   const messages = withQuickReply(Array.isArray(message) ? message : [message]);
   let lastError;
   for (let attempt = 1; attempt <= retries; attempt++) {

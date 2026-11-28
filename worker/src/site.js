@@ -25,7 +25,7 @@
 //   6. POST /web/rsvWCancelRsvAction.do   一覧画面の form1 一式 + 対象行の selectCancel=1(1回だけ。再試行しない)
 //      → 予約取消完了画面(prwga4000.jsp)が返れば成功。調査記録は docs/site-notes.md「キャンセル機能の事前調査」
 //
-// サイトの癖への対策(lib/scrape.js と同じ考え方):
+// サイトの癖への対策(lib/scrape.ts と同じ考え方):
 //   - レスポンスは Shift_JIS → TextDecoder('shift_jis')
 //   - 一時的な 502 や、セッション未認識のまま 200 でホームが返るパターンがある
 //     → 新しいセッションからやり直す(最大 MAX_ATTEMPTS 回)。ただし認証エラーはリトライしない

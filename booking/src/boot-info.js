@@ -4,7 +4,7 @@
 // 記録(auto-events.jsonl)を改修の前後で比べるとき、いつから新しい版が動いていたかが記録の側に無く、
 // 反映した時刻を人の記憶と照らしていた(2026-11-24)。起動時に boot を 1 行書いておけば、記録だけで境目が分かる。
 //
-//   codeHash(dirs)              dirs の下の .js / .mjs の中身から作る短い印(10 文字)。コードが 1 文字でも変われば変わる。
+//   codeHash(dirs)              dirs の下の .js / .mjs / .ts(lib/ は 2026-11-28 から TypeScript)の中身から作る短い印(10 文字)。コードが 1 文字でも変われば変わる。
 //                               手元でも同じ値になる: node -e "import('./booking/src/boot-info.js').then(m=>console.log(m.codeHash(m.CODE_DIRS)))"
 //   configSnapshot(env, names)  names にある環境変数のうち、設定されているものだけを拾う(秘密の値は names に入れない)
 // ============================================================
@@ -36,7 +36,7 @@ function listFiles(dir) {
     if (e.name === 'node_modules' || e.name.startsWith('.')) continue;
     const p = path.join(dir, e.name);
     if (e.isDirectory()) out.push(...listFiles(p));
-    else if (/\.(js|mjs)$/.test(e.name)) out.push(p);
+    else if (/\.(js|mjs|ts)$/.test(e.name)) out.push(p);
   }
   return out;
 }

@@ -1,10 +1,8 @@
-// lib/scrape.js の createListScraper(空いている枠だけ返る一覧 JSON を公園ごとに取る。2026-11-08)のテスト。通信は偽のセッションで置き換える
+// lib/scrape.ts の createListScraper(空いている枠だけ返る一覧 JSON を公園ごとに取る。2026-11-08)のテスト。通信は偽のセッションで置き換える
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
 process.env.SCRAPE_DEBUG_DIR = '';
-const { createListScraper } = require('../lib/scrape.js');
+const { createListScraper } = await import('../lib/scrape.ts');
 
 const PARKS = [
   { name: '猿江恩賜公園', code: '1040' },
@@ -212,4 +210,25 @@ test('トップが都サイトの「お知らせ」ページなら目印付き�
   });
   assert.ok(site.calls.top <= 3);
   assert.equal(scrape.stats().sessions, 0);
+});
+
+test('行の形が違う(時間帯の項目が無い)一覧は、おかしな枠を作らずにその公園を失敗にする(2026-11-28)', async () => {
+  const site = fakeSite({
+    // 猿江だけ、時間帯(sTimeZones / sTime など)の無い行を返し続ける
+    list: (session, form) => (form.selectAreaBcd === '1040' ? listJson([{ bcd: '1040', useYmd: 20261109, fieldCnt: 1, mediaFlg: 3 }]) : undefined),
+  });
+  const { scrape } = make(site);
+  const slots = await scrape();
+  assert.deepEqual(slots.map((s) => `${s.facility} ${s.date} ${s.time} ${s.count}`), ['亀戸中央公園 2026-11-10 09:00-11:00 2']);
+  assert.equal(slots.failures.length, 1);
+  assert.equal(slots.failures[0].park.code, '1040');
+  assert.match(slots.failures[0].error.message, /一覧データの形が想定外/);
+});
+
+test('一覧が配列やオブジェクトでない(null・文字列)ときも「形が想定外」として失敗にする', async () => {
+  for (const body of ['null', '"x"', '[]']) {
+    const site = fakeSite({ list: () => body });
+    const { scrape } = make(site);
+    await assert.rejects(scrape(), /一覧データの形が想定外/);
+  }
 });

@@ -13,7 +13,7 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends xvfb x11vnc x11-utils fonts-noto-cjk \
   && rm -rf /var/lib/apt/lists/*
 
-# root の依存(japanese-holidays。lib/filter.js が使う)を /app/node_modules に
+# root の依存(japanese-holidays。lib/filter.ts が使う)を /app/node_modules に
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev

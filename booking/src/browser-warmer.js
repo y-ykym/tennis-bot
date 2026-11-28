@@ -28,10 +28,8 @@
 // 予約の行列は直列なので、同時に使われる bundle は常に 1 つ。
 // ============================================================
 
-import { createRequire } from 'node:module';
 
-const require = createRequire(import.meta.url);
-const { isSiteNoticePage, siteNoticeError } = require('../../lib/site-notice.js');
+import { isSiteNoticePage, siteNoticeError } from '../../lib/site-notice.ts';
 
 export function createBrowserWarmer({
   launch,

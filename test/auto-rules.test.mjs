@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
-const {
+import {
   slotKey, isPenaltyPeriod, isFreeCancelLastDay, isPastLastDayDeadline, personFor, classifySlot, sortCandidates, planAutoBooking, splitForNotification, pruneExclusions, maxPerDayFor,
-} = require('../lib/auto-rules.js');
-const { AUTO_BOOKING } = require('../lib/config.js');
-const { jstEndOfDaySec, daysBetween, addDaysIso } = require('../lib/date.js');
+  findPlaceConflict, filterPlaceConflicts, pickUpgradeVictim,
+} from '../lib/auto-rules.ts';
+import { AUTO_BOOKING } from '../lib/config.ts';
+import { jstEndOfDaySec, daysBetween, addDaysIso, jstTodayIso } from '../lib/date.ts';
+import { buildFlexMessage, formatMessage } from '../lib/notify.ts';
 
 const TODAY = '2026-09-14'; // 月曜
 const slot = (facility, date, time, count = 1) => ({ facility, date, time, count });
@@ -171,8 +171,7 @@ test('通知の振り分け: 締切後の +4 日の枠は Pi が生きていて�
 });
 
 test('空き通知カード: ペナルティ期間(今日+3 日以内)の日には「⚠ 取消にペナルティ」が付き、それ以降には付かない', () => {
-  const { buildFlexMessage, formatMessage } = require('../lib/notify.js');
-  const today = require('../lib/date.js').jstTodayIso();
+  const today = jstTodayIso();
   const near = addDaysIso(today, 2);
   const far = addDaysIso(today, 10);
   const m = buildFlexMessage([slot('猿江恩賜公園', near, '19:00-21:00'), slot('猿江恩賜公園', far, '19:00-21:00')]);
@@ -194,7 +193,6 @@ test('通知の振り分け: LINE の「つうちおふ」(notifyEnabled=false)�
 });
 
 test('隣接の判定(2026-09-24): 時間が重なる予定は場所を問わず見送り。接する予定は別の公園なら見送り、同じ公園なら問題なし。離れている・別の日は問題なし', () => {
-  const { findPlaceConflict } = require('../lib/auto-rules.js');
   const cand = { park: '1040', date: '2026-09-27', startHour: 13 }; // 猿江 13:00-15:00
   // 直前(11-13)に別の公園の都の予約
   const before = findPlaceConflict(cand, [{ date: '2026-09-27', start: '11:00', end: '13:00', facility: '亀戸中央公園' }]);
@@ -232,7 +230,6 @@ test('隣接の判定(2026-09-24): 時間が重なる予定は場所を問わず
 });
 
 test('空き通知の絞り込み(2026-09-27): A・B の予定と時間が重なる枠は通知しない。接する枠は別の公園なら通知せず、同じ公園なら通知。予定が取れなければ全部通知', () => {
-  const { filterPlaceConflicts } = require('../lib/auto-rules.js');
   const slots = [
     slot('猿江恩賜公園', '2026-09-27', '13:00-15:00'), // A の都の予約(猿江 13-15)と重なる → 通知しない
     slot('亀戸中央公園', '2026-09-27', '15:00-17:00'), // A の予約(猿江 13-15)の直後で別の公園 → 通知しない
@@ -267,7 +264,7 @@ test('空き通知の絞り込み(2026-09-27): A・B の予定と時間が重な
   // 呼び名が無い予定(Pi 側の形)では従来どおりの文言
   assert.match(findPlaceConflictReason(slots[0], [{ date: '2026-09-27', start: '13:00', end: '15:00', facility: '猿江恩賜公園' }]), /^時間が重なる予約がある/);
   function findPlaceConflictReason(s, p) {
-    return require('../lib/auto-rules.js').findPlaceConflict(s, p).reason;
+    return findPlaceConflict(s, p).reason;
   }
 });
 
@@ -327,7 +324,6 @@ test('追加枠(2026-10-25。11-03 までは「対象に追加した枠」): all
 });
 
 test('乗り換えで取り消す予約の選び方(2026-11-22): 優先順の低い公園・時間が重ならない・テニスベアと重ならない・残りと場所がぶつからない', () => {
-  const { pickUpgradeVictim } = require('../lib/auto-rules.js');
   const D = '2026-09-27';
   const cand = { park: '1160', date: D, startHour: 13 }; // 大島 13:00-15:00
   const kameido17 = { date: D, start: '17:00', end: '19:00', park: '1050' };

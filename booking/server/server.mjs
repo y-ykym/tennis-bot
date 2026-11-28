@@ -57,7 +57,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, createWebSocketStream } from 'ws';
-import { createRequire } from 'node:module';
 import { reserve, launchBrowserForReserve } from '../src/reserve.js';
 import { createBrowserWarmer } from '../src/browser-warmer.js';
 import { prefetchInPage } from '../src/site-inpage.js';
@@ -75,15 +74,14 @@ import { createAutoRunner, createScraper } from '../src/auto-runner.js';
 import { createCalendarSyncRequester } from '../src/calendar-sync-request.js';
 import { createCancelRelay } from '../src/cancel-relay.js';
 
-const require = createRequire(import.meta.url);
-const { jstTodayIso } = require('../../lib/date.js');
-const { sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlansOrThrow, triggerCalendarSync, cancelReservationViaWorker, cancelLineViaWorker, verifySignedRequest } = require('../../lib/auto-client.js');
-const { AUTO_BOOKING } = require('../../lib/config.js');
-const { slotKey } = require('../../lib/auto-rules.js');
+import { jstTodayIso } from '../../lib/date.ts';
+import { sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlansOrThrow, triggerCalendarSync, cancelReservationViaWorker, cancelLineViaWorker, verifySignedRequest } from '../../lib/auto-client.ts';
+import { AUTO_BOOKING } from '../../lib/config.ts';
+import { slotKey } from '../../lib/auto-rules.ts';
 // 従来の空き通知カード(予約ボタン付き)。予約直前に対象外になった枠を Pi から通知するのに使う。
-// ボタンの署名と宛先は lib/notify.js が環境変数から読む(BOOKING_BASE_URL は Pi では WORKER_URL と同じ)
+// ボタンの署名と宛先は lib/notify.ts が環境変数から読む(BOOKING_BASE_URL は Pi では WORKER_URL と同じ)
 process.env.BOOKING_BASE_URL ||= process.env.WORKER_URL || process.env.BOOKING_PUBLIC_URL || '';
-const { buildFlexMessages } = require('../../lib/notify.js');
+import { buildFlexMessages } from '../../lib/notify.ts';
 
 const PORT = Number(process.env.PORT || 8080);
 const SECRET = process.env.BOOKING_SIGNING_SECRET || '';

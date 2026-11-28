@@ -4,34 +4,38 @@
 //            → 新しい空きだけLINE通知 → 状態保存
 //
 // 使い方:
-//   node check.js              通常実行(LINE通知あり)
-//   node check.js --dry-run    通知せず内容をコンソール表示のみ
-//   MOCK_SLOTS_FILE=test/mock-slots.json node check.js --dry-run
+//   node check.ts              通常実行(LINE通知あり)
+//   node check.ts --dry-run    通知せず内容をコンソール表示のみ
+//   MOCK_SLOTS_FILE=test/mock-slots.json node check.ts --dry-run
 //                              スクレイピングせずモックデータで動作確認
 //
 // フェーズ3(自動予約)との分担: 新しい空きのうち、自宅 Pi の自動予約が生きていれば
 //   「自動予約の対象(利用日 >= 今日+4 日、除外日以外)」は通知しない(Pi が予約し、結果カードで知らせる)。
 //   Pi が止まっていれば従来どおり全部通知する(受け皿)。除外枠(人が手放した枠)は通知しない。
-//   Pi の生死と除外一覧は Worker の GET /auto/state から取る(lib/auto-client.js)。取れなければ全部通知(安全側)
+//   Pi の生死と除外一覧は Worker の GET /auto/state から取る(lib/auto-client.ts)。取れなければ全部通知(安全側)
 // 予定との突き合わせ(2026-09-27): 通知する枠が残ったら、Worker の GET /auto/plans から A・B の予定(都の予約 + テニスベア)を取り、
-//   時間が重なる枠は通知しない。時間が接する枠は同じ公園のものだけ通知する(自動予約と同じルール。lib/auto-rules.js の filterPlaceConflicts)。
+//   時間が重なる枠は通知しない。時間が接する枠は同じ公園のものだけ通知する(自動予約と同じルール。lib/auto-rules.ts の filterPlaceConflicts)。
 //   予定が取れなければ従来どおり全部通知(安全側)
 // ============================================================
-const fs = require('fs');
-const { scrapeAvailability, createListScraper } = require('./lib/scrape');
-const { filterTargetSlots } = require('./lib/filter');
-const { loadState, diffNewSlots, saveState } = require('./lib/state');
-const { sendLineMessage, formatMessage, warmupBookingServer } = require('./lib/notify');
-const { splitForNotification, filterPlaceConflicts } = require('./lib/auto-rules');
-const { fetchAutoState, fetchPlans } = require('./lib/auto-client');
+import fs from 'node:fs';
+import { scrapeAvailability, createListScraper } from './lib/scrape.ts';
+import { filterTargetSlots } from './lib/filter.ts';
+import { loadState, diffNewSlots, saveState } from './lib/state.ts';
+import { sendLineMessage, formatMessage, warmupBookingServer } from './lib/notify.ts';
+import { splitForNotification, filterPlaceConflicts } from './lib/auto-rules.ts';
+import { fetchAutoState, fetchPlans } from './lib/auto-client.ts';
+import { isArrayOf, isRecord, isSlot, toError } from './lib/guard.ts';
+import type { SlotList } from './lib/types.ts';
 
 const DRY_RUN = process.argv.includes('--dry-run');
 
-(async () => {
+async function main(): Promise<void> {
   // 1. 空き状況を取得
-  let slots;
+  let slots: SlotList;
   if (process.env.MOCK_SLOTS_FILE) {
-    slots = JSON.parse(fs.readFileSync(process.env.MOCK_SLOTS_FILE, 'utf8'));
+    const data: unknown = JSON.parse(fs.readFileSync(process.env.MOCK_SLOTS_FILE, 'utf8'));
+    if (!isArrayOf(data, isSlot)) throw new Error(`${process.env.MOCK_SLOTS_FILE} の形が想定外です(空き枠の配列ではない)`);
+    slots = data;
     console.log(`[mock] ${process.env.MOCK_SLOTS_FILE} から ${slots.length}件読込`);
   } else {
     try {
@@ -44,9 +48,11 @@ const DRY_RUN = process.argv.includes('--dry-run');
       } else {
         slots = await createListScraper()();
         // 一部の公園だけ取れなかった回は使わない(取れなかった公園の枠が「消えた」ことになり、次の回に同じ空きをもう一度通知してしまう)
-        if (slots.failures && slots.failures.length > 0) throw slots.failures[0].error;
+        const failed = slots.failures?.[0];
+        if (failed) throw failed.error;
       }
-    } catch (e) {
+    } catch (err) {
+      const e = toError(err);
       // メンテナンスや一時的な障害の可能性が高いので、静かにスキップ(次回に任せる)。
       // 定期メンテの時間帯の決め打ちはしない(旧システムの公表値「毎月 27 日 12:00〜28 日 8:45」で
       // 2026-09-27 に稼働中のサイトを 21 時間飛ばしたため撤去。新システムに定期メンテの公表は無い)
@@ -94,7 +100,8 @@ const DRY_RUN = process.argv.includes('--dry-run');
       if (sent.status === 'rejected') {
         // 今月の LINE の通数を使い切っているときは、月が替わるまで何度やっても送れない。失敗にせず結果を保存して終える
         // (失敗にすると 3 分おきに同じ空きを送ろうとして、月末まで失敗の記録が並ぶ。自動予約は Pi が別に動いている)
-        if (!sent.reason?.quotaExceeded) throw sent.reason;
+        const reason: unknown = sent.reason;
+        if (!(isRecord(reason) && reason.quotaExceeded)) throw toError(reason);
         console.log(`LINE の今月の通数を使い切っているため通知できませんでした (${toNotify.length}件)。結果は保存して続けます。`);
       } else {
         console.log(`LINE通知を送信しました (${toNotify.length}件)`);
@@ -106,7 +113,9 @@ const DRY_RUN = process.argv.includes('--dry-run');
 
   // 5. 今回の結果を保存(次回の比較用)
   saveState(targets);
-})().catch((e) => {
+}
+
+main().catch((e: unknown) => {
   console.error(e);
   process.exit(1);
 });
