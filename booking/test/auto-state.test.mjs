@@ -71,3 +71,24 @@ test('再起動: queued/running の試行は消し、success/taken などの結�
   assert.equal(s2.attemptStatus('d'), 'taken');
   assert.equal(s2.attemptStatus('e'), 'error');
 });
+
+test('手元の予約一覧(2026-11-30): 保存して読み直せる。その場で書き換えた中身も保存に入る。形が違えば null', () => {
+  const file = tmp();
+  let t = 1_000_000;
+  const s1 = createAutoState({ file, now: () => t });
+  assert.equal(s1.siteList(), null);
+  const list = { at: t, byPerson: { A: [{ date: '2026-12-05', start: '17:00', end: '19:00', park: '1050', facility: '亀戸中央公園' }] } };
+  s1.setSiteList(list);
+  list.byPerson.B = [{ date: '2026-12-06', start: '09:00', end: '11:00', park: null, facility: '', addedAt: t }];
+  s1.save();
+  t += 60 * 60_000; // 1 時間止まっていても(既知の枠は捨てるが)一覧は残す。使うかどうかは auto-runner が取った時刻で決める
+  const s2 = createAutoState({ file, now: () => t });
+  assert.deepEqual(s2.siteList(), list);
+  s2.setSiteList(null);
+  s2.save();
+  assert.equal(createAutoState({ file, now: () => t }).siteList(), null);
+  fs.writeFileSync(file, JSON.stringify({ known: [], siteList: { at: 'x', byPerson: {} } }));
+  assert.equal(createAutoState({ file, now: () => t }).siteList(), null);
+  fs.writeFileSync(file, JSON.stringify({ known: [], siteList: { at: 1, byPerson: { A: [{ date: 1 }, { date: '2026-12-05', start: '17:00', end: '', park: null, facility: '' }] } } }));
+  assert.deepEqual(createAutoState({ file, now: () => t }).siteList()?.byPerson.A.length, 1, '形の違う 1 件は捨てる');
+});

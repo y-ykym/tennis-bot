@@ -12,7 +12,7 @@
 // ============================================================
 import { isArrayOf, isRecord, isSlot, isSlotRef, isUnknownArray, toError } from '../../lib/guard.ts';
 import type { Slot } from '../../lib/types.ts';
-import type { AttemptInfo, AutoStateData, BookingPayload, ExclusionSlot, LineMessage, OwnEntry, SeenInfo } from './types.ts';
+import type { AttemptInfo, AutoStateData, BookingPayload, ExclusionSlot, LineMessage, ListedReservation, OwnEntry, SeenInfo, SiteList } from './types.ts';
 
 export { isArrayOf, isRecord, isUnknownArray, toError };
 
@@ -117,6 +117,25 @@ export function readAutoStateData(parsed: unknown): AutoStateData | null {
     seen: pickRecord(parsed.seen, isSeenInfo),
     updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : null,
   });
+}
+
+// 手元の予約一覧(auto-state.json の siteList。2026-11-30)。形が違えば null(一覧が無いのと同じ = 取り直すまでログインして数える)。形の違う 1 件は捨てる
+function isListedReservation(v: unknown): v is ListedReservation {
+  return (
+    isRecord(v) &&
+    typeof v.date === 'string' &&
+    typeof v.start === 'string' &&
+    typeof v.end === 'string' &&
+    (v.park === null || typeof v.park === 'string') &&
+    typeof v.facility === 'string' &&
+    (v.addedAt === undefined || typeof v.addedAt === 'number')
+  );
+}
+export function readSiteList(v: unknown): SiteList | null {
+  if (!isRecord(v) || typeof v.at !== 'number' || !isRecord(v.byPerson)) return null;
+  const byPerson: Record<string, ListedReservation[]> = {};
+  for (const [person, list] of Object.entries(v.byPerson)) if (isUnknownArray(list)) byPerson[person] = list.filter(isListedReservation);
+  return { at: v.at, byPerson };
 }
 
 // ---- 持ち越しのカード(pending-line.json・pending-morning.json) ----

@@ -298,6 +298,9 @@ export interface AutoStateStore {
   removeOwn: (key: string) => void;
   own: () => OwnEntry[];
   prune: (todayIso?: string) => void;
+  // 手元の予約一覧(auto-runner の siteList)。ファイルにも残し、再起動の後も使えるようにする(2026-11-30)
+  siteList: () => SiteList | null;
+  setSiteList: (list: SiteList | null) => void;
   save: () => void;
   snapshot: () => unknown;
 }

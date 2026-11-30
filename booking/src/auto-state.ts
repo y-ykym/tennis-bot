@@ -8,13 +8,16 @@
 //   seen      : 枠キー → { at, facility, date, time, baseline }。いま見えている枠が初めて見えた時刻(消えたときの記録用。2026-10-11)
 //   own       : 自分(この Pi)が自動予約した枠 [{ key, person, id, date, start, end, park, facility, at }]。
 //               次に予約一覧を見たときに消えていたら「サイトで手放した」とみなして除外枠に登録する
+//   siteList  : 手元の予約一覧 { at, byPerson }(auto-runner が 1 時間ごとに取り直す。2026-11-30)。再起動の後も、取った時刻から
+//               80 分(SITE_LIST_MAX_AGE_MS)までは使う。それまではメモリにだけ持っていて、再起動直後の取り直しが都サイトの遅さで
+//               失敗し続けると一覧が無く、名義を替える乗り換えができずに大島を見送った(2026-11-30 21:42)
 //   updatedAt : 最後に保存した時刻。これが古い(staleMs 超)状態で起動したら「初回起動」と同じ扱い
 //               (いま見えている空きを既知として登録し、まとめて予約しに行かない = 暴走防止)
 // ============================================================
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseJson, readAutoStateData } from './guard.ts';
-import type { AutoStateData, AutoStateStore, OwnEntry, SeenInfo } from './types.ts';
+import { parseJson, readAutoStateData, readSiteList } from './guard.ts';
+import type { AutoStateData, AutoStateStore, OwnEntry, SeenInfo, SiteList } from './types.ts';
 
 const DEFAULT_STALE_MS = 10 * 60 * 1000;
 const ATTEMPT_KEEP_MS = 2 * 24 * 60 * 60 * 1000;
@@ -42,9 +45,12 @@ export function createAutoState({ file, now = Date.now, staleMs = DEFAULT_STALE_
   // (2026-10-25: 予約の実行中に Pi へ反映 → running のまま残り、10/26 17:00 大島小松川を見送り続けた)
   for (const [k, v] of Object.entries(data.attempted)) if (v.status === 'queued' || v.status === 'running') delete data.attempted[k];
   let baselineDone = loadedFresh;
+  // 一覧は auto-runner が中身をその場で書き換えるので、同じ物を持っておき、保存のときにその時点の中身を書く
+  let siteList: SiteList | null = readSiteList(data.siteList);
 
   function save() {
     data.updatedAt = now();
+    data.siteList = siteList ?? undefined;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(data));
@@ -88,6 +94,10 @@ export function createAutoState({ file, now = Date.now, staleMs = DEFAULT_STALE_
       const t = now();
       for (const [k, v] of Object.entries(data.attempted)) if (t - (v.at || 0) > ATTEMPT_KEEP_MS) delete data.attempted[k];
       if (todayIso) data.own = data.own.filter((o) => o.date >= todayIso);
+    },
+    siteList: () => siteList,
+    setSiteList(list: SiteList | null) {
+      siteList = list;
     },
     save,
     // テスト・表示用

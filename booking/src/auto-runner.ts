@@ -326,7 +326,8 @@ export function createAutoRunner({
   };
   // 手元に持っている A・B の都の予約一覧(SITE_LIST_REFRESH_MS ごとに取り直す)。
   // { at(取りに行った時刻), byPerson: { A: [{ date, start, park, addedAt? }], B: [...] } }。addedAt は自動予約の成立で足した分
-  let siteList: SiteList | null = null;
+  // ファイル(auto-state.json)に残っていれば再起動の後も使う。古さの判定(usableSiteList)は取った時刻のまま(2026-11-30)
+  let siteList: SiteList | null = state.siteList();
   let siteListInflight: Promise<boolean> | null = null;
   let siteListNextAt = 0; // 次に取り直す時刻
   const usableSiteList = (): SiteList | null => (siteList && now() - siteList.at <= SITE_LIST_MAX_AGE_MS ? siteList : null);
@@ -404,6 +405,7 @@ export function createAutoRunner({
     if (list.some((r) => r.date === date && r.start === start && String(r.park ?? '') === String(park ?? ''))) return false;
     list.push({ date, start, end: startHHMM(Number(start.slice(0, 2)) + 2) ?? '', park: park ?? null, facility: parkOf(park)?.name || '', addedAt: now() });
     log(`手元の予約一覧に足しました(手動予約の成立): ${person} ${date} ${start} ${parkOf(park)?.name || park}`);
+    state.save();
     return true;
   }
   // 取り直し。照会ループが待たずに呼ぶ(失敗しても予約は従来どおり動く)。戻り値は取れたかどうか
@@ -433,6 +435,7 @@ export function createAutoRunner({
         }
         const before = usableSiteList();
         siteList = { at: startedAt, byPerson };
+        state.setSiteList(siteList);
         applyCancels(); // 取りに行っている間に LINE で取り消された分
         compareSiteList(before, startedAt);
         // 自動予約の控え(state.own)のうち、サイトに無くなった枠を外して除外枠へ(LINE やサイトで取り消した分。2026-11-26)。
@@ -440,6 +443,7 @@ export function createAutoRunner({
         for (const person of new Set(state.own().map((o) => o.person).filter((p): p is string => !!p))) {
           await detectReleased(person, byPerson[person] || [], jstTodayIso(now()), { bookedBefore: startedAt });
         }
+        state.save(); // 再起動しても使えるように、取れたらすぐ残す
         log(`手元の予約一覧を更新: ${Object.keys(byPerson).toSorted().map((k) => `${k} ${byPerson[k]?.length} 件`).join('・') || '予約なし'}(次は ${Math.round(SITE_LIST_REFRESH_MS / 60000)} 分後。既に予約のある日はログインせずに見送る)`);
         return true;
       } catch (e) {

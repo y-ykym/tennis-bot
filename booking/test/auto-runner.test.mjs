@@ -22,7 +22,7 @@ const slot = (facility, date, time, count = 1) => ({ facility, date, time, count
 const tmpFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ar-')), 'auto-state.json');
 const flush = () => new Promise((r) => setTimeout(r, 20));
 
-function harness({ mode = 'on', slots = [], exclusions = { dates: [], slots: [] }, book, reservations = {}, creds = { A: true, B: true }, heartbeatFails = false, start = T0, workerOverride = null, eventsFile = null, skipListCheck = undefined, afterListFails = false, crossUpgrade = undefined } = {}) {
+function harness({ mode = 'on', slots = [], exclusions = { dates: [], slots: [] }, book, reservations = {}, creds = { A: true, B: true }, heartbeatFails = false, start = T0, workerOverride = null, eventsFile = null, skipListCheck = undefined, afterListFails = false, crossUpgrade = undefined, stateFile = null } = {}) {
   let t = start;
   const logs = [];
   const notified = [];
@@ -32,7 +32,7 @@ function harness({ mode = 'on', slots = [], exclusions = { dates: [], slots: [] 
   const dropped = [];
   const bookings = [];
   const bookOpts = [];
-  const state = createAutoState({ file: tmpFile(), now: () => t });
+  const state = createAutoState({ file: stateFile || tmpFile(), now: () => t });
   const queue = createBookingQueue();
   let current = slots;
   const workerRef = Object.assign(workerOverride || {}, {
@@ -1864,13 +1864,14 @@ const allTexts = (node, out = []) => {
   return out;
 };
 // 9/27(日)17:00 に亀戸(優先順 4)の予約がある状態から始める
-function upgradeHarness({ cancel, tennisbear, skipListCheck, reservations, crossUpgrade, creds } = {}) {
+function upgradeHarness({ cancel, tennisbear, skipListCheck, reservations, crossUpgrade, creds, stateFile } = {}) {
   const cancels = [];
   const res = reservations || { A: [{ id: 'K1', date: '2026-09-27', start: '17:00', end: '19:00', facility: '亀戸中央公園' }] };
   const h = harness({
     reservations: res,
     skipListCheck,
     crossUpgrade,
+    stateFile,
     ...(creds ? { creds } : {}),
     workerOverride: {
       plans: async () => ({ plans: ['A', 'B'].flatMap((p) => (res[p] || []).map((r) => sitePlan(p, r.date, r.start, { 亀戸中央公園: '1050', 大島小松川公園: '1160', 猿江恩賜公園: '1040', 木場公園: '1060' }[r.facility]))), failed: [] }),
@@ -2115,6 +2116,29 @@ test('上限前の乗り換え(2026-11-30): ぶつかる予約が 1 件でも上
     await flush();
     assert.deepEqual(h2.bookings, [], h2.logs.join('\n'));
     assert.deepEqual(h2.cancels, []);
+  });
+});
+
+test('手元の予約一覧はファイルにも残す(2026-11-30): 再起動の直後に取り直しが失敗しても、残した一覧で名義を替えた乗り換えができる', async () => {
+  await withHolidayMax(2, async () => {
+    const stateFile = tmpFile();
+    const h1 = upgradeHarness({ stateFile });
+    await h1.runner.tick();
+    await flush();
+    h1.state.save();
+    assert.ok(h1.runner.siteList(), '1 回目の起動で一覧が取れている');
+    // 作り直し: 同じ記録ファイルで起動し直す。都サイトが遅く、B の一覧が取れない(2026-11-30 21:33〜)
+    const h2 = upgradeHarness({ stateFile });
+    h2.workerRef.plans = async () => ({ plans: [], failed: ['まきたそ(都の予約)'] });
+    assert.deepEqual(h2.runner.siteList()?.byPerson.A.map((r) => `${r.date} ${r.start} ${r.park}`), ['2026-09-27 17:00 1050'], '残した一覧を読んでいる');
+    await h2.runner.tick();
+    await flush();
+    h2.advance(60_000);
+    h2.setSlots([slot('大島小松川公園', '2026-09-27', '17:00-19:00')]);
+    await h2.runner.tick();
+    await flush();
+    assert.deepEqual(h2.bookings, ['2026-09-27 1160 17 B'], h2.logs.join('\n'));
+    assert.deepEqual(h2.cancels.map((x) => `${x.person} ${x.start} ${x.park}`), ['A 17:00 1050']);
   });
 });
 
