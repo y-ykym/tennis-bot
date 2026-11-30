@@ -308,11 +308,7 @@ function pickUpgradeVictim<R extends Plan>(
     if (!rPark || !t || rPark.priority <= cPark.priority) continue;
     const overlaps = t[0] < cEnd && cStart < t[1];
     if (sameTime ? !overlaps : overlaps) continue;
-    const held = (protectedPlans || []).some((p) => {
-      const q = p && p.date === r.date ? span(p) : null;
-      return q && q[0] < t[1] && t[0] < q[1];
-    });
-    if (held) continue;
+    if (overlapsAny(r, protectedPlans, defaultMinutes)) continue;
     options.push({ r, priority: rPark.priority, rank: hourRank(r) });
   }
   options.sort((a, b) => b.priority - a.priority || b.rank - a.rank);
@@ -320,6 +316,43 @@ function pickUpgradeVictim<R extends Plan>(
     if (!findPlaceConflict(candidate, sameDay.filter((r) => r !== o.r))) return o.r;
   }
   return null;
+}
+
+// 上限前の乗り換え(2026-11-30 本人指示): 候補 candidate とぶつかる(時間が重なる・接していて別の公園。findPlaceConflict と同じ決まり)
+// その日の予約を全部選ぶ。候補を先に予約してから、選んだ予約を全部取り消す(件数が減ってもよい。時間のずれは問わない)。
+//   戻り値: ぶつかる予約の配列(無ければ [])。1 件でも取り消せない予約がぶつかるなら null(乗り換えない)
+//   取り消せない予約: 公園が候補と同じか上位・公園が分からない・テニスベアの予定(protectedPlans)と時間が重なる
+// 予約する名義(時間が重なる予約と同じ名義では都のサイトが断る)は呼び出し側が決める
+function pickConflictVictims<R extends Plan>(
+  candidate: SlotRef,
+  reservations: R[] | null | undefined,
+  { protectedPlans = [], defaultMinutes = AUTO_BOOKING.DEFAULT_EVENT_MINUTES }: { protectedPlans?: Plan[]; defaultMinutes?: number } = {}
+): R[] | null {
+  const cPark = parkOf(candidate.park ?? candidate.facility);
+  if (!cPark) return null;
+  const victims: R[] = [];
+  for (const r of (reservations || []).filter((x) => x && x.date === candidate.date)) {
+    if (!findPlaceConflict(candidate, [r], { defaultMinutes })) continue;
+    const rPark = parkOf(r.park ?? r.facility);
+    if (!rPark || rPark.priority <= cPark.priority) return null;
+    if (overlapsAny(r, protectedPlans, defaultMinutes)) return null;
+    victims.push(r);
+  }
+  return victims;
+}
+
+// 予定 plan が others のどれかと時間が重なるか(同じ日だけ見る)
+function overlapsAny(plan: Plan, others: Plan[] | null | undefined, defaultMinutes: number): boolean {
+  const span = (p: Plan): [number, number] | null => {
+    const s = minutesOf(p.start);
+    return s == null ? null : [s, minutesOf(p.end) ?? s + defaultMinutes];
+  };
+  const t = span(plan);
+  if (!t) return false;
+  return (others || []).some((p) => {
+    const q = p && p.date === plan.date ? span(p) : null;
+    return !!q && q[0] < t[1] && t[0] < q[1];
+  });
 }
 
 // Actions 側(2026-09-27): 通知する枠を A・B の予定と突き合わせ、時間が重なる枠と「接していて別の公園」の枠を落とす。
@@ -358,5 +391,6 @@ export {
   splitForNotification,
   findPlaceConflict,
   pickUpgradeVictim,
+  pickConflictVictims,
   filterPlaceConflicts,
 };

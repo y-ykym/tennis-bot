@@ -37,6 +37,11 @@
 //   名義を替えた乗り換え(2026-11-26 本人指示): 候補がいまの予約と同じ時間だと、都のサイトが同じ人の同じ時間の 2 件目を断るので上の乗り換えができない。
 //     そのときは、もう一人の名義(土日祝なら B)で候補を先に予約してから、元の名義の同じ時間の低い方の予約を取り消す。
 //     もう一人の名義でその日に取った予約(crossOwnOn)も、その日の件数・場所の判定に数える(合わせて上限まで)。AUTO_UPGRADE_CROSS=0 で止める
+//   上限前の乗り換え(2026-11-30 本人指示): 上限に届いていなくても、候補とぶつかる(時間が重なる・接していて別の公園)予約が全部下位の公園なら、
+//     見送らずに候補を先に予約してから、ぶつかる予約を全部取り消す(2 件でも。時間のずれは問わない。lib/auto-rules.ts の pickConflictVictims)。
+//     1 件でも上位・同じ公園・テニスベアの予定と重なる予約がぶつかれば従来どおり見送り 'conflict'。時間が重なる予約と同じ名義では
+//     都のサイトが断るので、そのときは上の「名義を替えた乗り換え」と同じくもう一人の名義で取る。取り消しても上限を超えるなら、
+//     上の乗り換えと同じ選び方でもう 1 件取り消す(planSwap)
 //
 //   mode: 'on'     予約まで行う(heartbeat の active=true → Actions は対象期間の枠を通知しない)
 //         'dry-run' 照会と振り分けだけ行い、予約するはずの枠をログに出す(active=false → Actions は従来どおり全部通知)
@@ -66,7 +71,7 @@ import { AUTO_BOOKING, PARKS } from '../../lib/config.ts';
 import { scrapeAvailability, createPersistentScraper, createListScraper } from '../../lib/scrape.ts';
 import { isTargetSlot } from '../../lib/filter.ts';
 import { jstTodayIso, jstEndOfDaySec, jstHHMM, daysBetween } from '../../lib/date.ts';
-import { slotKey, parkOf, planAutoBooking, classifySlot, isFreeCancelLastDay, isPenaltyPeriod, startHHMM, findPlaceConflict, maxPerDayFor, pickUpgradeVictim, personFor } from '../../lib/auto-rules.ts';
+import { slotKey, parkOf, planAutoBooking, classifySlot, isFreeCancelLastDay, isPenaltyPeriod, startHHMM, findPlaceConflict, maxPerDayFor, pickUpgradeVictim, pickConflictVictims, personFor } from '../../lib/auto-rules.ts';
 import { errorMessage, isArrayOf, isExclusionSlot, isSlotArray, isString, isUnknownArray, parseJson, prop, str, toError } from './guard.ts';
 import type { CancelResponse, Person, PollScheduleRow, SiteError, Slot, SlotList, SlotRef } from '../../lib/types.ts';
 import type {
@@ -770,27 +775,29 @@ export function createAutoRunner({
     const allowed = !!again.allowed;
     if (allowed) log(`追加枠なので 1 日の上限・場所の判定は掛けません: ${describe(c)}`);
     const maxDay = maxPerDayFor(c.date); // 平日 1 件・土日祝 2 件(2026-11-21)
-    // 乗り換え: 手元の予約一覧でその日が上限まで埋まっていても、候補より優先順の低い公園の予約(時間が重ならないもの)があれば、
-    // 候補を先に予約してからその予約を取り消す。victim = 取り消す予約(無ければ従来どおり上限で見送り)
+    // 乗り換え: 手元の予約一覧で、その日が上限まで埋まっている・候補とぶつかる予約がある、のどちらでも、取り消せる下位の公園の予約があれば
+    // 候補を先に予約してからその予約を取り消す。victims = 取り消す予約(無ければ従来どおり上限・ぶつかりで見送り)
     const local = usableSiteList();
     // もう一人の名義で取ったその日の予約(名義を替えた乗り換えの分)も、件数・場所の判定に数える(2026-11-26)
     const crossDay = allowed ? [] : crossOwnOn(c.date);
     const mineLocal: DayReservation[] = local ? [...(local.byPerson[c.person] || []).filter((r) => r.date === c.date).map((r) => ({ ...r, person: c.person })), ...crossDay] : [];
-    let victim: DayReservation | null = !allowed && mineLocal.length >= maxDay ? await findVictim(c, mineLocal) : null;
-    // 名義を替えた乗り換え: 時間が違う枠での乗り換えができず、同じ時間の低い方の予約があれば、もう一人の名義で取る(手元の一覧が使えるときだけ)
+    let victims: DayReservation[] = [];
+    // 名義を替えた乗り換え: 時間が重なる予約と同じ名義では取れないので、もう一人の名義で取る(手元の一覧が使えるときだけ)
     let crossFrom: Person | null = null;
-    if (!allowed && !victim && local && mineLocal.length >= maxDay) {
-      const cross = await findCrossVictim(c, mineLocal, local);
-      if (cross) {
-        victim = cross.victim;
+    const swap0 = !allowed && local ? await planSwap(c, mineLocal, maxDay, local) : null;
+    if (swap0) {
+      victims = swap0.victims;
+      if (swap0.cross) {
         crossFrom = c.person;
-        c = { ...c, person: cross.person };
-        creds = cross.creds;
-        log(`乗り換えの候補(名義を替える): ${describe(c)} を ${cross.person} の名義で予約できたら ${victim.person} の ${victim.start} ${parkOf(victim.park ?? victim.facility)?.name} を取り消します(同じ時間のため。手元の予約一覧で判定)`);
+        c = { ...c, person: swap0.cross.person };
+        creds = swap0.cross.creds;
+        log(`乗り換えの候補(名義を替える): ${describe(c)} を ${swap0.cross.person} の名義で予約できたら ${victimNames(victims, crossFrom)} を取り消します(時間が重なるため。手元の予約一覧で判定)`);
+      } else {
+        log(`乗り換えの候補: ${describe(c)} を予約できたら ${victimNames(victims, c.person)} を取り消します(手元の予約一覧で判定)`);
       }
     }
-    if (victim && !crossFrom) log(`乗り換えの候補: ${describe(c)} を予約できたら ${victim.start} ${parkOf(victim.park ?? victim.facility)?.name} を取り消します(手元の予約一覧で判定)`);
-    const remaining = allowed || victim ? null : remainingFor(c.date);
+    const isVictim = (r: DayReservation): boolean => victims.includes(r);
+    const remaining = allowed || victims.length ? null : remainingFor(c.date);
     if (remaining != null && remaining <= 0) {
       log(`見送り: ${describe(c)} (${c.date} は既に ${maxDay} 件あるため。ログインせず)`);
       attempt(c, 'capped', `${c.date} は既に ${maxDay} 件あるため`);
@@ -798,7 +805,7 @@ export function createAutoRunner({
       return { status: 'capped' };
     }
     // 手元の予約一覧(1 時間ごとに取り直し)でその日が上限なら、ログインせずに見送る(2026-11-19)
-    const listedMain = allowed || victim ? null : listedCount(c.person, c.date);
+    const listedMain = allowed || victims.length ? null : listedCount(c.person, c.date);
     const listed = listedMain == null ? null : listedMain + crossDay.length;
     if (listed != null && listed >= maxDay) {
       log(`見送り: ${describe(c)} (${c.date} は既に ${listed} 件の予約があるため。手元の予約一覧(${Math.round((now() - (siteList?.at ?? 0)) / 60000)} 分前)で判定。ログインせず)`);
@@ -829,7 +836,7 @@ export function createAutoRunner({
     // (上限 1 件のうちは上の件数の判定が先に当たる。追加枠は時間が重なる予約だけ見る)。成立の後に一覧を見て答え合わせをする(下の reservationsAfter)
     const skipList = skipListCheck && !!local;
     if (skipList && local) {
-      const mine = [...mineLocal.filter((r) => r !== victim), ...(crossFrom ? crossPeerDay(c, local, mineLocal) : [])]; // 乗り換えで取り消す予約とは、接していてもよい
+      const mine = [...mineLocal.filter((r) => !isVictim(r)), ...(crossFrom ? crossPeerDay(c, local, mineLocal) : [])]; // 乗り換えで取り消す予約とは、ぶつかってもよい
       const conflict = findPlaceConflict(c, mine, { overlapOnly: allowed });
       if (conflict) {
         log(`見送り: ${describe(c)} (${conflict.reason}。手元の予約一覧(${Math.round((now() - local.at) / 60000)} 分前)で判定。ログインせず)`);
@@ -847,7 +854,7 @@ export function createAutoRunner({
       if (crossFrom) {
         // 名義を替えた乗り換え: 見ているのはもう一人の名義の一覧。取り消す予約は手元の一覧で選んだまま。
         // 重なり・接する別の公園は、この一覧と元の名義の残りの予約の両方で見る
-        const conflict = findPlaceConflict(c, [...sameDay, ...mineLocal.filter((r) => r !== victim)]);
+        const conflict = findPlaceConflict(c, [...sameDay, ...mineLocal.filter((r) => !isVictim(r))]);
         if (conflict) return { status: 'conflict', message: conflict.reason };
         return null;
       }
@@ -855,17 +862,19 @@ export function createAutoRunner({
       listCount = count;
       // 乗り換えで取り消す予約は、サイトの本物の一覧で選び直す(予約番号も付く)
       const dayAll: DayReservation[] = [...sameDay.map((r) => ({ ...r, person: c.person })), ...crossDay];
-      victim = !allowed && count >= maxDay ? await findVictim(c, dayAll) : null;
-      if (!allowed && count >= maxDay && !victim) {
+      // (この名義のまま取れる乗り換えだけ。名義を替える必要があれば乗り換えずに下の判定で見送る)
+      const swap = allowed ? null : await planSwap(c, dayAll, maxDay, null);
+      victims = swap ? swap.victims : [];
+      if (!allowed && count >= maxDay && !victims.length) {
         return { status: 'capped', message: `${c.date} は既に ${count} 件の予約があるため見送りました(手動分を含む)` };
       }
-      // 隣接の判定(その 2): 都の予約一覧。時間が重なる予約・隣の時間帯の別の公園の予約があれば見送る(上限が 1 件のうちは通常ここに来ないが、上限を戻したときのため)。
+      // 隣接の判定(その 2): 都の予約一覧。時間が重なる予約・隣の時間帯の別の公園の予約があれば見送る(乗り換えで取り消す予約は除く)。
       // 追加枠は時間が重なる予約だけ見る
-      const conflict = findPlaceConflict(c, dayAll.filter((r) => r !== victim), { overlapOnly: allowed });
+      const conflict = findPlaceConflict(c, dayAll.filter((r) => !isVictim(r)), { overlapOnly: allowed });
       if (conflict) return { status: 'conflict', message: conflict.reason };
       return null;
     };
-    log(`自動予約 開始: ${describe(c)} 予約者=${creds.label}(${c.person})${victim ? (crossFrom ? ` [乗り換え・${crossFrom} の予約を取消]` : ' [乗り換え]') : ''}${skipList ? ` [予約前の一覧は省く。手元の一覧 ${Math.round((now() - (local?.at ?? 0)) / 60000)} 分前]` : ''}`);
+    log(`自動予約 開始: ${describe(c)} 予約者=${creds.label}(${c.person})${victims.length ? (crossFrom ? ` [乗り換え・${crossFrom} の予約を取消]` : ` [乗り換え・${victims.length} 件取消]`) : ''}${skipList ? ` [予約前の一覧は省く。手元の一覧 ${Math.round((now() - (local?.at ?? 0)) / 60000)} 分前]` : ''}`);
     // stillVacant: 直近の照会にこの枠がまだあるか(server.ts が、やり直しの前に見る。消えていればやり直さず taken。2026-11-01)
     const stillVacant = () => lastTargets.some((s) => slotKey(s) === key);
     const bookOnce = async (): Promise<ReserveResult> => {
@@ -902,9 +911,10 @@ export function createAutoRunner({
       if (!crossFrom) listCount = Math.max(sameDay.length - 1, 0) + crossDay.length; // 今回の 1 件を除いた、予約の前の件数に当たる数
       // 乗り換えのときは、取り消す予約をサイトの本物の一覧の行に置き換える(予約番号が付く)。取り消す前なので 1 件多いのが正しい
       // (名義を替えたときは、この一覧はもう一人の名義のものなので置き換えない)
-      const sameAsVictim = (r: Reservation): boolean => !!victim && !crossFrom && r.start === victim.start && parkOf(r.facility)?.code === parkOf(victim.park ?? victim.facility)?.code;
-      if (victim && !crossFrom) victim = { ...(sameDay.find(sameAsVictim) || victim), person: victim.person ?? null };
-      if (!allowed && !crossFrom && sameDay.length + crossDay.length > maxDay + (victim ? 1 : 0)) {
+      const rowOf = (v: DayReservation) => (r: Reservation): boolean => (v.person ?? c.person) === c.person && r.start === v.start && parkOf(r.facility)?.code === parkOf(v.park ?? v.facility)?.code;
+      const sameAsVictim = (r: Reservation): boolean => !crossFrom && victims.some((v) => rowOf(v)(r));
+      if (!crossFrom) victims = victims.map((v) => ({ ...(sameDay.find(rowOf(v)) || v), person: v.person ?? null }));
+      if (!allowed && !crossFrom && sameDay.length + crossDay.length > maxDay + victims.length) {
         const others = sameDay.filter((r) => !(r.start === startHHMM(c.startHour) && parkOf(r.facility)?.code === c.park) && !sameAsVictim(r));
         doubled = others.length ? others : sameDay;
         log(`⚠ 二重予約: ${c.date} に ${sameDay.length} 件の予約があります(手元の予約一覧に無かった予約: ${doubled.map((r) => `${r.start} ${r.facility}`).join(' / ')})。どちらかを取り消してください`);
@@ -944,13 +954,18 @@ export function createAutoRunner({
         (siteList.byPerson[c.person] ||= []).push({ date: c.date, start, end, park: c.park, facility: park?.name || '', addedAt: now() });
       }
       await dropAllowedSlotsAt(c.date);
-      // 乗り換え: 予約が取れたので、優先順の低い方の予約を取り消す(カレンダーの同期より先に)
-      const swap = victim ? await cancelVictim(c, victim, { cross: !!crossFrom }) : null;
+      // 乗り換え: 予約が取れたので、優先順の低い方の予約を取り消す(カレンダーの同期より先に)。2 件あれば順に
+      // 件数の記憶: 名義を替えたときは 1 件目は「1 件取って 1 件消した」ので数えない
+      const swaps: { ok: boolean; name: string; owner: Person | null }[] = [];
+      for (const [i, v] of victims.entries()) {
+        const owner = v.person || c.person;
+        swaps.push({ ...(await cancelVictim(c, v, { cross: !!crossFrom, adjust: !(crossFrom && i === 0) })), owner: owner === 'A' || owner === 'B' ? owner : null });
+      }
       // フェーズ11: その人の Google カレンダーの同期を Worker に頼む(待たない。配線が無ければ何もしない)。名義を替えた乗り換えは取り消した側も
       if (typeof worker.calendarSync === 'function') {
         try {
           worker.calendarSync(c.person);
-          if (crossFrom && swap?.ok) worker.calendarSync(crossFrom);
+          for (const p of new Set(swaps.flatMap((x) => (x.ok && x.owner && x.owner !== c.person ? [x.owner] : [])))) worker.calendarSync(p);
         } catch (e) {
           log(`カレンダー同期の依頼に失敗(毎時の同期で載ります): ${errorMessage(e)}`);
         }
@@ -976,9 +991,10 @@ export function createAutoRunner({
       // ペナルティ期間の枠(「せってい」の追加枠)の成功カードには、取消にペナルティが付く旨を添える(2026-10-15。10-25 に枠単位へ)
       const penalty = isPenaltyPeriod(c.date, today);
       const doubleBooked = doubled ? doubled.map((r) => `${r.start} ${r.facility}`).join('・') : null;
-      await notify(buildResultFlex({ slot: bookingSlot(c), ...result }, creds.label, { auto: true, cancelData, penalty, doubleBooked, ...(swap ? (swap.ok ? { swapped: swap.name } : { swapFailed: swap.name }) : {}) }), '自動予約の成立カード');
+      const names = (done: boolean): string | null => swaps.filter((x) => x.ok === done).map((x) => x.name).join('・') || null;
+      await notify(buildResultFlex({ slot: bookingSlot(c), ...result }, creds.label, { auto: true, cancelData, penalty, doubleBooked, swapped: names(true), swapFailed: names(false) }), '自動予約の成立カード');
       // 記録: 結果が出てから成立カードを送り終えるまで(乗り換えの取消・署名などの後片付け込み)
-      event('notified', { key, ms: now() - resultAt, ...(swap ? { swapped: !!swap.ok } : {}) });
+      event('notified', { key, ms: now() - resultAt, ...(swaps.length ? { swapped: swaps.every((x) => x.ok) } : {}) });
     } else if (!SILENT_STATUSES.has(result.status)) {
       await notify(buildResultFlex({ slot: bookingSlot(c), ...result, facility: result.facility || parkOf(c.park)?.name || c.facility }, creds.label, { auto: true }), '自動予約の結果カード');
     } else if (result.status === 'taken' || result.status === 'duplicate' || result.status === 'error') {
@@ -988,11 +1004,23 @@ export function createAutoRunner({
     return result;
   }
 
-  // 乗り換えで取り消す予約を選ぶ(無ければ null)。A・B のテニスベアの予定と時間が重なる予約は取り消さない
-  // (そのコートでイベントを主催・参加している)。テニスベアの予定が取れなければ乗り換えない(安全側)
-  async function findVictim(c: Candidate, sameDay: DayReservation[]): Promise<DayReservation | null> {
+  // 乗り換えで取り消す予約を選ぶ(無ければ null)。day = その日の予約(元の名義の分 + 名義を替えて取った分。person 付き)
+  //   1) 候補とぶつかる予約(時間が重なる・接していて別の公園)は全部取り消す。1 件でも取り消せなければ乗り換えない(pickConflictVictims。2026-11-30)
+  //   2) それでも上限を超えるなら、時間が重ならない下位の予約をもう 1 件取り消す(pickUpgradeVictim。2026-11-22)
+  // A・B のテニスベアの予定と時間が重なる予約は取り消さない(そのコートでイベントを主催・参加している)。テニスベアの予定が取れなければ乗り換えない(安全側)。
+  // 取り消す予約に候補と時間が重なる元の名義の予約があると、都のサイトが同じ名義の 2 件目を断るので、もう一人の名義で取る(cross。2026-11-26)。
+  // それには手元の一覧 local が要る(予約直前のサイトの一覧で選び直すときは null を渡し、名義を替える乗り換えは選ばない)
+  async function planSwap(c: Candidate, day: DayReservation[], maxDay: number, local: SiteList | null): Promise<{ victims: DayReservation[]; cross: { person: Person; creds: LabeledCredentials } | null } | null> {
     if (!upgrade || typeof worker.cancel !== 'function') return null;
-    if (!pickUpgradeVictim(c, sameDay)) return null; // テニスベアを見る前に、対象になりうる予約があるかだけ先に見る
+    const pick = (protectedPlans: TennisbearCache['events']): DayReservation[] | null => {
+      const hit = pickConflictVictims(c, day, { protectedPlans });
+      if (!hit) return null;
+      const rest = day.filter((r) => !hit.includes(r));
+      if (rest.length + 1 <= maxDay) return hit.length ? hit : null;
+      const extra = pickUpgradeVictim(c, rest, { protectedPlans });
+      return extra ? [...hit, extra] : null;
+    };
+    if (!pick([])) return null; // テニスベアを見る前に、対象になりうる予約があるかだけ先に見る
     const events: TennisbearCache['events'] = [];
     for (const person of ['A', 'B'] as const) {
       const tb = await tennisbearPlansFor(person);
@@ -1002,40 +1030,28 @@ export function createAutoRunner({
       }
       events.push(...tb.events);
     }
-    return pickUpgradeVictim(c, sameDay, { protectedPlans: events });
-  }
-
-  // 名義を替えた乗り換え(2026-11-26): 候補と同じ時間の、優先順の低い予約を選び、もう一人の名義で取れるか確かめる。
-  // 戻り値 { victim, person(予約する名義), creds } または null。もう一人の名義は、利用者情報があり・ログイン拒否で止めておらず・
-  // その日の予約(手元の一覧)と候補が重ならない・接する別の公園にならないこと
-  async function findCrossVictim(c: Candidate, sameDay: DayReservation[], local: SiteList): Promise<{ victim: DayReservation; person: Person; creds: LabeledCredentials } | null> {
-    if (!upgrade || !crossUpgrade || typeof worker.cancel !== 'function') return null;
+    const victims = pick(events);
+    if (!victims) return null;
+    // 候補と時間が重なる予約の名義では取れない
+    const overlapOwner = (p: Person): boolean => victims.some((v) => (v.person || c.person) === p && findPlaceConflict(c, [v], { overlapOnly: true }));
+    if (!overlapOwner(c.person)) return { victims, cross: null };
     const other = c.person === 'A' ? 'B' : 'A';
-    // 取り消せるのは元の名義の予約だけ(もう一人の名義の同じ時間の予約があれば、その名義では取れない)
-    const own = sameDay.filter((r) => r.person !== other);
-    if (!pickUpgradeVictim(c, own, { sameTime: true })) return null;
+    if (!crossUpgrade || !local || overlapOwner(other)) return null;
     const creds = credentialsFor(other);
     if (!creds) return null;
     const failedAt = authFailedAt.get(other);
     if (failedAt != null && now() - failedAt < AUTH_PAUSE_MS) return null;
-    const events: TennisbearCache['events'] = [];
-    for (const person of ['A', 'B'] as const) {
-      const tb = await tennisbearPlansFor(person);
-      if (!tb) {
-        log(`乗り換え(名義を替える)は見送り: ${describe(c)} (${person} のテニスベアの予定が取れず、取り消してよい予約か判定できないため)`);
-        return null;
-      }
-      events.push(...tb.events);
-    }
-    const victim = pickUpgradeVictim(c, own, { protectedPlans: events, sameTime: true });
-    if (!victim) return null;
-    const peer = crossPeerDay({ ...c, person: other }, local, sameDay);
-    const conflict = findPlaceConflict(c, [...peer, ...sameDay.filter((r) => r !== victim)]);
+    const peer = crossPeerDay({ ...c, person: other }, local, day);
+    const conflict = findPlaceConflict(c, [...peer, ...day.filter((r) => !victims.includes(r))]);
     if (conflict) {
       log(`乗り換え(名義を替える)は見送り: ${describe(c)} (${other} の名義では ${conflict.reason})`);
       return null;
     }
-    return { victim, person: other, creds };
+    return { victims, cross: { person: other, creds } };
+  }
+  // ログ用: 取り消す予約の一覧("A の 17:00 亀戸中央公園・19:00 木場公園")
+  function victimNames(victims: DayReservation[], person: Person): string {
+    return victims.map((v) => `${(v.person || person) !== person ? `${v.person} の ` : ''}${v.start} ${parkOf(v.park ?? v.facility)?.name ?? ''}`.trim()).join('・');
   }
   // 名義を替えた乗り換えで予約する名義(c.person)の、その日の予約のうち、sameDay(元の名義の分 + 名義を替えて取った分)に無いもの
   function crossPeerDay(c: Candidate, local: SiteList, sameDay: DayReservation[]): DayReservation[] {
@@ -1048,7 +1064,8 @@ export function createAutoRunner({
   // 乗り換えの後半: 上位の公園を予約できた後、優先順の低い予約 victim を Worker に頼んで取り消す。戻り値 { ok, name }。
   // 通信の失敗(Worker に届かない・応答が来ない)は 1 回だけやり直す(1 回目で取り消せていれば 2 回目は「一覧に無い」= 済み)。
   // 取り消せなければ予約が 1 件多いままなので、成立カードとログで知らせる(人が「よやく」から取り消す)
-  async function cancelVictim(c: Candidate, victim: DayReservation, { cross = false }: { cross?: boolean } = {}): Promise<{ ok: boolean; name: string }> {
+  // adjust = 取り消せたらその日の残り件数の記憶を 1 増やす(名義を替えた乗り換えの 1 件目は「1 件取って 1 件消した」ので増やさない)
+  async function cancelVictim(c: Candidate, victim: DayReservation, { cross = false, adjust = !cross }: { cross?: boolean; adjust?: boolean } = {}): Promise<{ ok: boolean; name: string }> {
     const owner = victim.person || c.person; // 取り消す予約の名義(名義を替えた乗り換えでは、予約した c.person と違う)
     const vPark = parkOf(victim.park ?? victim.facility);
     const vDate = victim.date;
@@ -1069,7 +1086,7 @@ export function createAutoRunner({
     let res: CancelResponse | null | undefined = null;
     for (let n = 1; n <= 2 && !res; n++) {
       try {
-        if (!worker.cancel) throw new TypeError('worker.cancel is not a function'); // findVictim が確かめているので、ここには来ない
+        if (!worker.cancel) throw new TypeError('worker.cancel is not a function'); // planSwap が確かめているので、ここには来ない
         res = await worker.cancel(target);
       } catch (e) {
         log(`  乗り換えの取消を Worker に頼めませんでした(${n}/2 回目): ${errorMessage(e)}`);
@@ -1083,7 +1100,7 @@ export function createAutoRunner({
     state.removeOwn(vKey);
     if (exclusions && !exclusions.slots.some((x) => slotKey(x) === vKey)) exclusions.slots.push({ park: vPark.code, date: vDate, start: vStart, end, facility: vPark.name, reason: 'cancel', at: now() });
     const mem = dayRemaining.get(c.date);
-    if (mem && !cross) dayRemaining.set(c.date, { remaining: mem.remaining + 1, at: mem.at }); // 名義を替えたときは 1 件取って 1 件消したので件数は同じ
+    if (mem && adjust) dayRemaining.set(c.date, { remaining: mem.remaining + 1, at: mem.at });
     log(`乗り換え完了: ${victim.date} ${name} を取り消しました(${describe(c)} を予約済み)${res.status === 'not_found' ? '。予約一覧には既にありませんでした' : ''}`);
     event('upgraded', { key: c.key, victim: vKey, person: owner, ...(cross ? { booked: c.person, cross: true } : {}) });
     return { ok: true, name };

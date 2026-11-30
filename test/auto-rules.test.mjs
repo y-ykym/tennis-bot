@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   slotKey, isPenaltyPeriod, isFreeCancelLastDay, isPastLastDayDeadline, personFor, classifySlot, sortCandidates, planAutoBooking, splitForNotification, maxPerDayFor,
-  findPlaceConflict, filterPlaceConflicts, pickUpgradeVictim,
+  findPlaceConflict, filterPlaceConflicts, pickUpgradeVictim, pickConflictVictims,
 } from '../lib/auto-rules.ts';
 import { AUTO_BOOKING } from '../lib/config.ts';
 import { jstEndOfDaySec, daysBetween, addDaysIso, jstTodayIso } from '../lib/date.ts';
@@ -321,4 +321,24 @@ test('乗り換えで取り消す予約の選び方(2026-11-22): 優先順の低
   // 残りの予約(猿江 11:00-13:00)が候補(大島 13:00)に接して別の公園 → 亀戸を取り消しても成り立たないので、猿江の方を取り消す
   const sarue11 = { date: D, start: '11:00', end: '13:00', park: '1040' };
   assert.equal(pickUpgradeVictim(cand, [sarue11, kameido17]), sarue11);
+});
+
+test('上限前の乗り換え(2026-11-30): pickConflictVictims は候補とぶつかる下位の予約を全部選ぶ。1 件でも取り消せなければ null', () => {
+  const D = '2026-09-27';
+  const cand = { park: '1160', date: D, startHour: 17 }; // 大島 17:00-19:00
+  const kameido15 = { date: D, start: '15:00', end: '17:00', park: '1050' }; // 直前・別の公園
+  const kiba19 = { date: D, start: '19:00', end: '21:00', park: '1060' }; // 直後・別の公園
+  const sarue17 = { date: D, start: '17:00', end: '19:00', park: '1040' }; // 同じ時間
+  const kameido9 = { date: D, start: '09:00', end: '11:00', park: '1050' }; // 離れている
+  assert.deepEqual(pickConflictVictims(cand, []), [], 'ぶつかる予約なし');
+  assert.deepEqual(pickConflictVictims(cand, [kameido9]), [], '離れた予約はぶつからない');
+  assert.deepEqual(pickConflictVictims(cand, [kameido15, kiba19, kameido9]), [kameido15, kiba19], '前後 2 件とも選ぶ');
+  assert.deepEqual(pickConflictVictims(cand, [sarue17]), [sarue17], '時間が重なる予約も選ぶ');
+  assert.deepEqual(pickConflictVictims(cand, [{ date: D, start: '15:00', end: '17:00', park: '1160' }]), [], '同じ公園に接するだけならぶつからない');
+  assert.equal(pickConflictVictims(cand, [{ date: D, start: '17:00', end: '19:00', park: '1160' }]), null, '同じ公園の同じ時間は取り消さない');
+  assert.equal(pickConflictVictims({ park: '1040', date: D, startHour: 17 }, [kameido15, { date: D, start: '19:00', end: '21:00', park: '1160' }]), null, '上位の予約が 1 件でもぶつかれば乗り換えない');
+  assert.equal(pickConflictVictims(cand, [{ date: D, start: '15:00', end: '17:00', facility: '都営以外' }]), null, '公園が分からない予約は取り消さない');
+  const tb = [{ source: 'tennisbear', date: D, start: '19:00', end: '21:00' }];
+  assert.equal(pickConflictVictims(cand, [kameido15, kiba19], { protectedPlans: tb }), null, 'テニスベアの予定がある予約は取り消さない');
+  assert.deepEqual(pickConflictVictims(cand, [kameido15], { protectedPlans: tb }), [kameido15]);
 });
