@@ -1,7 +1,7 @@
 // src/search-cache.ts(検索結果の hidden をブラウザの外で前もって取る。2026-11-21)と、reserve.ts の mergeSearches のテスト。通信は偽のセッションで置き換える
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSearchCache } from '../src/search-cache.ts';
+import { createSearchCache, MIDNIGHT_DELAY_MS } from '../src/search-cache.ts';
 import { mergeSearches, sessionHasSearched } from '../src/reserve.ts';
 
 const TOP = "<html><!-- pawab2000.jsp --><script>var gRsvWTransUserLoginAction = '/web/rsvWTransUserLoginAction.do';</script></html>";
@@ -124,4 +124,28 @@ test('sessionHasSearched: 先取りにこのブラウザでの検索が 1 つで
   assert.equal(sessionHasSearched({ loginFields: { loginJKey: 'K' }, search: null, searches: {} }), false);
   assert.equal(sessionHasSearched({ loginFields: null, search: null, searches: null }), false);
   assert.equal(sessionHasSearched({ search: { park: '1160' }, searches: { 1160: { park: '1160' } } }), true);
+});
+
+test('2026-12-01: 既定は 1 時間ごと・期限 2 時間 10 分。日付が先に変わるときは 0:00 の少し後に取り直す', async () => {
+  const site = fakeSite();
+  const scheduled = [];
+  const timers = { setTimeout: (fn, ms) => scheduled.push({ fn, ms }) && scheduled.length, clearTimeout: () => {} };
+  // 12:00 JST: 次は 1 時間後
+  const noon = clockAt();
+  const c1 = createSearchCache({ parks: ['1040'], makeSession: site.makeSession, now: noon.now, timers });
+  c1.start();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(scheduled.at(-1).ms, 60 * 60 * 1000);
+  noon.advance(129 * 60 * 1000);
+  assert.deepEqual(Object.keys(c1.current()), ['1040'], '2 時間 9 分後はまだ使える');
+  noon.advance(2 * 60 * 1000);
+  assert.deepEqual(c1.current(), {}, '2 時間 11 分後は使わない');
+  c1.stop();
+  // 23:40 JST: 1 時間後ではなく 0:00 + 30 秒(20 分 30 秒後)
+  const late = clockAt('2026-11-08T14:40:00Z');
+  const c2 = createSearchCache({ parks: ['1040'], makeSession: site.makeSession, now: late.now, timers });
+  c2.start();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(scheduled.at(-1).ms, 20 * 60 * 1000 + MIDNIGHT_DELAY_MS);
+  c2.stop();
 });

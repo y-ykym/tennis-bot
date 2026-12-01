@@ -9,7 +9,8 @@
 // ログイン画面 1 往復だけにする。
 //
 //   const cache = createSearchCache({ parks: ['1040', ...], log })
-//   cache.start()      すぐ 1 回取り、以後 refreshMs ごとに取り直す(取れない公園があれば retryMs 後にもう一度)
+//   cache.start()      すぐ 1 回取り、以後 refreshMs(1 時間)ごとに取り直す(取れない公園があれば retryMs 後にもう一度)。
+//                      日付が変わったら(JST 0:00 の MIDNIGHT_DELAY_MS 後)すぐ取り直す(前日の結果は使えなくなるため)
 //   cache.current()    → { [park]: { park, instCd, facility, fields, date, at } }  今日の日付で取れていて maxAgeMs より新しいものだけ
 //                      (inPageFlow の prefetched.searches にそのまま渡せる形)
 //   cache.refresh()    今すぐ取り直す(テスト用にも)
@@ -17,6 +18,9 @@
 //
 // 取れなかった公園は current() に出ないだけで、予約の手続きは従来どおりその場で検索する(遅くなるだけで止まらない)。
 // 都サイトへの通信の数は以前と同じ(8 分ごとに公園の数だけ検索。トップは公園ごとに 1 回ずつ増える)。
+// 2026-12-01: 8 分ごと → 1 時間ごとにした(自宅の回線から都サイトへの通信を 1 日 約 1,440 本 → 約 200 本に。本人決定)。
+//   検索結果の hidden 62 項目は日付(useDay)のほかに時刻や鍵を含まず、22:08・22:38・23:08 に取り直しても完全に一致した
+//   (docs/site-notes.md「追加調査 2026-12-01」)。使える期限 maxAgeMs も 20 分 → 2 時間 10 分(1 回取り直しに失敗しても使える長さ)
 // ============================================================
 import { createHttpSession } from './site-http.ts';
 import type { HttpSession } from './site-http.ts';
@@ -27,6 +31,14 @@ import type { Log, SearchEntry, TimerHandle, Timers } from './types.ts';
 type CachedSearch = SearchEntry & { at: number };
 
 const jstTodayIso = (ms: number) => new Date(ms + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+// 次の JST 0:00 までの ms
+const msToJstMidnight = (ms: number) => {
+  const day = 24 * 60 * 60 * 1000;
+  const jst = ms + 9 * 60 * 60 * 1000;
+  return day - (jst % day);
+};
+// 0:00 ちょうどは都サイト側の日付の切り替えと重なりうるので、少し置いてから取る
+export const MIDNIGHT_DELAY_MS = 30 * 1000;
 const dec = new TextDecoder('shift_jis');
 const pageId = (html: string) => (html.slice(0, 500).match(/<!-- (\w+\.jsp) -->/) || [])[1] || null;
 const hiddenValue = (html: string, name: string) => (html.match(new RegExp(`name="${name}"[^>]*value="([^"]*)"`)) || [])[1] ?? null;
@@ -78,9 +90,9 @@ export function createSearchCache({
   parks = [],
   makeSession = () => createHttpSession({ timeoutMs: 20000 }),
   log = () => {},
-  refreshMs = 8 * 60 * 1000, // 以前のブラウザの先取りと同じ間隔
+  refreshMs = 60 * 60 * 1000, // 2026-12-01 に 8 分 → 1 時間(中身は時間で変わらない。上の説明)
   retryMs = 60 * 1000,
-  maxAgeMs = 20 * 60 * 1000, // 取り直しが 1 回失敗しても使える長さ。これより古ければ使わない(予約の手続きがその場で検索する)
+  maxAgeMs = 130 * 60 * 1000, // 取り直しが 1 回失敗しても使える長さ。これより古ければ使わない(予約の手続きがその場で検索する)
   now = Date.now,
   timers = { setTimeout, clearTimeout },
 }: {
@@ -154,7 +166,8 @@ export function createSearchCache({
     } catch {
       ok = false;
     }
-    if (!stopped) schedule(ok ? refreshMs : retryMs);
+    // 成功なら refreshMs 後。ただし日付が先に変わるなら 0:00 + MIDNIGHT_DELAY_MS に取り直す(前日の結果は current() に出なくなる)
+    if (!stopped) schedule(ok ? Math.min(refreshMs, msToJstMidnight(now()) + MIDNIGHT_DELAY_MS) : retryMs);
   }
   function start(): void {
     if (!stopped || list.length === 0) return;
