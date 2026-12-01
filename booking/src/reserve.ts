@@ -63,6 +63,7 @@ import { parseReservations, findReservation, isReservationListPage, pageIdOf } f
 import fs from 'node:fs';
 import path from 'node:path';
 import { errorMessage, firstLine, prop, str } from './guard.ts';
+import { CONFIRM_SCRIPTS, createScriptStash } from './confirm-scripts.ts';
 import type { Browser, BrowserContext, BrowserContextOptions, LaunchOptions as ChromiumLaunchOptions, Page } from 'playwright';
 import type { BrowserBundle, LaunchOptions, Log, MaybeCredentials, Phase, Prefetched, Reservation, ReserveDiag, ReserveOptions, ReserveResult, ReserveSlot, ReserveStatus, SearchEntry } from './types.ts';
 
@@ -147,6 +148,11 @@ export async function launchBrowserForReserve(options: LaunchOptions = {}, log: 
   // ※reCAPTCHA(google.com / gstatic.com)は止めない(画像選択のチャレンジが表示できなくなる)
   let phase: Phase = 'ui';
   const blocked = { assets: 0, pageFiles: 0 }; // 止めた数(assets: 画像等、pageFiles: JS・CSS)。ログで効いているか確かめる用
+  // 確認画面の JS の同時取り寄せ(src/confirm-scripts.ts)。context.request の通信は下の route を通らない
+  const scripts = createScriptStash(async (url) => {
+    const r = await context.request.get(url, { timeout: STEP_TIMEOUT });
+    return { status: r.status(), contentType: r.headers()['content-type'] || 'application/javascript', body: await r.body() };
+  });
   await context.route('**/*', (route) => {
     const type = route.request().resourceType();
     const url = route.request().url();
@@ -160,6 +166,12 @@ export async function launchBrowserForReserve(options: LaunchOptions = {}, log: 
       blocked.pageFiles++;
       return route.abort();
     }
+    const fetched = type === 'script' ? scripts.take(url) : null;
+    if (fetched) {
+      return fetched
+        .then((r) => (r ? route.fulfill({ status: r.status, contentType: r.contentType, body: r.body }) : route.continue()))
+        .catch(() => route.continue().catch(() => {}));
+    }
     return route.continue();
   });
   const page = context.pages()[0] || (await context.newPage());
@@ -169,6 +181,7 @@ export async function launchBrowserForReserve(options: LaunchOptions = {}, log: 
     context,
     page,
     blocked,
+    scripts,
     setPhase: (p: Phase) => {
       phase = p;
     },
@@ -474,6 +487,8 @@ export async function reserve(slot: ReserveSlot, credentials: MaybeCredentials |
       const sessionSearchedPark = !!(prefetched?.searches?.[slot.park] || (prefetched?.search && prefetched.search.park === slot.park));
       const weekSkippable = vacant !== null && Number.isFinite(vacant) && vacant >= 1 && !!tz;
       if (weekSkippable || sessionHasSearched(prefetched)) prefetched = mergeSearches(prefetched, options.searches, jstTodayIso());
+      // 確認画面の JS をここで取り寄せ始める(ログイン〜枠選択の間に届く。src/confirm-scripts.ts。止めるのは CONFIRM_JS_PREFETCH=0)
+      if (bundle.scripts && process.env.CONFIRM_JS_PREFETCH !== '0') bundle.scripts.start(CONFIRM_SCRIPTS.map((p) => `${BASE_URL}/web/${p}`));
       const r = await page.evaluate(inPageFlow, {
         slot: { park: slot.park, date: slot.date, startHour: Number(slot.startHour), vacant: vacant !== null && Number.isFinite(vacant) && vacant >= 1 ? vacant : null, tzoneNo: tz },
         credentials: login,
@@ -498,7 +513,9 @@ export async function reserve(slot: ReserveSlot, credentials: MaybeCredentials |
       setPhase('confirm'); // ここからはサイトの JS と reCAPTCHA が要る(CSS とバーコード用 JS は止めたまま)
       await Promise.all([page.waitForNavigation({ waitUntil: 'domcontentloaded' }), page.evaluate(submitApplyForm, r.applyFields)]);
       diag.confirmAtMs = Date.now() - started;
-      log(`高速経路(ブラウザ内): 予約内容確認画面へ POST (${Date.now() - started}ms, 止めた読み込み JS/CSS 計 ${bundle.blocked?.pageFiles ?? '-'} 件)`);
+      const js = bundle.scripts?.stats();
+      if (js?.started) diag.confirmJs = js;
+      log(`高速経路(ブラウザ内): 予約内容確認画面へ POST (${Date.now() - started}ms, 止めた読み込み JS/CSS 計 ${bundle.blocked?.pageFiles ?? '-'} 件${js?.started ? `, JS 同時取り寄せ ${js.used}/${js.started} 本を使用・失敗 ${js.failed}・揃うまで ${js.readyMs ?? '未'}ms` : ''})`);
     } else {
       // 1. トップ → ログイン画面
       const topRes = await page.goto(`${BASE_URL}/web/index.jsp`, { waitUntil: 'domcontentloaded' });

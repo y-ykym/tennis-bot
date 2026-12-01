@@ -3,6 +3,7 @@
 // (各ファイルは import type で読む。Node が型を消してそのまま動かす)。lib/ と共通の型は lib/types.ts にある
 // ============================================================
 import type { Browser, BrowserContext, Page } from 'playwright';
+import type { ScriptStash } from './confirm-scripts.ts';
 import type { messagingApi } from '@line/bot-sdk';
 import type { CancelResponse, Person, Plan, PlansResponse, Slot, SlotList, SlotRef, TennisbearPlansResponse } from '../../lib/types.ts';
 
@@ -131,6 +132,7 @@ export interface ReserveDiag {
   confirmAtMs?: number;
   filledAtMs?: number;
   recaptchaReadyAtMs?: number;
+  confirmJs?: { started: number; used: number; failed: number; readyMs: number | null }; // 確認画面の JS の同時取り寄せ(2026-12-01)
   applySent?: boolean;
   applyAtMs?: number;
   respondedAtMs?: number;
@@ -191,6 +193,7 @@ export interface BrowserBundle {
   context: BrowserContext;
   page: Page;
   blocked?: { assets: number; pageFiles: number }; // 止めた数(assets: 画像等、pageFiles: JS・CSS)
+  scripts?: ScriptStash; // 確認画面の JS の同時取り寄せ(src/confirm-scripts.ts)
   setPhase: (phase: Phase) => void;
   close: () => Promise<void>;
   topLoadedAt?: number | null;

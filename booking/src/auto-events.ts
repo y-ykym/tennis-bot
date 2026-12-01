@@ -16,6 +16,7 @@
 //                 diag(2026-11-24 から追加): warmAgeSec(先に起こしてから使うまでの秒)・sessionSearchedPark(そのブラウザ自身がその公園を検索済みだったか)・
 //                   topAtMs・failedAtMs(枠選択までに失敗した時点)・filledAtMs(確認画面で人数を入れ終えた)・recaptchaReadyAtMs・applyAtMs(「予約」を押した)・
 //                   respondedAtMs(その応答が返った)・listAfterMs(成立後の一覧確認)・logoutMs・totalMs(ブラウザを閉じるまでの全体)。どれも開始からの ms か所要 ms
+//                 diag(2026-12-01 から追加): confirmJs { started, used, failed, readyMs }(確認画面の JS の同時取り寄せ。src/confirm-scripts.ts)
 //                 t(2026-11-24 から): { seenAt: 見つけた照会の開始, pollMs: その照会の所要, queuedAt: 行列へ, runAt: 行列から出た, bookAt: 予約の実行開始,
 //                   endAt: 結果, sitePollMs: 結果の時点の直近の照会の所要(都サイトの速さの目安) }
 //     notified    成立カードを送り終えた { key, ms(結果からの所要。乗り換えの取消などの後片付け込み), swapped? }(2026-11-24 から)
