@@ -240,8 +240,8 @@ const humanDuration = (ms: number): string => {
 export async function runMonitor(env: Env, { now = Date.now(), probe = probeBookingServer, status = autoStatus, quota = fetchLineQuota, push = pushText, pushCard = pushMessages }: MonitorOptions = {}): Promise<MonitorResult> {
   const kv = kvOf(env);
   // 送った push は種類つきで KV に控える(src/push-log.ts。通数の内訳を数えるため)
-  push = withPushLog(env, 'monitor', push);
-  pushCard = withPushLog(env, 'monitor', pushCard);
+  push = withPushLog(env, 'monitor', push, () => now); // 記録の月は runMonitor に渡された now で決める(テストで時刻を固定できるように)
+  pushCard = withPushLog(env, 'monitor', pushCard, () => now);
   const prev = readState(parseJson((await kv.get(KV_STATE_KEY)) || '{"fails":0,"alerted":false,"since":null}'));
   const { ok, reason } = await probe(env);
   const carry = { autoAlerted: prev.autoAlerted || false, quotaWarnedMonth: prev.quotaWarnedMonth || null, quotaEndedMonth: prev.quotaEndedMonth || null };
