@@ -1467,6 +1467,28 @@ test('手元の予約一覧(2026-11-26): 取り直した一覧に無い自動予
   assert.deepEqual(h.added.map((s) => `${s.park} ${s.date} ${s.start} ${s.reason}`), ['1040 2026-09-26 13:00 released']);
 });
 
+test('手元の予約一覧(2026-12-02): 利用者情報を外した名義(B)の自動予約は、取り直した一覧に無くても「消えた」と読まず、除外枠に載せない', async () => {
+  let plans = [];
+  const creds = { A: true, B: true };
+  const h = harness({ creds, workerOverride: { plans: async () => ({ plans, failed: [] }) } });
+  await h.runner.tick();
+  await flush();
+  h.advance(60_000);
+  h.setSlots([slot('猿江恩賜公園', '2026-09-25', '19:00-21:00')]); // 金曜 → B
+  await h.runner.tick();
+  await flush();
+  assert.equal(h.state.attemptStatus('1040|2026-09-25|19:00'), 'success');
+  assert.equal(h.state.own().length, 1);
+  // B の利用者情報を外した → Worker は B の一覧を返さない。B の予約は控えに残り、除外枠にも載らない
+  creds.B = false;
+  plans = [];
+  h.advance(SITE_LIST_REFRESH_MS);
+  await h.runner.tick();
+  await flush();
+  assert.equal(h.state.own().length, 1);
+  assert.equal(h.added.length, 0);
+});
+
 test('手元の予約一覧(2026-11-19): 自動予約が成立したらその場で一覧に足す。取りに行っている間に成立した分は、取り直しの結果に無くても残す', async () => {
   let release = null;
   let calls = 0;

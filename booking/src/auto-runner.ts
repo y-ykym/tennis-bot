@@ -451,7 +451,9 @@ export function createAutoRunner({
         compareSiteList(before, startedAt);
         // 自動予約の控え(state.own)のうち、サイトに無くなった枠を外して除外枠へ(LINE やサイトで取り消した分。2026-11-26)。
         //   それまでは次の自動予約の成立で一覧を見るまで控えに残っていた。取り直しを始めた後に成立した分は、一覧に無くても外さない
+        //   利用者情報が未設定の名義(2026-12-02 から B)は Worker が一覧を取らないので、「消えた」と読まない
         for (const person of new Set(state.own().map((o) => o.person).filter((p): p is string => !!p))) {
+          if (!credentialsFor(person as Person)) continue;
           await detectReleased(person, byPerson[person] || [], jstTodayIso(now()), { bookedBefore: startedAt });
         }
         state.save(); // 再起動しても使えるように、取れたらすぐ残す
