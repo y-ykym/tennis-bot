@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createAutoRunner, nextDelayMs, pollIntervalAt, backoffIntervalMs, backoffCapAt, MIN_GAP_MS, DAY_REMAINING_TTL_MS, AUTH_PAUSE_MS, TB_PLANS_TTL_MS, PARTIAL_CARRY_MAX_MS, SITE_LIST_REFRESH_MS, SITE_LIST_RETRY_MS, SITE_LIST_MAX_AGE_MS } from '../src/auto-runner.ts';
+import { createAutoRunner, nextDelayMs, jitteredIntervalMs, pollIntervalAt, backoffIntervalMs, backoffCapAt, MIN_GAP_MS, DAY_REMAINING_TTL_MS, AUTH_PAUSE_MS, TB_PLANS_TTL_MS, PARTIAL_CARRY_MAX_MS, SITE_LIST_REFRESH_MS, SITE_LIST_RETRY_MS, SITE_LIST_MAX_AGE_MS } from '../src/auto-runner.ts';
 import { createEventLog, readEvents } from '../src/auto-events.ts';
 import { createAutoState } from '../src/auto-state.ts';
 import { createBookingQueue } from '../src/booking-queue.ts';
@@ -464,13 +464,26 @@ test('照会の間隔: 前回の開始から 60 秒後に次を始める。照�
   assert.equal(nextDelayMs({ startedAt: 0, finishedAt: 50_000, intervalMs: 60_000 }), MIN_GAP_MS, '残り 10 秒でも最低 15 秒');
 });
 
+test('照会間隔のぶれ(2026-12-01): ± 5 秒の範囲でぶらし、30 秒より短くはしない。0 なら止まる', () => {
+  assert.equal(jitteredIntervalMs(60_000, { jitterMs: 5_000, random: () => 0 }), 55_000);
+  assert.equal(jitteredIntervalMs(60_000, { jitterMs: 5_000, random: () => 0.5 }), 60_000);
+  assert.equal(jitteredIntervalMs(60_000, { jitterMs: 5_000, random: () => 0.999999 }), 65_000);
+  assert.equal(jitteredIntervalMs(30_000, { jitterMs: 5_000, minMs: 30_000, random: () => 0 }), 30_000, '30 秒の時間帯は 30〜35 秒');
+  assert.equal(jitteredIntervalMs(30_000, { jitterMs: 5_000, minMs: 30_000, random: () => 0.999999 }), 35_000);
+  assert.equal(jitteredIntervalMs(60_000, { jitterMs: 0, random: () => 0 }), 60_000);
+  for (let i = 0; i < 200; i++) {
+    const v = jitteredIntervalMs(120_000, { jitterMs: 5_000 });
+    assert.ok(v >= 115_000 && v <= 125_000, String(v));
+  }
+});
+
 test('毎周期 1 行の要約ログが出る', async () => {
   const h = harness({ slots: [slot('猿江恩賜公園', '2026-09-25', '19:00-21:00')] });
   await h.runner.tick();
   assert.ok(h.logs.some((l) => /照会: 監視対象 1 件\(全体 1 件\)、新規 0 件、所要 \d+ 秒/.test(l)));
 });
 
-test('照会間隔(JST): 1 分が基本、12 時台・20〜24 時は 30 秒、7〜9 時・13 時台・15 時台は 2 分、1 時台は 3 分、2〜7 時は 10 分(2026-11-21)', () => {
+test('照会間隔(JST): 1 分が基本、12 時台・20〜24 時は 30 秒、7〜9 時・10 時台・13〜16 時は 2 分、1 時台は 3 分、2〜7 時は 10 分(2026-12-01)', () => {
   assert.equal(pollIntervalAt(jst('2026-09-15', '00:00'), 60_000), 60_000);
   assert.equal(pollIntervalAt(jst('2026-09-15', '00:59'), 60_000), 60_000);
   assert.equal(pollIntervalAt(jst('2026-09-15', '01:00'), 60_000), 180_000);
@@ -483,13 +496,17 @@ test('照会間隔(JST): 1 分が基本、12 時台・20〜24 時は 30 秒、7�
   assert.equal(pollIntervalAt(jst('2026-09-15', '07:00'), 60_000), 120_000);
   assert.equal(pollIntervalAt(jst('2026-09-15', '08:59'), 60_000), 120_000);
   assert.equal(pollIntervalAt(jst('2026-09-15', '09:00'), 60_000), 60_000);
+  assert.equal(pollIntervalAt(jst('2026-09-15', '09:59'), 60_000), 60_000);
+  assert.equal(pollIntervalAt(jst('2026-09-15', '10:00'), 60_000), 120_000); // 2026-12-01: 10 時台は 2 分(先越され 0)
+  assert.equal(pollIntervalAt(jst('2026-09-15', '10:59'), 60_000), 120_000);
+  assert.equal(pollIntervalAt(jst('2026-09-15', '11:00'), 60_000), 60_000);
   assert.equal(pollIntervalAt(jst('2026-09-15', '11:59'), 60_000), 60_000);
   assert.equal(pollIntervalAt(jst('2026-09-15', '12:00'), 60_000), 30_000); // 2026-11-21: 12 時台は 30 秒
   assert.equal(pollIntervalAt(jst('2026-09-15', '12:59'), 60_000), 30_000);
   assert.equal(pollIntervalAt(jst('2026-09-15', '13:00'), 60_000), 120_000); // 2026-11-17: 13 時台は枠が長持ちするので 2 分
   assert.equal(pollIntervalAt(jst('2026-09-15', '13:59'), 60_000), 120_000);
-  assert.equal(pollIntervalAt(jst('2026-09-15', '14:00'), 60_000), 60_000);
-  assert.equal(pollIntervalAt(jst('2026-09-15', '14:59'), 60_000), 60_000);
+  assert.equal(pollIntervalAt(jst('2026-09-15', '14:00'), 60_000), 120_000); // 2026-12-01: 14 時台は 2 分(試行 0)
+  assert.equal(pollIntervalAt(jst('2026-09-15', '14:59'), 60_000), 120_000);
   assert.equal(pollIntervalAt(jst('2026-09-15', '15:00'), 60_000), 120_000); // 15 時台はほぼ出ないので 2 分のまま
   assert.equal(pollIntervalAt(jst('2026-09-15', '15:59'), 60_000), 120_000);
   assert.equal(pollIntervalAt(jst('2026-09-15', '16:00'), 60_000), 60_000); // 2026-11-17: 16〜18 時は 2 分 → 1 分(次の照会までに消える枠が多い)
@@ -905,7 +922,7 @@ test('記録(auto-events): 出現・行列へ・結果・消滅・照会失敗�
   const types = ev.map((e) => e.type);
   assert.deepEqual(types.slice(0, 3), ['appeared', 'queued', 'result']);
   assert.equal(ev[0].key, '1040|2026-09-25|19:00');
-  assert.equal(ev[0].intervalMs, 60_000, '出現時刻(JST 9:00)の照会間隔');
+  assert.equal(ev[0].intervalMs, 120_000, '出現時刻(JST 10:00。10 時台は 2026-12-01 から 2 分)の照会間隔');
   assert.equal(ev[1].person, 'B');
   assert.equal(ev[2].status, 'success');
   const gone = ev.find((e) => e.type === 'gone');
@@ -943,7 +960,7 @@ test('記録(auto-events): 結果に時刻の内訳(t)が付き、成立カー�
   ev = readEvents(eventsFile);
   const stats = ev.filter((e) => e.type === 'poll_stats');
   assert.equal(stats.length, 1);
-  assert.deepEqual({ hourAt: stats[0].hourAt, n: stats[0].n, ok: stats[0].ok, failed: stats[0].failed, medMs: stats[0].medMs, intervalSec: stats[0].intervalSec }, { hourAt: Math.floor(T0 / 3_600_000) * 3_600_000, n: 2, ok: 2, failed: 0, medMs: 0, intervalSec: [60] });
+  assert.deepEqual({ hourAt: stats[0].hourAt, n: stats[0].n, ok: stats[0].ok, failed: stats[0].failed, medMs: stats[0].medMs, intervalSec: stats[0].intervalSec }, { hourAt: Math.floor(T0 / 3_600_000) * 3_600_000, n: 2, ok: 2, failed: 0, medMs: 0, intervalSec: [120] }); // T0 は JST 10:00(10 時台は 2026-12-01 から 2 分)
   // 止めるときに、途中の 1 時間ぶん(失敗 1 回)も書き出す
   h.runner.stop();
   const last = readEvents(eventsFile).filter((e) => e.type === 'poll_stats').at(-1);

@@ -1,8 +1,8 @@
 // ============================================================
 // フェーズ3 自動予約の中核(Pi の予約支援サーバーの中で動く。server/server.ts から起動)
 //
-//   定期的に(AUTO_BOOKING.POLL_INTERVAL_MS と POLL_SCHEDULE。9〜12 時・14〜15 時・16〜20 時・0〜1 時は 1 分、12 時台・20〜24 時は 30 秒、7〜9 時・13 時台・15 時台は 2 分、1〜2 時は 3 分、2〜7 時は 10 分。
-//   30 秒未満にはしない。「前回の開始から間隔ぶん後」に次を始め、照会自体が間隔を超えたときは MIN_GAP_MS だけ空けて次を始める):
+//   定期的に(AUTO_BOOKING.POLL_INTERVAL_MS と POLL_SCHEDULE。9 時台・11 時台・16〜20 時・0〜1 時は 1 分、12 時台・20〜24 時は 30 秒、7〜9 時・10 時台・13〜16 時は 2 分、1〜2 時は 3 分、2〜7 時は 10 分。
+//   毎回 ±5 秒(POLL_JITTER_MS)ランダムにぶらす。30 秒未満にはしない。「前回の開始から間隔ぶん後」に次を始め、照会自体が間隔を超えたときは MIN_GAP_MS だけ空けて次を始める):
 //     空き照会(lib/scrape.ts。ログイン不要の JSON)→ 監視条件(lib/filter.ts)→ 前回との差分 = 新しく出た空き
 //     → Worker に「生きている」合図(heartbeat)を送り、応答で除外日・除外枠を受け取る
 //     → lib/auto-rules.ts で振り分け(ペナルティ期間・除外日・除外枠は見送り。ただし「せってい」で 1 枠ずつ選んだ「追加枠」は対象。追加枠は 1 日の上限・場所の判定も掛けない)、
@@ -239,6 +239,17 @@ export function backoffCapAt(nowMs: number, schedule: PollScheduleRow[] | null |
 }
 
 // 次の照会までの待ち時間: 「前回の開始 + 間隔」を目標にし、既に過ぎていれば MIN_GAP_MS だけ空ける
+// 照会間隔を ± jitterMs の範囲でランダムにぶらす(2026-12-01。照会がいつも同じ秒にそろわないように。平均は変わらない)。
+// minMs(30 秒)より短くはしない。random はテストで差し替える(0 以上 1 未満)
+export function jitteredIntervalMs(intervalMs: number, { jitterMs = pollJitterMs(), minMs = AUTO_BOOKING.MIN_POLL_INTERVAL_MS, random = Math.random }: { jitterMs?: number; minMs?: number; random?: () => number } = {}): number {
+  if (!(jitterMs > 0)) return intervalMs;
+  return Math.max(Math.round(intervalMs + (random() * 2 - 1) * jitterMs), minMs);
+}
+function pollJitterMs(): number {
+  const env = process.env.AUTO_POLL_JITTER_MS;
+  return env != null && env !== '' && Number.isFinite(Number(env)) ? Number(env) : AUTO_BOOKING.POLL_JITTER_MS;
+}
+
 export function nextDelayMs({ startedAt, finishedAt, intervalMs, minGapMs = MIN_GAP_MS }: { startedAt: number; finishedAt: number; intervalMs: number; minGapMs?: number }): number {
   return Math.max(startedAt + intervalMs - finishedAt, minGapMs);
 }
@@ -1210,7 +1221,7 @@ export function createAutoRunner({
       const startedAt = now();
       await tick();
       const intervalMs = backoffIntervalMs(consecutiveFailures, pollIntervalAt(startedAt, interval), backoffOpts(startedAt));
-      timer = setTimeout(loop, nextDelayMs({ startedAt, finishedAt: now(), intervalMs }));
+      timer = setTimeout(loop, nextDelayMs({ startedAt, finishedAt: now(), intervalMs: jitteredIntervalMs(intervalMs) }));
     };
     timer = setTimeout(loop, 3000);
     return api;
