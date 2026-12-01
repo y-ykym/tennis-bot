@@ -232,3 +232,64 @@ test('一覧が配列やオブジェクトでない(null・文字列)ときも�
     await assert.rejects(scrape(), /一覧データの形が想定外/);
   }
 });
+
+// ---- 地域でまとめて 1 本で取る(2026-12-01。江東区 108 の 4 公園) ----
+const AREA_PARKS = [
+  { name: '猿江恩賜公園', code: '1040', area: '108' },
+  { name: '亀戸中央公園', code: '1050', area: '108' },
+];
+const areaSite = (rows) => fakeSite({ list: (session, form) => (form.selectAreaBcd === '108_0' ? listJson(typeof rows === 'function' ? rows() : rows) : undefined) });
+const AREA_ROWS = [rec('1040', 20261109, '1100', '1300', 1), rec('1050', 20261110, '900', '1100', 2), rec('1040', 20261110, '900', '1100', 1)];
+
+test('地域: 公園がすべて同じ地域なら、1 本のセッションで selectAreaBcd=<地域>_0・limit=1000 の一覧を 1 本取り、公園ごとに分ける', async () => {
+  const site = areaSite(AREA_ROWS);
+  const logs = [];
+  const { scrape } = make(site, { parks: AREA_PARKS, log: (m) => logs.push(m) });
+  const slots = await scrape();
+  assert.deepEqual(
+    slots.map((s) => `${s.facility} ${s.date} ${s.time} ${s.count}`).sort(),
+    ['亀戸中央公園 2026-11-10 09:00-11:00 2', '猿江恩賜公園 2026-11-09 11:00-13:00 1', '猿江恩賜公園 2026-11-10 09:00-11:00 1'].sort(),
+    '同じ日時でも公園が違えば別の枠(面数を足さない)'
+  );
+  assert.deepEqual(slots.failures, []);
+  assert.equal(site.calls.top, 1);
+  assert.equal(site.calls.list, 1);
+  assert.equal(site.forms[0].selectAreaBcd, '108_0');
+  assert.equal(site.forms[0].limit, '1000');
+  assert.match(logs[0], /まとめて 1 本で取る/);
+  await scrape();
+  assert.equal(site.calls.top, 1, '2 回目もセッションを使い回す');
+  assert.equal(site.calls.list, 2);
+});
+
+test('地域: useArea: false(LIST_AREA=0)か、地域が無い・違う公園が混じると、従来どおり公園ごとに取る', async () => {
+  for (const [parks, extra] of [
+    [AREA_PARKS, { useArea: false }],
+    [[AREA_PARKS[0], { name: '亀戸中央公園', code: '1050' }], {}],
+    [[AREA_PARKS[0], { name: '亀戸中央公園', code: '1050', area: '107' }], {}],
+  ]) {
+    const site = fakeSite();
+    await make(site, { parks, ...extra }).scrape();
+    assert.deepEqual(site.forms.map((f) => f.selectAreaBcd).sort(), ['1040', '1050']);
+  }
+});
+
+test('地域: 監視していない公園の行は使わない(1 回だけログ)。監視している公園の行が無く、ほかの公園だけならセッション未認識とみなしてやり直す', async () => {
+  const logs = [];
+  const mixed = areaSite([...AREA_ROWS, rec('1999', 20261111, '900', '1100', 3)]);
+  const s1 = make(mixed, { parks: AREA_PARKS, log: (m) => logs.push(m) }).scrape;
+  assert.equal((await s1()).length, 3);
+  await s1();
+  assert.equal(logs.filter((m) => /監視していない公園の行/.test(m)).length, 1);
+
+  let n = 0;
+  const wrong = areaSite(() => (n++ === 0 ? [rec('1999', 20261111, '900', '1100', 3)] : AREA_ROWS));
+  const slots = await make(wrong, { parks: AREA_PARKS }).scrape();
+  assert.equal(slots.length, 3);
+  assert.equal(wrong.calls.top, 2, '1 本目を捨てて新しいセッションで取り直した');
+});
+
+test('地域: 3 回とも失敗したら照会全体を失敗にする(公園ごとの failures は全公園分)', async () => {
+  const site = fakeSite({ list: () => '<html>502</html>' });
+  await assert.rejects(make(site, { parks: AREA_PARKS }).scrape(), /地域108\(猿江恩賜公園・亀戸中央公園\) の取得に失敗: 一覧データがJSONではありません/);
+});

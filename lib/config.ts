@@ -9,17 +9,18 @@
 //   keyword : 取得した施設名との部分一致キーワード(「公園」の有無など表記揺れに備えて短めに)
 //   weekdayStartHours : 平日に監視する枠の開始時刻(時)。空配列なら平日は監視しない
 //   priority: フェーズ3 自動予約で同じ利用日に候補が複数あるときの公園の優先順(小さいほど先に試す)
+//   area    : 都サイトの地域番号(江東区 = 108)。全公園が同じ地域なら空き照会を地域でまとめて 1 本で取る(2026-12-01。docs/site-notes.md)
 //
 // 土日祝は全公園・全時間帯を監視する(lib/filter.ts参照)
 // ============================================================
 import type { Park, Person, PollScheduleRow } from './types.ts';
 
 const PARKS: Park[] = [
-  { name: '猿江恩賜公園', code: '1040', keyword: '猿江', weekdayStartHours: [19], priority: 2 },
-  { name: '亀戸中央公園', code: '1050', keyword: '亀戸中央', weekdayStartHours: [], priority: 4 },
-  { name: '大島小松川公園', code: '1160', keyword: '大島小松川', weekdayStartHours: [], priority: 1 },
+  { name: '猿江恩賜公園', code: '1040', area: '108', keyword: '猿江', weekdayStartHours: [19], priority: 2 },
+  { name: '亀戸中央公園', code: '1050', area: '108', keyword: '亀戸中央', weekdayStartHours: [], priority: 4 },
+  { name: '大島小松川公園', code: '1160', area: '108', keyword: '大島小松川', weekdayStartHours: [], priority: 1 },
   // 2026-11-05 追加。都サイトの公園コード 1060(種目テニス（人工芝）。施設コードは 10600010)。平日は見ない。優先順は 大島 → 猿江 → 木場 → 亀戸(本人決定 2026-11-24。11-05 の時点では 大島 → 木場 → 猿江 → 亀戸)
-  { name: '木場公園', code: '1060', keyword: '木場', weekdayStartHours: [], priority: 3 },
+  { name: '木場公園', code: '1060', area: '108', keyword: '木場', weekdayStartHours: [], priority: 3 },
 ];
 
 // ---- フェーズ3 自動予約の設定(要件は docs/PROMPT_フェーズ3_自動予約.md §2) ----

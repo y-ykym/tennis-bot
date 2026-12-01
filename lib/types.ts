@@ -10,6 +10,7 @@ export interface Park {
   keyword: string; // 施設名との部分一致キーワード
   weekdayStartHours: number[]; // 平日に監視する開始時刻(時)。空なら平日は見ない
   priority: number; // 自動予約の優先順(小さいほど先)
+  area?: string; // 都サイトの地域番号(施設一覧の選択肢。江東区 = 108)。全公園が同じ地域なら照会を地域でまとめて 1 本で取る(lib/scrape.ts)
 }
 
 // 予約者(平日 = B、土日祝 = A)

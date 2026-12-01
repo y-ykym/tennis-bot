@@ -437,6 +437,8 @@ function createPersistentScraper({
 //   - 前提は GET /web/index.jsp の Cookie だけ(検索 POST は要らない)。公園ごとに 1 本のセッションを持ち続け(放置 8 分・寿命 30 分で作り直し)、
 //     毎回は一覧 JSON を 1 本(200 件を超えれば続きも)取る。所要は 1 公園 0.3〜0.4 秒(週 JSON は 1 週 5.6 秒 × 4 週)
 //   - 同じセッションに同時に投げると 0 バイトの 200 が返る(週 JSON と同じ)ので、公園ごとに別セッションで同時に取る
+//   - 2026-12-01 から、監視している公園がすべて同じ地域(江東区 108)なら selectAreaBcd='108_0' で 4 公園分を 1 本で取る(公園ごとに 4 本と同じ速さ・同じ中身。
+//     docs/site-notes.md「追加調査 2026-12-01」)。LIST_AREA=0 で公園ごとに戻す
 //   - 応答 { all, next, hitcnt, results[] }。results[] は 連続した空きが 1 件にまとまる(sTimeZones='1100|1300' eTimeZones='1300|1500'、
 //     fieldCnt はその並びで共通)。同じ日時で面数が違う塊は別レコードなので、時間帯ごとに分けて fieldCnt を足すと週 JSON の rsvNum と一致する(検証済み)
 //   - results の bcd が頼んだ公園でなければ「セッション未認識」の症状とみなして作り直す。
@@ -450,6 +452,26 @@ function createPersistentScraper({
 //   - 一部の公園だけ取れなかったときは、取れた分を返して failures([{ park, week: null, error }])を添える(全部失敗・「お知らせ」は throw)
 const LIST_DAYS = 28;
 const LIST_LIMIT = 200;
+// 地域でまとめて取るときの 1 回の件数の上限(江東区 4 公園で 100 件前後。続きがあれば offset で取る)
+const AREA_LIST_LIMIT = 1000;
+
+// 一覧を 1 本で取る単位。公園ごと(selectAreaBcd=公園コード)か、地域でまとめて(selectAreaBcd='<地域>_0'。2026-12-01)
+interface ListTarget {
+  code: string; // selectAreaBcd に送る値。セッションの持ち回りのかぎにも使う
+  name: string; // ログ・エラーの文言用
+  area: boolean; // 地域でまとめて取るか
+  parks: Map<string, Park>; // この 1 本に入る監視対象の公園(公園コード → 公園)
+}
+
+// 監視している公園がすべて同じ地域なら、その地域でまとめて 1 本で取る(docs/site-notes.md「追加調査 2026-12-01」。
+// 江東区 108 の 4 公園は、公園ごとに 4 本取るのと同じ速さ・同じ中身で、通信は 1 本)。LIST_AREA=0 で公園ごとに戻す
+function listTargets(parks: Park[], useArea: boolean): ListTarget[] {
+  const area = parks[0]?.area;
+  if (useArea && area && parks.every((p) => p.area === area)) {
+    return [{ code: `${area}_0`, name: `地域${area}(${parks.map((p) => p.name).join('・')})`, area: true, parks: new Map(parks.map((p) => [p.code, p])) }];
+  }
+  return parks.map((p) => ({ code: p.code, name: p.name, area: false, parks: new Map([[p.code, p]]) }));
+}
 const LIST_MAX_PAGES = 10;
 
 function createListScraper({
@@ -460,13 +482,18 @@ function createListScraper({
   sessionIdleMaxMs = SESSION_IDLE_MAX_MS,
   maxAttempts = MAX_ATTEMPTS,
   recheckEmpty = process.env.AUTO_LIST_RECHECK_EMPTY === '1', // 空の一覧を新しいセッションで取り直すか(既定はしない。2026-11-21)
+  useArea = process.env.LIST_AREA !== '0', // 公園がすべて同じ地域なら地域でまとめて 1 本で取るか(既定はする。2026-12-01)
+  areaLimit = AREA_LIST_LIMIT,
   retrySameSession = process.env.AUTO_LIST_RETRY_SAME !== '0', // 都サイトの一時エラー(ErrManager)を同じセッションで 1 回取り直すか(既定はする。2026-11-21)
   createSession: makeSession = createSession, // テスト用の差し替え
   now = Date.now,
   todayYmd = jstTodayYmd,
   log = console.log,
-}: ScraperOptions & { days?: number; limit?: number; recheckEmpty?: boolean; retrySameSession?: boolean } = {}): Scraper {
-  const pool = new Map<string, ListSession>(); // 公園コード → { request, createdAt, usedAt }
+}: ScraperOptions & { days?: number; limit?: number; recheckEmpty?: boolean; retrySameSession?: boolean; useArea?: boolean; areaLimit?: number } = {}): Scraper {
+  const pool = new Map<string, ListSession>(); // 取る単位(公園コード / 地域の指定)→ { request, createdAt, usedAt }
+  const targets = listTargets(parks, useArea);
+  let warnedOthers = false;
+  log(`空き照会: ${targets.length === 1 && targets[0]?.area ? `${targets[0].name}をまとめて 1 本で取る(selectAreaBcd=${targets[0].code}。LIST_AREA=0 で公園ごと)` : `公園ごとに ${targets.length} 本`}`);
   let created = 0;
   const MAX_OPEN_FAILURES_PER_POLL = 3;
 
@@ -484,8 +511,11 @@ function createListScraper({
   // 1 公園分の一覧を(続きがあれば全部)取り、時間帯ごとの Slot にして返す
   // skipFirstInterval: 最初の 1 本の前の小休止(0.3 秒)を省く。使い回しのセッションでは直前に通信が無く、休む意味がない
   // (トップの直後・続きのページは連続した通信なので従来どおり休む)
-  async function fetchList(session: ListSession, park: Park, fromYmd: string, { skipFirstInterval = false }: { skipFirstInterval?: boolean } = {}): Promise<{ slots: Slot[]; total: number }> {
+  async function fetchList(session: ListSession, target: ListTarget, fromYmd: string, { skipFirstInterval = false }: { skipFirstInterval?: boolean } = {}): Promise<{ slots: Slot[]; total: number }> {
+    const park = { name: target.name, code: target.code }; // エラーの文言・保存名用(地域でまとめて取るときは地域名と地域の指定)
     const byKey = new Map<string, Slot>();
+    let ours = 0; // 監視している公園の行の数
+    const others = new Set<string>(); // 監視していない公園(地域でまとめて取ったときだけ許す)
     let offset = 0;
     for (let page = 0; page < LIST_MAX_PAGES; page++) {
       const body = await session.request('/web/rsvWOpeUnreservedSearchAjaxAction.do', {
@@ -494,9 +524,9 @@ function createListScraper({
         days: String(days),
         date: '3',
         offset: String(offset),
-        limit: String(limit),
+        limit: String(target.area ? areaLimit : limit),
         selectPpsClPpscd: PURPOSE.clPpscd,
-        selectAreaBcd: park.code,
+        selectAreaBcd: target.code,
         selectIcd: '0',
         dayofweekClearFlg: '1',
         timezoneClearFlg: '1',
@@ -528,10 +558,16 @@ function createListScraper({
           return new Error(`一覧データの形が想定外です (公園:${park.name})`);
         };
         if (!isRecord(r) || !isScalar(r.bcd)) throw badRow();
-        if (String(r.bcd) !== park.code) {
-          saveDebugResponse(`${park.code}-list-park`, body);
-          throw new Error(`一覧データが別の公園のものです (公園:${park.name} 応答:${r.bcd})`);
+        const rowPark = target.parks.get(String(r.bcd));
+        if (!rowPark) {
+          if (!target.area) {
+            saveDebugResponse(`${park.code}-list-park`, body);
+            throw new Error(`一覧データが別の公園のものです (公園:${park.name} 応答:${r.bcd})`);
+          }
+          others.add(String(r.bcd)); // 地域の中の、監視していない公園(都がテニスの公園を足したときなど)。使わない
+          continue;
         }
+        ours++;
         if (Number(r.mediaFlg) === 2) continue; // 予約ボタンが出ない行(画面では「-」)
         const useYmd = r.useYmd;
         const startZones = r.sTimeZones ?? r.sTime;
@@ -540,20 +576,32 @@ function createListScraper({
         const starts = String(startZones).split('|');
         const ends = String(endZones).split('|');
         for (let i = 0; i < starts.length; i++) {
-          const key = `${useYmd}|${starts[i]}`;
+          const key = `${rowPark.code}|${useYmd}|${starts[i]}`; // 地域でまとめて取るときは公園も分ける
           const prev = byKey.get(key);
           const count = Number(r.fieldCnt) || 0;
           if (prev) prev.count += count;
-          else byKey.set(key, { facility: park.name, date: ymdToIso(String(useYmd)), time: `${formatTime(Number(starts[i]))}-${formatTime(Number(ends[i] ?? starts[i]))}`, count });
+          else byKey.set(key, { facility: rowPark.name, date: ymdToIso(String(useYmd)), time: `${formatTime(Number(starts[i]))}-${formatTime(Number(ends[i] ?? starts[i]))}`, count });
         }
       }
       if (results.length === 0 || typeof next !== 'number' || next > all) break;
       offset = next;
     }
+    if (target.area && others.size > 0) {
+      // 監視している公園の行が 1 つも無く、ほかの公園の行だけ = 頼んだ地域が通じていない(セッション未認識の症状)とみなす
+      if (ours === 0) {
+        saveDebugResponse(`${park.code}-list-park`, '');
+        throw new Error(`一覧データが別の公園のものです (地域:${park.name} 応答:${[...others].join(',')})`);
+      }
+      if (!warnedOthers) {
+        warnedOthers = true;
+        log(`${park.name}: 監視していない公園の行がありました(使いません): ${[...others].join(',')}`);
+      }
+    }
     return { slots: [...byKey.values()].filter((s) => s.count > 0), total: byKey.size };
   }
 
-  async function fetchPark(park: Park, fromYmd: string, state: PollState): Promise<Slot[]> {
+  async function fetchTarget(target: ListTarget, fromYmd: string, state: PollState): Promise<Slot[]> {
+    const park = { name: target.name, code: target.code };
     for (let attempt = 1; ; attempt++) {
       let session: ListSession | null | undefined = pool.get(park.code);
       if (session && (now() - session.createdAt > sessionMaxAgeMs || now() - session.usedAt > sessionIdleMaxMs)) {
@@ -577,14 +625,14 @@ function createListScraper({
         let slots: Slot[];
         let total: number;
         try {
-          ({ slots, total } = await fetchList(session, park, fromYmd, { skipFirstInterval: reused }));
+          ({ slots, total } = await fetchList(session, target, fromYmd, { skipFirstInterval: reused }));
         } catch (err) {
           const e = toError(err);
           // 都サイトの一時的な失敗(ErrManager)は、セッションを作り直さず同じセッションで 1 回だけ取り直す(増える往復が 2 → 1。
           // 照会の 6〜8% で約 7 秒遅れていたのが 3〜4 秒になる)。これも失敗したら、下の catch で従来どおりセッションを作り直す
           if (!e.transient || !retrySameSession) throw e;
           log(`${park.name}: 都サイトの一時エラーのため、同じセッションで取り直します (${e.message})`);
-          ({ slots, total } = await fetchList(session, park, fromYmd));
+          ({ slots, total } = await fetchList(session, target, fromYmd));
         }
         if (total === 0 && reused && recheckEmpty) {
           // (AUTO_LIST_RECHECK_EMPTY=1 のときだけ)使い回したセッションで空 → 新しいセッションで 1 回だけ取り直して確かめる
@@ -592,7 +640,7 @@ function createListScraper({
           const fresh = await openListSession();
           pool.set(park.code, fresh);
           created++;
-          ({ slots, total } = await fetchList(fresh, park, fromYmd));
+          ({ slots, total } = await fetchList(fresh, target, fromYmd));
           log(`${park.name}: 一覧が空だったので新しいセッションで取り直しました(${total === 0 ? '空きなしを確認' : `${slots.length} 件`})`);
         }
         return slots;
@@ -615,18 +663,18 @@ function createListScraper({
     const errors: SiteError[] = [];
     const failures: ScrapeFailure[] = [];
     const results = await Promise.all(
-      parks.map(async (park) => {
+      targets.map(async (target) => {
         try {
-          return await fetchPark(park, fromYmd, state);
+          return await fetchTarget(target, fromYmd, state);
         } catch (err) {
           const e = toError(err);
           errors.push(e);
-          failures.push({ park, week: null, error: e });
+          for (const park of target.parks.values()) failures.push({ park, week: null, error: e });
           return null;
         }
       })
     );
-    if (errors.length > 0 && (errors.some((e) => e.siteNotice) || errors.length >= parks.length)) throw errors.find((e) => e.siteNotice) || errors[0];
+    if (errors.length > 0 && (errors.some((e) => e.siteNotice) || errors.length >= targets.length)) throw errors.find((e) => e.siteNotice) || errors[0];
     const slots: SlotList = results.filter((r) => !!r).flat();
     slots.failures = failures;
     return slots;
