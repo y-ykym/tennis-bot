@@ -8,6 +8,15 @@ import { AUTO_BOOKING } from '../lib/config.ts';
 import { jstEndOfDaySec, daysBetween, addDaysIso, jstTodayIso } from '../lib/date.ts';
 import { buildFlexMessage, formatMessage } from '../lib/notify.ts';
 
+// 2026-12-02 から本番の予約者は平日・土日祝とも A(lib/config.ts)。ここの試験は A・B 2 名義の仕組み
+// (名義を替えた乗り換え・B 未設定の見送りなど)を確かめるため、従来の割り当て(平日 B・土日祝 A)で動かす
+const PRODUCTION_PERSON_BY_DAY = { ...AUTO_BOOKING.PERSON_BY_DAY };
+AUTO_BOOKING.PERSON_BY_DAY = { weekday: 'B', holiday: 'A' };
+
+test('本番の予約者は平日・土日祝とも A(2026-12-02 本人決定。B は使わない)', () => {
+  assert.deepEqual(PRODUCTION_PERSON_BY_DAY, { weekday: 'A', holiday: 'A' });
+});
+
 const TODAY = '2026-09-14'; // 月曜
 const slot = (facility, date, time, count = 1) => ({ facility, date, time, count });
 

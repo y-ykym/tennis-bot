@@ -42,8 +42,9 @@ const AUTO_BOOKING = {
   DEFAULT_EVENT_MINUTES: 120,
   // 同じ利用日に候補が複数あるときの時間帯(開始時刻)の優先順。2026-09-17 に変更
   HOUR_PRIORITY: [11, 9, 15, 13, 17, 19],
-  // 予約者: 平日(利用日基準)は B、土日祝は A
-  PERSON_BY_DAY: { weekday: 'B', holiday: 'A' } satisfies { weekday: Person; holiday: Person },
+  // 予約者: 平日・土日祝とも A(2026-12-02 本人決定。12/1 のサイトのお知らせ「過剰な回数のアクセス」を受け、
+  // 利用者登録の抹消のリスクを A だけに絞る。それまでは平日 B・土日祝 A。B のパスワードは Pi・Worker から外した)
+  PERSON_BY_DAY: { weekday: 'A', holiday: 'A' } satisfies { weekday: Person; holiday: Person },
   // 申込人数
   PEOPLE: 2,
   // Pi 側の空き照会の間隔(ミリ秒)と、その下限(これより短くしない。要件 §7)。

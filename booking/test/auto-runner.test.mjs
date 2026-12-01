@@ -10,6 +10,10 @@ import { createBookingQueue } from '../src/booking-queue.ts';
 import { verifyCancelToken } from '../src/cancel-token.ts';
 
 import { AUTO_BOOKING } from '../../lib/config.ts';
+
+// 2026-12-02 から本番の予約者は平日・土日祝とも A(lib/config.ts)。ここの試験は A・B 2 名義の仕組み
+// (名義を替えた乗り換え・B 未設定の見送りなど)を確かめるため、従来の割り当て(平日 B・土日祝 A)で動かす
+AUTO_BOOKING.PERSON_BY_DAY = { weekday: 'B', holiday: 'A' };
 // このファイルのテストの多くは土日の日付で「上限 1 件」の動きを見ているので、土日祝の上限もここでは 1 件に固定する。
 // 本番の値(土日祝 2 件。2026-11-21)での動きは「土日祝は 1 日 2 件まで」のテストで、値を戻して確かめる
 const HOLIDAY_MAX = AUTO_BOOKING.MAX_PER_DAY_HOLIDAY;
