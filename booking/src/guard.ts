@@ -10,11 +10,11 @@
 // ※ ブラウザの中で実行する関数(src/site-inpage.ts)からは使えない(関数ごとブラウザへ送るので、外の関数を呼べない)。
 //    そちらは関数の中に同じ確認を書いてある
 // ============================================================
-import { isArrayOf, isRecord, isSlot, isSlotRef, isUnknownArray, toError } from '../../lib/guard.ts';
+import { isArrayOf, isPerson, isRecord, isSlot, isSlotRef, isUnknownArray, toError } from '../../lib/guard.ts';
 import type { Slot } from '../../lib/types.ts';
 import type { AttemptInfo, AutoStateData, BookingPayload, ExclusionSlot, LineMessage, ListedReservation, OwnEntry, SeenInfo, SiteList } from './types.ts';
 
-export { isArrayOf, isRecord, isUnknownArray, toError };
+export { isArrayOf, isPerson, isRecord, isUnknownArray, toError };
 
 export const isString = (v: unknown): v is string => typeof v === 'string';
 const isOptString = (v: unknown): v is string | null | undefined => v == null || typeof v === 'string';

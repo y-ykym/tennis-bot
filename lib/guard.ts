@@ -16,6 +16,7 @@ import type {
   CancelLineResponse,
   CancelResponse,
   Exclusions,
+  Person,
   Plan,
   PlansResponse,
   SiteError,
@@ -47,6 +48,11 @@ export function isUnknownArray(v: unknown): v is unknown[] {
 
 export function isArrayOf<T>(v: unknown, guard: (item: unknown) => item is T): v is T[] {
   return isUnknownArray(v) && v.every(guard);
+}
+
+// 名義(A / B)か
+export function isPerson(v: unknown): v is Person {
+  return v === 'A' || v === 'B';
 }
 
 const isString = (v: unknown): v is string => typeof v === 'string';
