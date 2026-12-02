@@ -97,7 +97,7 @@ ssh pi
 推奨は「一度保存して中身を確認してから実行」の2段階です。
 
 ```bash
-curl -fsSLo pi-init.sh https://raw.githubusercontent.com/y-ykym/tennis-court-monitor/main/booking/pc/pi-init.sh
+curl -fsSLo pi-init.sh https://raw.githubusercontent.com/y-ykym/tennis-bot/main/booking/pc/pi-init.sh
 less pi-init.sh        # 中身を確認(q で閉じる)
 bash pi-init.sh
 ```

@@ -10,7 +10,7 @@
 #   7. OS・カーネル・Docker の自動更新(unattended-upgrades。毎朝 4 時、必要なら 4:30 に再起動)
 #
 # 使い方(Pi に SSH して。一度保存して中身を確認してから実行する):
-#   curl -fsSLo pi-init.sh https://raw.githubusercontent.com/y-ykym/tennis-court-monitor/main/booking/pc/pi-init.sh
+#   curl -fsSLo pi-init.sh https://raw.githubusercontent.com/y-ykym/tennis-bot/main/booking/pc/pi-init.sh
 #   less pi-init.sh
 #   bash pi-init.sh
 # 終わったら一度ログアウト→再ログイン(docker グループ反映)。EEPROM 更新が入ったら sudo reboot。
@@ -18,7 +18,7 @@
 # ============================================================
 set -euo pipefail
 
-REPO_URL="https://github.com/y-ykym/tennis-court-monitor.git"
+REPO_URL="https://github.com/y-ykym/tennis-bot.git"
 REPO_DIR="$HOME/tennis-court-monitor"
 CURRENT_STEP="(開始前)"
 # 各ステップの前に「何をするか」を表示し、失敗時にはどのステップで止まったかを出す
