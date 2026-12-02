@@ -63,6 +63,7 @@ import { parseReservations, findReservation, isReservationListPage, pageIdOf } f
 import fs from 'node:fs';
 import path from 'node:path';
 import { errorMessage, firstLine, prop, str } from './guard.ts';
+import { siteErrorMessage } from '../../lib/site-message.ts';
 import { CONFIRM_SCRIPTS, createScriptStash } from './confirm-scripts.ts';
 import type { Browser, BrowserContext, BrowserContextOptions, LaunchOptions as ChromiumLaunchOptions, Page } from 'playwright';
 import type { BrowserBundle, LaunchOptions, Log, MaybeCredentials, Phase, Prefetched, Reservation, ReserveDiag, ReserveOptions, ReserveResult, ReserveSlot, ReserveStatus, SearchEntry } from './types.ts';
@@ -808,19 +809,5 @@ export function redactPersonal(text: unknown, credentials: { userId?: string | n
   return out;
 }
 
-// 画面に埋め込まれたサイト側のエラー文言を読む。
-// サイトは失敗時に同じ画面を再表示し、<body onload="…errorMsg(&quot;文言&quot;, 0)…"> または showAlert(…) で文言を出す
-// (モーダル表示なので page.on('dialog') では拾えない)。本文(innerText)の先頭は全ページ共通の非表示モーダル
-// 「ご利用環境 × 対応ブラウザ …」なので、本文から理由を切り出すと誤る(2026-10-26 / 11-01 に「予約」後の
-// 「エラーが発生しました。(施設予約に失敗しました。)」= 先を越された が error と記録され、無駄にやり直していた)。
-// 戻り値: 文言(HTML エンティティと <BR> を戻したもの)。無ければ ''
-export function siteErrorMessage(html: string | null | undefined): string {
-  // 文言の中に引用符は入らない前提で、引用符を含まない範囲だけを取る(通常の確認画面は errorMsg(&quot;&quot;, 0) と空なので '' になる)
-  const m = String(html || '').match(/(?:errorMsg|showAlert)\((?:&quot;|["'])((?:(?!&quot;)[^"'\n]){0,200})(?:&quot;|["'])\s*[,)]/);
-  const text = m?.[1];
-  if (!text || !text.trim()) return '';
-  return text
-    .replace(/&lt;BR\s*\/?&gt;|<BR\s*\/?>/gi, ' ')
-    .replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-    .replace(/\s+/g, ' ').trim();
-}
+// 画面に埋め込まれたサイト側のエラー文言を読む(Worker の取消でも使うため lib/site-message.ts へ移した。2026-12-03)
+export { siteErrorMessage };

@@ -33,6 +33,7 @@
 // ============================================================
 
 import { errorMessage, errorName } from './guard.ts';
+import { siteErrorMessage } from '../../lib/site-message.ts';
 import type { Log, Reservation } from './types.ts';
 
 // 予約サイトの利用者番号とパスワード
@@ -483,7 +484,9 @@ export async function cancelReservation(credentials: CredentialsInput, target: C
       return { status: 'success', reservation: found };
     }
     const page = pageId(result) ?? '不明';
-    log(`取消 POST の応答が完了画面ではありません (${page})`);
+    // サイトが断った理由(画面に埋め込まれた文言)も残す。2026-12-02 21:24 は一覧が返っただけで理由が分からなかった
+    const why = siteErrorMessage(result);
+    log(`取消 POST の応答が完了画面ではありません (${page}${why ? `。サイトの文言「${why}」` : '。サイトの文言なし'})`);
     if (await goneFromList(request, found, result, log)) return { status: 'success', reservation: found, verifiedByList: true };
     return { status: 'failed', reservation: found, page };
   } finally {

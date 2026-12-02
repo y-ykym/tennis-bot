@@ -176,6 +176,18 @@ test('cancel: 一覧を開き直して予約が残っていれば failed のま�
   assert.equal(result.status, 'failed');
 });
 
+test('cancel: 完了画面でないとき、サイトが埋め込んだ文言をログに残す(2026-12-02 21:24 は理由が分からなかった)', async () => {
+  const refused = html.replace('<body', '<body onload="javascript:msgHide();javascript:errorMsg(&quot;キャンセルできませんでした。&quot;, 0);"');
+  const { result, logs } = await runCancel({ cancelPost: () => Promise.resolve(pageOf(refused)), listAfter: html });
+  assert.equal(result.status, 'failed');
+  assert.ok(logs.some((l) => l.includes('prwha1000.jsp') && l.includes('サイトの文言「キャンセルできませんでした。」')), logs.join('\n'));
+});
+
+test('cancel: 文言が無ければ「サイトの文言なし」と残す', async () => {
+  const { logs } = await runCancel({ cancelPost: () => Promise.resolve(pageOf('<!-- pawab2000.jsp --><html></html>')), listAfter: html });
+  assert.ok(logs.some((l) => l.includes('サイトの文言なし')), logs.join('\n'));
+});
+
 test('cancel: 取消 POST が通信エラーでも、時間が残っていれば一覧で確かめる', async () => {
   const { result } = await runCancel({ cancelPost: () => Promise.reject(new Error('network')), listAfter: withoutRow2 });
   assert.equal(result.status, 'success');
