@@ -166,7 +166,7 @@ Gen3 化(任意。数日安定してから): `/boot/firmware/config.txt` に `dt
 ## §6 予約サーバーの起動と疎通確認
 
 ```bash
-cd ~/tennis-court-monitor/booking/pc
+cd ~/tennis-bot/booking/pc
 nano .env          # 値を入力(下表)。パスワードは本人が入力。ファイルは git 管理外
 docker compose up -d --build      # 初回ビルド 10〜15 分
 docker compose logs -f registrar  # 「登録しました: xxxx.trycloudflare.com」が出たら Ctrl+C
@@ -210,7 +210,7 @@ docker compose ps                                                      # 3 サ�
 - **夜間の成立カード**: 0:00〜8:00 に自動予約が成立したときの LINE カードは、その場では送らず 8:00 にまとめて送る(本人依頼 2026-10-26。`NIGHT_HOLD=0` でやめる。溜まり分は `/var/lib/booking/pending-morning.json`、`auto-check.sh` に件数が出る)。手動の「よやく」の結果・reCAPTCHA の確認依頼・失敗のカードはその場で送る
 - **ログ**: `docker compose logs` はコンテナを作り直すと消える。サーバーのログは `/var/lib/booking/logs/server-YYYY-MM-DD.log`(volume。30 日分。`LOG_KEEP_DAYS`。2026-11-24 に 7 → 30)にも残る(2026-10-25)。
   予約の試行の内訳(経路・所要・やり直しの理由)は `./auto-stats.sh 7 --list` の各行末〔…〕にも出る
-- **更新**: `cd ~/tennis-court-monitor/booking/pc && git pull && docker compose up -d --build`
+- **更新**: `cd ~/tennis-bot/booking/pc && git pull && docker compose up -d --build`
   **pull と再ビルドは必ずセットで**(2026-11-28 に booking/ を TypeScript にして、起動するファイルが `server/server.ts`・`server/register.ts` に変わった。
   URL 登録(registrar)の起動コマンドは `docker-compose.yml` に、サーバーの起動コマンドはイメージの中にあるので、片方だけ新しいと起動できない)。
   **前の版へ戻すとき**も同じ: イメージを戻すなら `git checkout <前のコミット>` で `docker-compose.yml` も前の版にしてから `docker compose up -d`
@@ -227,7 +227,7 @@ docker compose ps                                                      # 3 サ�
   `docker compose build --pull` を繰り返しても新しくならない(2026-10-13 に判明。それまで月初のお知らせでこの手順を案内していた)。
   更新は定期には行わない(古い版でも開くのは都の予約サイトだけで、上げると手順が壊れる危険のほうが大きいため。2026-10-13 本人決定)。予約サイトで動かなくなったときなどに、リポジトリ側で両方の版を上げて(`npm install playwright@<版>` → テスト)push し、Pi で予約が動いていない時間(毎時 0 分は避ける)に:
   ```bash
-  cd ~/tennis-court-monitor/booking/pc && git pull --ff-only && docker compose build booking && docker compose up -d
+  cd ~/tennis-bot/booking/pc && git pull --ff-only && docker compose build booking && docker compose up -d
   ./pi-check.sh
   ./auto-check.sh   # 2〜3 分たってから(作り直し直後は「起動直後」と出る)。「✔ 動いている」が出れば完了
   ```

@@ -105,7 +105,7 @@
 4. 実機テストは**利用日が 4 日以上先の枠**で行う(自動予約の対象は常にこの範囲なので、テスト予約は当日中なら無料で取り消せる。取消は LINE の「よやく」→「キャンセル」)。**テスト予約も本物の予約**なので、事前に本人へ枠と回数を伝えて了解を取る。**利用日=今日+4 日 の枠は避ける**(取消猶予が短い)
 5. 反映手順(本人が実行。1 ステップずつ):
    - Worker: `cd worker && npm test && npx wrangler deploy`
-   - Pi: `git pull --rebase origin main && git push` → `ssh pi 'cd ~/tennis-court-monitor && git pull --ff-only && cd booking/pc && docker compose build booking && docker compose up -d'`(**毎時 0 分前後は避ける**)
+   - Pi: `git pull --rebase origin main && git push` → `ssh pi 'cd ~/tennis-bot && git pull --ff-only && cd booking/pc && docker compose build booking && docker compose up -d'`(**毎時 0 分前後は避ける**)
    - Actions 側は push で次回から反映。新しい Secrets/Variables が要るなら名前と用途を書いて本人に登録してもらう
    - 稼働開始は自動予約 OFF(または dry-run)で数日回し、振り分けのログを本人と見てから ON にする
 6. 文書更新: `README.md`(ファイル構成・フェーズ3 の章)、`docs/予約空き監視_要件定義書.md`(§13 としてフェーズ3)、`docs/引き継ぎ_フェーズ2運用.md`(稼働中の表・TODO)。要件と確定事項(本書 §2・§3)を残す

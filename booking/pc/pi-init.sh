@@ -19,7 +19,7 @@
 set -euo pipefail
 
 REPO_URL="https://github.com/y-ykym/tennis-bot.git"
-REPO_DIR="$HOME/tennis-court-monitor"
+REPO_DIR="$HOME/tennis-bot"
 CURRENT_STEP="(開始前)"
 # 各ステップの前に「何をするか」を表示し、失敗時にはどのステップで止まったかを出す
 step() { CURRENT_STEP="$*"; printf '\n\033[1;32m== %s\033[0m\n' "$*"; }

@@ -5,7 +5,7 @@
 #   ./calendar-sync.sh A          A だけ
 #   ./calendar-sync.sh --dry      何をするかだけ表示(カレンダーには触らない。初回の確認に)
 #   ./calendar-sync.sh B --dry
-# Mac から: ssh pi '~/tennis-court-monitor/booking/pc/calendar-sync.sh --dry'
+# Mac から: ssh pi '~/tennis-bot/booking/pc/calendar-sync.sh --dry'
 # ============================================================
 set -u
 cd "$(dirname "$0")"

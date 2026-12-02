@@ -5,7 +5,7 @@
 #   ./auto-stats.sh            直近 30 日
 #   ./auto-stats.sh 14         直近 14 日
 #   ./auto-stats.sh 30 --list  取れなかった枠の一覧も出す
-# Mac から: ssh pi '~/tennis-court-monitor/booking/pc/auto-stats.sh 30 --list'
+# Mac から: ssh pi '~/tennis-bot/booking/pc/auto-stats.sh 30 --list'
 # 記録の中身は booking/src/auto-events.ts の冒頭。Pi に jq は無いので python3 で読む
 # ============================================================
 set -u

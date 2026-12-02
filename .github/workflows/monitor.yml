@@ -1,4 +1,4 @@
-name: tennis-court-monitor
+name: tennis-bot
 
 # 定期起動は cron-job.org から3分おきに workflow_dispatch API を叩いて行う。
 # (GitHubのschedule(cron)がこのアカウントで極端に間引かれる問題への対応。

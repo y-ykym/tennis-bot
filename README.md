@@ -186,7 +186,7 @@ worker/                      フェーズ1.5 予約確認ボット + 1.6 予約�
    npm run test:logic   # モックデータでロジック確認(サイトアクセスなし)
    npm run dry-run      # 実サイト取得→通知内容の表示のみ(LINE送信なし)
    ```
-4. **手動テスト**: GitHubの Actions タブ → tennis-court-monitor → Run workflow。
+4. **手動テスト**: GitHubの Actions タブ → tennis-bot → Run workflow。
    実行モードで `mock-test` を選ぶと、サイトにアクセスせずモックデータで実際にLINEへ
    送信でき、通知経路とFlexカードの見た目を確認できる(state.jsonは更新されない)。
    `normal` は本番同等の実行。初回は state.json が空なので、監視対象の空きがあれば通知が届く
@@ -550,7 +550,7 @@ AUTO_BOOKING=off       # off(既定): ループを起動しない / dry-run: 照
 `WORKER_URL`・`BOOKING_SIGNING_SECRET`・`LINE_*` は既存の値をそのまま使います(新しい Secret は不要)。反映は他の変更と同じ:
 
 ```bash
-ssh pi 'cd ~/tennis-court-monitor && git pull --ff-only && cd booking/pc && docker compose build booking && docker compose up -d'
+ssh pi 'cd ~/tennis-bot && git pull --ff-only && cd booking/pc && docker compose build booking && docker compose up -d'
 docker compose logs -f booking | grep '\[auto\]'          # 振り分けのログ(見送りの理由も出る)
 curl -s http://localhost:8080/auto/status | jq             # mode・最終照会・行列
 curl -s https://<WorkerのURL>/booking/status   # (従来) Pi の登録
@@ -598,7 +598,7 @@ cd booking && node scripts/auto-tick.mjs --mock ../test/mock-slots.json --all-ne
   次の照会は「前回の開始から間隔ぶん後」。照会が間隔を超えたら 15 秒だけ空けて次へ。
   **間隔は時間帯(JST)で変える**(`AUTO_BOOKING.POLL_SCHEDULE`): 9:00〜10:00・11:00〜12:00・16:00〜20:00・0:00〜1:00 は 1 分、12:00〜13:00・20:00〜24:00 と毎月 22 日の 0:00〜1:00 は 30 秒、7:00〜9:00・10:00〜11:00・13:00〜16:00 は 2 分、1:00〜2:00 は 3 分、2:00〜7:00 は 10 分。毎回 ±5 秒(30 秒の時間帯は 30〜35 秒)ランダムにぶらす(2026-12-01 時点。1 日約 1,200 回、照会 1 回 = 江東区まとめて 1 本。経緯は `lib/config.ts` のコメントと要件定義書 §13.4'''''')。
   **調整の材料**: Pi が枠の出現・消滅・試行を `/var/lib/booking/auto-events.jsonl` に記録している(2026-10-11〜。コンテナを作り直しても残る)。
-  `ssh pi '~/tennis-court-monitor/booking/pc/auto-stats.sh 30 --list'` で時台別・間隔別に「5 分未満で消えた」「先を越された」が見られる。
+  `ssh pi '~/tennis-bot/booking/pc/auto-stats.sh 30 --list'` で時台別・間隔別に「5 分未満で消えた」「先を越された」が見られる。
   同じコマンドの「所要(週ごと)」に、照会と予約の各段階(枠選択・確認画面・「予約」の応答など)に何秒かかっているかと成立率が、「起動の記録」に新しい版を反映した境目が出る(2026-11-24〜。改修の効果はここで比べる)
   失敗時のレスポンスはコンテナに溜めない(`SCRAPE_DEBUG_DIR=''`)
 - サーバーへの負荷の目安(2026-10-11 時点): Actions 3 分おき ≒ 1 日 8,600 回、Pi ≒ 1 日 18,900 回(照会 1,050 回 × 18)。合計で平均 1 秒に 0.32 回、画像やスクリプトは取らない軽い照会のみ
@@ -863,7 +863,7 @@ LINE の決まり(変えられないこと):
 2. Pi を再ビルドします(成立カードにもボタンが付くように)
 
    ```bash
-   ssh pi 'cd ~/tennis-court-monitor && git pull --ff-only && cd booking/pc && docker compose build booking && docker compose up -d'
+   ssh pi 'cd ~/tennis-bot && git pull --ff-only && cd booking/pc && docker compose build booking && docker compose up -d'
    ```
 
 3. スマホの LINE でグループに `へるぷ` と送り、返ってきたカードの下に 6 つのボタンが並ぶこと、「📅 予約の一覧」を押すと「よやく」が送られて一覧カードが返ることを確認します。GitHub Actions の空き通知は次の空き通知カードで確認します
@@ -955,7 +955,7 @@ LINE の決まり(変えられないこと):
 - **毎時 0 分**(Pi の生存監視と同じ Cron)
 - LINE からの予約・自動予約・キャンセルが成立した**直後**にも 1 回
 - `worker/wrangler.toml` の `CALENDAR_SYNC` が `"on"` で同期、`"dry"` でやることをログに出すだけ(カレンダーには触らない。初回の確認用)、`"off"` で停止。変えたら deploy
-- 手で 1 回頼むには Pi で `~/tennis-court-monitor/booking/pc/calendar-sync.sh`(`--dry` でやることだけ表示、`A` / `B` で人を絞る)。Mac からは `ssh pi '~/tennis-court-monitor/booking/pc/calendar-sync.sh --dry'`
+- 手で 1 回頼むには Pi で `~/tennis-bot/booking/pc/calendar-sync.sh`(`--dry` でやることだけ表示、`A` / `B` で人を絞る)。Mac からは `ssh pi '~/tennis-bot/booking/pc/calendar-sync.sh --dry'`
 
 ### 仕組み(要点)
 

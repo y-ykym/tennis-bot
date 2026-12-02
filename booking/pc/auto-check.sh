@@ -3,7 +3,7 @@
 # フェーズ3 自動予約が「いま動いているか」を Pi 上でまとめて確認する。
 #   ./auto-check.sh            判定・直近の照会・自動予約した枠・直近 2 日の試行・24 時間の振り分けログ
 #   ./auto-check.sh --raw      上記に加えて /auto/status と auto-state.json をそのまま出す
-# Mac から: ssh pi '~/tennis-court-monitor/booking/pc/auto-check.sh'
+# Mac から: ssh pi '~/tennis-bot/booking/pc/auto-check.sh'
 # 判定の目安: mode=on・LINE のスイッチ ON・最後の照会が 5 分以内 なら「動いている」
 # (Pi に jq は無いので JSON は python3 で読む)
 # ============================================================
