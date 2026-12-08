@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  slotKey, isPenaltyPeriod, isFreeCancelLastDay, isPastLastDayDeadline, personFor, classifySlot, sortCandidates, planAutoBooking, splitForNotification, maxPerDayFor,
+  slotKey, isPenaltyPeriod, isFreeCancelLastDay, isPastLastDayDeadline, personFor, classifySlot, sortCandidates, planAutoBooking, splitForNotification, shouldSkipPolling, maxPerDayFor,
   findPlaceConflict, filterPlaceConflicts, pickUpgradeVictim, pickConflictVictims,
 } from '../lib/auto-rules.ts';
 import { AUTO_BOOKING } from '../lib/config.ts';
@@ -350,4 +350,14 @@ test('上限前の乗り換え(2026-11-30): pickConflictVictims は候補とぶ�
   const tb = [{ source: 'tennisbear', date: D, start: '19:00', end: '21:00' }];
   assert.equal(pickConflictVictims(cand, [kameido15, kiba19], { protectedPlans: tb }), null, 'テニスベアの予定がある予約は取り消さない');
   assert.deepEqual(pickConflictVictims(cand, [kameido15], { protectedPlans: tb }), [kameido15]);
+});
+
+test('照会を飛ばすか(2026-12-08): 「つうちおふ」中で Pi の自動予約が生きて動いているときだけ飛ばす。Pi が止まっている・状態が取れないときは照会する', () => {
+  const base = { dates: [], slots: [] };
+  assert.equal(shouldSkipPolling({ ...base, alive: true, active: true, notifyEnabled: false }), true);
+  assert.equal(shouldSkipPolling({ ...base, alive: true, active: true, notifyEnabled: true }), false);
+  assert.equal(shouldSkipPolling({ ...base, alive: true, active: true }), false); // 古い Worker(項目なし)は照会する
+  assert.equal(shouldSkipPolling({ ...base, alive: false, active: false, notifyEnabled: false }), false); // Pi が止まっている → 受け皿として照会
+  assert.equal(shouldSkipPolling({ ...base, alive: true, active: false, notifyEnabled: false }), false); // 自動予約が停止中
+  assert.equal(shouldSkipPolling(null), false); // 状態が取れない
 });

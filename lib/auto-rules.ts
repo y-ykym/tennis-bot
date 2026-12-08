@@ -222,6 +222,14 @@ function splitForNotification<T extends SlotRef>(
   return { notify, suppressed, piAlive };
 }
 
+// Actions 側: 空きの照会そのものを飛ばすか(2026-12-08 本人決定)。
+//   LINE の「つうちおふ」で空き通知を止めていて、Pi の自動予約が生きて動いている間は、Actions が照会しても通知する先が無い。
+//   都サイトへの通信を減らすため照会しない(2026-12-01 のサイトのお知らせ「過剰な回数のアクセス」を受けて)。
+//   Pi が止まっている・状態が取れないときは従来どおり照会する(受け皿)
+function shouldSkipPolling(autoState: AutoState | null | undefined): boolean {
+  return !!autoState && autoState.notifyEnabled === false && !!(autoState.alive && autoState.active);
+}
+
 // "HH:MM" → その日の 0:00 からの分。読めなければ null
 function minutesOf(hhmm: string | null | undefined): number | null {
   const m = String(hhmm ?? '').match(/^(\d{1,2}):(\d{2})$/);
@@ -389,6 +397,7 @@ export {
   sortCandidates,
   planAutoBooking,
   splitForNotification,
+  shouldSkipPolling,
   findPlaceConflict,
   pickUpgradeVictim,
   pickConflictVictims,

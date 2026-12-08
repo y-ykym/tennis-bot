@@ -16,13 +16,14 @@
 // 予定との突き合わせ(2026-09-27): 通知する枠が残ったら、Worker の GET /auto/plans から A・B の予定(都の予約 + テニスベア)を取り、
 //   時間が重なる枠は通知しない。時間が接する枠は同じ公園のものだけ通知する(自動予約と同じルール。lib/auto-rules.ts の filterPlaceConflicts)。
 //   予定が取れなければ従来どおり全部通知(安全側)
+// 「つうちおふ」中(2026-12-08): Pi の自動予約が動いていれば照会そのものをしない(lib/auto-rules.ts の shouldSkipPolling)
 // ============================================================
 import fs from 'node:fs';
 import { scrapeAvailability, createListScraper } from './lib/scrape.ts';
 import { filterTargetSlots } from './lib/filter.ts';
 import { loadState, diffNewSlots, saveState } from './lib/state.ts';
 import { sendLineMessage, formatMessage, warmupBookingServer } from './lib/notify.ts';
-import { splitForNotification, filterPlaceConflicts } from './lib/auto-rules.ts';
+import { splitForNotification, filterPlaceConflicts, shouldSkipPolling } from './lib/auto-rules.ts';
 import { fetchAutoState, fetchPlans } from './lib/auto-client.ts';
 import { isArrayOf, isRecord, isSlot, toError } from './lib/guard.ts';
 import type { SlotList } from './lib/types.ts';
@@ -30,6 +31,18 @@ import type { SlotList } from './lib/types.ts';
 const DRY_RUN = process.argv.includes('--dry-run');
 
 async function main(): Promise<void> {
+  const booking = process.env.BOOKING_BASE_URL && process.env.BOOKING_SIGNING_SECRET
+    ? { base: process.env.BOOKING_BASE_URL, secret: process.env.BOOKING_SIGNING_SECRET }
+    : null;
+
+  // 0. Pi の状態を先に取る。「つうちおふ」中で Pi の自動予約が動いていれば、照会しても通知する先が無いので照会しない(2026-12-08)。
+  //    state.json も書き換えない(「つうちおん」に戻した最初の回は、その時点の空きが新しい空きとして届く)
+  const autoState = booking ? await fetchAutoState(booking.base, booking.secret) : null;
+  if (!process.env.MOCK_SLOTS_FILE && shouldSkipPolling(autoState)) {
+    console.log('空き通知は LINE の「つうちおふ」で停止中、自動予約は Pi が稼働中のため、照会しません(都サイトへの通信を減らす)。');
+    return;
+  }
+
   // 1. 空き状況を取得
   let slots: SlotList;
   if (process.env.MOCK_SLOTS_FILE) {
@@ -71,8 +84,7 @@ async function main(): Promise<void> {
 
   // 3.5 フェーズ3: Pi の自動予約が生きていれば、対象期間の枠は通知しない(Pi が予約する)。除外枠は通知しない
   let toNotify = newSlots;
-  if (newSlots.length > 0 && process.env.BOOKING_BASE_URL && process.env.BOOKING_SIGNING_SECRET) {
-    const autoState = await fetchAutoState(process.env.BOOKING_BASE_URL, process.env.BOOKING_SIGNING_SECRET);
+  if (newSlots.length > 0 && booking) {
     const { notify, suppressed, piAlive } = splitForNotification(newSlots, { now: Date.now(), autoState });
     console.log(`自動予約(Pi): ${autoState ? (piAlive ? '稼働中' : autoState.alive ? `生存(mode=${autoState.mode || '?'}, 自動予約は停止中)` : '停止中(生存の合図なし)') : '状態不明'}${autoState?.notifyEnabled === false ? ' / 空き通知は LINE の「つうちおふ」で停止中' : ''}`);
     for (const s of suppressed) console.log(`  通知しない: ${s.slot.date} ${s.slot.time} ${s.slot.facility} (${s.reason})`);
@@ -80,8 +92,8 @@ async function main(): Promise<void> {
   }
 
   // 3.6 予定との突き合わせ: A・B の予定と時間が重なる枠は通知しない。接する枠は同じ公園のものだけ通知する(取れなければ全部通知)
-  if (toNotify.length > 0 && process.env.BOOKING_BASE_URL && process.env.BOOKING_SIGNING_SECRET) {
-    const res = await fetchPlans(process.env.BOOKING_BASE_URL, process.env.BOOKING_SIGNING_SECRET);
+  if (toNotify.length > 0 && booking) {
+    const res = await fetchPlans(booking.base, booking.secret);
     if (res) {
       const { notify, suppressed } = filterPlaceConflicts(toNotify, res.plans);
       console.log(`A・B の予定 ${res.plans.length} 件と照合${res.failed?.length ? `(取れなかった分: ${res.failed.join('、')}。その分の重なりは判定できない)` : ''}`);
