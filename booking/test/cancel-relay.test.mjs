@@ -82,3 +82,15 @@ test('cancel-relay: 終わった依頼は 10 分で忘れる', async () => {
   await relay.request('Y', 100);
   assert.equal(runs, 2);
 });
+
+test('cancel-relay(「よやく」2026-12-08): 名前・push の名目・失敗時の文面を差し替えられる', async () => {
+  const pushed = [];
+  const relay = createCancelRelay({ runCancel: async () => { throw new Error('down'); }, push: async (m, what) => pushed.push(what), name: '予約一覧', pushWhat: '予約一覧', failText: '繋がりませんでした' });
+  assert.deepEqual(await relay.request('R1', 1000), { status: 'done', reply: { text: '繋がりませんでした' } });
+  const d = deferred();
+  const slow = createCancelRelay({ runCancel: () => d.promise, push: async (m, what) => pushed.push(what), pushWhat: '予約一覧' });
+  assert.deepEqual(await slow.request('R2', 20), { status: 'pending' });
+  d.resolve({ status: 'done', reply: { text: '一覧' } });
+  await tick(10);
+  assert.deepEqual(pushed, ['予約一覧']);
+});

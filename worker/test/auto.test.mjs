@@ -6,7 +6,7 @@ import {
   MSG_AUTO_BAD_SLOT, START_HOURS, hoursRangeText, addAllowedSlot, addExcludedDate, dropAllowedSlotsAt,
 } from '../src/auto.ts';
 import { buildPostbackReply, cancelForLine } from '../src/index.ts';
-import { relayCancelToPi } from '../src/booking.ts';
+import { relayCancelToPi, relayReservationsToPi } from '../src/booking.ts';
 import { signAutoRequest } from '../src/auto.ts';
 import { MSG_AUTO_UNAVAILABLE, MSG_CANCEL_PENDING, MSG_CANCEL_RELAY_LOST } from '../src/messages.ts';
 import { handleAutoSwitchCommand, loadAutoSwitch, AUTO_ON_TEXT, AUTO_OFF_TEXT, handleNotifySwitchCommand, loadNotifySwitch } from '../src/auto.ts';
@@ -746,4 +746,35 @@ test('署名: Worker の signAutoRequest を Pi(lib/auto-client.ts の verifySig
   assert.equal(verifySignedRequest(SECRET, { method: 'POST', path: '/cancel', body: '{"a":2}', ts: h['x-booking-ts'], auth: h['x-booking-auth'] }), false);
   assert.equal(verifySignedRequest('other', { method: 'POST', path: '/cancel', body: '{"a":1}', ts: h['x-booking-ts'], auth: h['x-booking-auth'] }), false);
   assert.equal(verifySignedRequest(SECRET, { method: 'POST', path: '/cancel', body: '{"a":1}', ts: String(ts - 10 * 60000), auth: (await signAutoRequest(SECRET, { method: 'POST', path: '/cancel', body: '{"a":1}', ts: ts - 10 * 60000 }))['x-booking-auth'] }), false);
+});
+
+test('relayReservationsToPi(2026-12-08): 署名付きで Pi の /reservations に頼む。done・pending・lost・offline は取消と同じ', async () => {
+  const kv = fakeKV({ booking_url: 'https://pi.example' });
+  const env = envOf(kv);
+  const seen = [];
+  const piOk = async (url, init) => {
+    seen.push(url);
+    const ok = verifySignedRequest(SECRET, { method: 'POST', path: '/reservations', body: init.body, ts: init.headers['x-booking-ts'], auth: init.headers['x-booking-auth'] });
+    assert.equal(ok, true);
+    assert.deepEqual(JSON.parse(init.body), { data: 'R1', waitMs: 20000 });
+    return Response.json({ status: 'done', reply: { text: '一覧' } });
+  };
+  assert.deepEqual(await relayReservationsToPi(env, 'R1', { fetchFn: piOk }), { status: 'done', reply: { text: '一覧' } });
+  assert.equal(seen[0], 'https://pi.example/reservations');
+  assert.deepEqual(await relayReservationsToPi(env, 'R1', { fetchFn: async () => Response.json({ status: 'pending' }) }), { status: 'pending' });
+  assert.deepEqual(await relayReservationsToPi(env, 'R1', { fetchFn: async () => new Response('not found', { status: 404 }) }), { status: 'offline' });
+  assert.deepEqual(await relayReservationsToPi(envOf(), 'R1', { fetchFn: piOk }), { status: 'offline' });
+});
+
+test('/auto/reservations-line(2026-12-08): 署名付きで一覧を返し、ログアウトは応答の後。署名なしは 401', async () => {
+  const env = envOf();
+  let loggedOut = 0;
+  const waits = [];
+  const c = { waitUntil: (p) => waits.push(p) };
+  const res = await handleAuto(signed('POST', '/auto/reservations-line', {}), env, c, { reservationsLine: async () => ({ status: 'done', reply: { text: '一覧' }, after: [async () => { loggedOut++; }] }) });
+  assert.deepEqual(await res.json(), { status: 'done', reply: { text: '一覧' } });
+  await Promise.all(waits);
+  assert.equal(loggedOut, 1);
+  const unsigned = await handleAuto(new Request('https://w.example/auto/reservations-line', { method: 'POST', body: '{}' }), env, c, { reservationsLine: async () => assert.fail() });
+  assert.equal(unsigned.status, 401);
 });

@@ -69,7 +69,7 @@ import { formatReply, MSG_FETCH_FAILED, MSG_NO_RESERVATIONS, jstTodayIso } from 
 import { buildReservationFlex, buildCancelConfirmFlex, buildCancelResultFlex, cancelFailedText, isPast, jstNowHHMM } from './flex.ts';
 import { signCancelToken, verifyCancelToken, penaltyApplies } from './cancel-token.ts';
 import { attachWeather } from './weather.ts';
-import { handleBooking, startBooking, BOOK_POSTBACK_PREFIX, MSG_BOOK, bookSlotText, relayCancelToPi } from './booking.ts';
+import { handleBooking, startBooking, BOOK_POSTBACK_PREFIX, MSG_BOOK, bookSlotText, relayCancelToPi, relayReservationsToPi } from './booking.ts';
 import { runMonitor } from './monitor.ts';
 import { handleAuto, parkCodeOf, addExcludedSlots, buildAutoSettingsReply, handleAutoPostback, handleAutoSwitchCommand, handleNotifySwitchCommand, AUTO_COMMAND_TEXT, AUTO_ON_TEXT, AUTO_OFF_TEXT, NOTIFY_ON_TEXT, NOTIFY_OFF_TEXT, AUTO_POSTBACK_PREFIX } from './auto.ts';
 import { runPenaltyAlert, PENALTY_ALERT_CRONS, DEADLINE_CRON, endOfJstDaySec, DEFAULT_PENALTY_DAYS } from './penalty-alert.ts';
@@ -82,7 +82,7 @@ import { errorMessage, errorStatus, str, toError } from './guard.ts';
 import type { CancelTokenPayload } from './cancel-token.ts';
 import type { CancelResult, CancelTarget, DeferLogout, Logout } from './site.ts';
 import type { Env, FlexMessage, Message, Person, Reply, SiteResult, TbFetchResult } from './types.ts';
-import { MSG_CANCEL_EXPIRED, MSG_CANCEL_NOT_FOUND, MSG_CANCEL_MISMATCH, MSG_CANCEL_DECLINED, MSG_CANCEL_DISABLED, MSG_CANCEL_PENDING, MSG_CANCEL_RELAY_LOST, MSG_AUTO_UNAVAILABLE } from './messages.ts';
+import { MSG_CANCEL_EXPIRED, MSG_CANCEL_NOT_FOUND, MSG_CANCEL_MISMATCH, MSG_CANCEL_DECLINED, MSG_CANCEL_DISABLED, MSG_CANCEL_PENDING, MSG_CANCEL_RELAY_LOST, MSG_AUTO_UNAVAILABLE, MSG_RESERVATIONS_PENDING, MSG_RESERVATIONS_RELAY_LOST } from './messages.ts';
 
 // 予約サイトからの取得全体の上限(waitUntil の30秒枠に返信の時間を残す)
 const FETCH_BUDGET_MS = 25000;
@@ -173,6 +173,8 @@ export default {
       cancelSite: ({ person, date, start, park, id }) => cancelForAuto(env, { person, date, start, park, id }),
       // /auto/cancel-line(LINE の取消「はい」を Pi 経由で。30 秒枠の外で最後まで見届ける。2026-11-24)
       cancelLine: (data) => cancelForLine(env, data),
+      // /auto/reservations-line(「よやく」を Pi 経由で。30 秒枠の外で一覧を最後まで取る。2026-12-08)
+      reservationsLine: () => reservationsForLine(env),
       fetchResults: () => fetchAllReservations(env, { budgetMs: PLANS_FETCH_BUDGET_MS, retryUntilMs: PLANS_RETRY_UNTIL_MS, requestTimeoutMs: PLANS_REQUEST_TIMEOUT_MS }),
       fetchTb: () => fetchAllTennisbear(env),
       // フェーズ11 /auto/calendar-sync(Pi が予約成立の直後に呼ぶ)。同期する人の分だけ都・テニスベアに取りに行く(slots)
@@ -299,12 +301,25 @@ async function replyFlexOrText(env: Env, replyToken: string, message: Message | 
 }
 
 // 予約一覧を取得して reply する(waitUntil 内で実行。例外は全て握ってログに出す)
-async function replyReservations(env: Env, replyToken: string): Promise<void> {
+async function replyReservations(env: Env, replyToken: string, { viaPi = relayReservationsToPi }: { viaPi?: typeof relayReservationsToPi | null | undefined } = {}): Promise<void> {
   const started = Date.now();
   const logouts: Logout[] = [];
-  let reply: Reply;
+  let reply: Reply | null = null;
+  let budgetMs = FETCH_BUDGET_MS;
+  // 自宅の Pi が動いていれば Pi に任せる(2026-12-08。取消と同じ仕組み)。ここは waitUntil の 30 秒で打ち切られ、
+  // 都サイトが遅い夜(1 通信 4〜7 秒)は一覧を取りきれず「繋がりませんでした」になっていた。Pi は /auto/reservations-line
+  // (30 秒の上限が無い)で最後まで取り、20 秒で取れなければ一覧を LINE に push する
+  if (viaPi && env.RESERVATIONS_VIA_PI !== '0' && env.BOOKING_KV) {
+    const relayed = await viaPi(env, crypto.randomUUID());
+    console.log(`[reservations] Pi に依頼: ${relayed.status} (${Date.now() - started}ms)`);
+    if (relayed.status === 'done' && relayed.reply?.text) reply = relayed.reply;
+    else if (relayed.status === 'pending') reply = { text: MSG_RESERVATIONS_PENDING };
+    else if (relayed.status === 'lost') reply = { text: MSG_RESERVATIONS_RELAY_LOST };
+    // offline(Pi が止まっている・繋がらない)は、ここで取る(残り時間で)
+    else budgetMs = Math.max(1000, FETCH_BUDGET_MS - (Date.now() - started));
+  }
   try {
-    reply = await buildReservationReply(env, { deferLogout: (fn) => logouts.push(fn) });
+    reply ??= await buildReservationReply(env, { budgetMs, deferLogout: (fn) => logouts.push(fn) });
   } catch (e) {
     console.error(`予約一覧の作成に失敗: ${errorMessage(e)}`);
     reply = { text: MSG_FETCH_FAILED };
@@ -550,10 +565,12 @@ export async function buildReservationReply(
     fetchSite = fetchAllReservations,
     fetchTb = fetchAllTennisbear,
     addWeather = attachWeather,
-  }: { budgetMs?: number | undefined; deferLogout?: DeferLogout | undefined; fetchSite?: typeof fetchAllReservations | undefined; fetchTb?: typeof fetchAllTennisbear | undefined; addWeather?: typeof attachWeather | undefined } = {}
+    retryUntilMs,
+    requestTimeoutMs,
+  }: { budgetMs?: number | undefined; deferLogout?: DeferLogout | undefined; fetchSite?: typeof fetchAllReservations | undefined; fetchTb?: typeof fetchAllTennisbear | undefined; addWeather?: typeof attachWeather | undefined; retryUntilMs?: number | undefined; requestTimeoutMs?: number | undefined } = {}
 ): Promise<Reply> {
   const [results, tb] = await Promise.all([
-    fetchSite(env, { budgetMs, deferLogout }),
+    fetchSite(env, { budgetMs, deferLogout, ...(retryUntilMs !== undefined ? { retryUntilMs } : {}), ...(requestTimeoutMs !== undefined ? { requestTimeoutMs } : {}) }),
     fetchTb(env).catch((e: unknown): TbFetchResult[] => {
       console.error(`[tb] 取得に失敗: ${errorMessage(e)}`);
       return [];
@@ -804,6 +821,22 @@ async function executeCancel(
 // 戻り値 { status, reply: { text, flex? } | null }。reply が null のときは何も送らない(署名不正)。カレンダーの削除とログアウトは after で返す
 const PI_CANCEL_BUDGET_MS = 100000;
 const PI_CANCEL_RETRY_UNTIL_MS = 60000;
+// Pi 経由の「よやく」(POST /auto/reservations-line)。時間の上限が無いので、Cron と同じく長めに待つ(1 通信 40 秒・全体 90 秒)。
+// ログアウトは応答の後(after)
+export async function reservationsForLine(env: Env, { build = buildReservationReply }: { build?: typeof buildReservationReply | undefined } = {}): Promise<{ status: string; reply: Reply; after: Logout[] }> {
+  const started = Date.now();
+  const after: Logout[] = [];
+  let reply: Reply;
+  try {
+    reply = await build(env, { budgetMs: CRON_FETCH_BUDGET_MS, retryUntilMs: CRON_RETRY_UNTIL_MS, requestTimeoutMs: CRON_REQUEST_TIMEOUT_MS, deferLogout: (fn) => after.push(fn) });
+  } catch (e) {
+    console.error(`[reservations-line] 一覧の作成に失敗: ${errorMessage(e)}`);
+    reply = { text: MSG_FETCH_FAILED };
+  }
+  console.log(`[reservations-line] ${reply.flex ? 'カード' : '文字'}で返します (${Date.now() - started}ms)`);
+  return { status: 'done', reply: reply.flex ? { text: reply.text, flex: reply.flex } : { text: reply.text }, after };
+}
+
 export async function cancelForLine(
   env: Env,
   data: unknown,

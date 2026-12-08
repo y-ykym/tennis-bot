@@ -59,6 +59,8 @@ export interface Env {
   BOOKING_SIGNING_SECRET?: string;
   CANCEL_ENABLED?: string; // '1' でキャンセルを受け付ける
   CANCEL_VIA_PI?: string;
+  // 「よやく」を Pi 経由で取るか(2026-12-08)。'0' で止めて従来どおり Worker が直接取る
+  RESERVATIONS_VIA_PI?: string;
 }
 
 // 予約者(平日 = B、土日祝 = A)

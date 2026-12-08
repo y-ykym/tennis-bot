@@ -192,3 +192,16 @@ test('buildReservationReply(§16): 天気の取得が失敗しても一覧は必
   assert.match(reply.text, /大島小松川公園/);
   assert.doesNotMatch(reply.text, /℃/);
 });
+
+test('reservationsForLine(2026-12-08): Pi 経由の「よやく」は長めの待ち時間で一覧を作り、ログアウトは after に回す。失敗しても文面は返す', async () => {
+  const { reservationsForLine } = await import('../src/index.ts');
+  let opts;
+  const r = await reservationsForLine(env, { build: async (_e, o) => { opts = o; o.deferLogout(async () => {}); return { text: '一覧', flex: { type: 'flex', altText: 'x', contents: {} } }; } });
+  assert.equal(r.status, 'done');
+  assert.equal(r.reply.text, '一覧');
+  assert.equal(r.reply.flex.type, 'flex');
+  assert.equal(r.after.length, 1);
+  assert.ok(opts.budgetMs > 30000, '30 秒枠より長く待つ');
+  const failed = await reservationsForLine(env, { build: async () => { throw new Error('boom'); } });
+  assert.match(failed.reply.text, /繋がりませんでした/);
+});

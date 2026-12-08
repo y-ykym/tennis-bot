@@ -128,6 +128,12 @@ async function cancelLineViaWorker(base: string, secret: string, data: unknown):
   return expectShape(await call(base, secret, 'POST', '/auto/cancel-line', { data }, { timeoutMs: CANCEL_LINE_TIMEOUT_MS }), isCancelLineResponse, '/auto/cancel-line');
 }
 
+// 「よやく」(2026-12-08): Pi が Worker に予約一覧を頼み、最後まで待つ。POST /auto/reservations-line {} → { status, reply: { text, flex? } }。
+// Worker 側は全体 90 秒まで待つ。通信の失敗は throw
+async function reservationsLineViaWorker(base: string, secret: string): Promise<CancelLineResponse> {
+  return expectShape(await call(base, secret, 'POST', '/auto/reservations-line', {}, { timeoutMs: CANCEL_LINE_TIMEOUT_MS }), isCancelLineResponse, '/auto/reservations-line');
+}
+
 async function fetchTennisbearPlans(base: string, secret: string, person: Person): Promise<TennisbearPlansResponse> {
   return expectShape(await call(base, secret, 'POST', '/auto/tennisbear', { person }), isTennisbearPlansResponse, '/auto/tennisbear');
 }
@@ -159,4 +165,4 @@ async function fetchPlansOrThrow(base: string, secret: string): Promise<PlansRes
   return data == null ? null : expectShape(data, isPlansResponse, '/auto/plans');
 }
 
-export { signRequest, verifySignedRequest, cancelLineViaWorker, fetchAutoState, sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlans, fetchPlansOrThrow, triggerCalendarSync, cancelReservationViaWorker };
+export { signRequest, verifySignedRequest, cancelLineViaWorker, reservationsLineViaWorker, fetchAutoState, sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlans, fetchPlansOrThrow, triggerCalendarSync, cancelReservationViaWorker };

@@ -22,6 +22,7 @@
 //                             隣の時間帯に別の場所の予定があれば Pi は自動予約を見送る。TB_EMAIL_*/TB_PASS_* が無い人は configured:false・events:[]。
 //                             取得に失敗したら 502(Pi は直近の結果があればそれで判定し、無ければ見送る)。イベント名は返さない・ログにも出さない
 //     POST /auto/cancel-line  { data }(LINE の取消「はい」の postback data)→ { status, reply }。Pi が webhook の 30 秒枠の外で取り消すのに使う(2026-11-24)
+//     POST /auto/reservations-line {} → { status, reply }。Pi が webhook の 30 秒枠の外で「よやく」の一覧を取るのに使う(2026-12-08)
 //     POST /auto/cancel       { person: 'A'|'B', date, start, park(公園コード), id?(予約番号) } → { status, reservation? }
 //                             Pi の「乗り換え」(2026-11-22。上位の公園を予約できた後、優先順の低い予約を取り消す)。Worker が都のサイトにログインして
 //                             その 1 件を取り消し(site.ts の cancelReservation。取消 POST は 1 回だけ)、成功したら除外枠に載せる(空いた枠を取り直さない)。
@@ -179,6 +180,7 @@ export interface HandleAutoOptions {
   runSync?: ((req: SyncRequest) => Promise<unknown>) | undefined;
   cancelSite?: ((target: AutoCancelTarget) => Promise<AutoCancelResult>) | undefined;
   cancelLine?: ((data: string) => Promise<CancelLineResult>) | undefined;
+  reservationsLine?: (() => Promise<CancelLineResult>) | undefined;
 }
 // 「せってい」カードの postback data の中身(verifyAutoData の戻り値)
 export interface AutoData {
@@ -604,7 +606,7 @@ export async function fetchAllPlans({ fetchResults, fetchTb }: Pick<HandleAutoOp
 //   fetchEvents: /auto/tennisbear のテニスベア取得(テストで差し替え)。fetchResults / fetchTb: /auto/plans の A・B の予定の取得(index.ts が渡す)
 //   runSync: /auto/calendar-sync(フェーズ11。Pi が予約成立の直後に呼ぶ・手動の確認にも使う)の同期関数(index.ts が渡す。{ persons, dryRun, reason } を受ける)
 //   cancelSite: /auto/cancel の取消関数(index.ts が渡す。{ person, date, start, park, id } を受けて site.ts の cancelReservation の結果を返す)
-export async function handleAuto(request: Request, env: Env, ctx: Pick<ExecutionContext, 'waitUntil'> | null | undefined, { now = Date.now(), fetchEvents, fetchResults, fetchTb, runSync, cancelSite, cancelLine }: HandleAutoOptions = {}): Promise<Response | null> {
+export async function handleAuto(request: Request, env: Env, ctx: Pick<ExecutionContext, 'waitUntil'> | null | undefined, { now = Date.now(), fetchEvents, fetchResults, fetchTb, runSync, cancelSite, cancelLine, reservationsLine }: HandleAutoOptions = {}): Promise<Response | null> {
   const url = new URL(request.url);
   const p = url.pathname;
   if (!p.startsWith('/auto/')) return null;
@@ -657,6 +659,17 @@ export async function handleAuto(request: Request, env: Env, ctx: Pick<Execution
     const data = field('data');
     if (typeof data !== 'string' || !data) return new Response('bad request', { status: 400 });
     const r = await cancelLine(data);
+    if (r.after?.length) {
+      const done = Promise.allSettled(r.after.map((fn) => fn()));
+      if (ctx?.waitUntil) ctx.waitUntil(done);
+    }
+    return Response.json({ status: r.status, reply: r.reply });
+  }
+  // 「よやく」を Pi 経由で(2026-12-08)。{} → { status: 'done', reply: { text, flex? } }。webhook の 30 秒枠の外で一覧を最後まで取る
+  // (Pi が呼んで待つ。ログアウトは応答の後)
+  if (p === '/auto/reservations-line' && request.method === 'POST') {
+    if (typeof reservationsLine !== 'function') return new Response('not implemented', { status: 501 });
+    const r = await reservationsLine();
     if (r.after?.length) {
       const done = Promise.allSettled(r.after.map((fn) => fn()));
       if (ctx?.waitUntil) ctx.waitUntil(done);

@@ -294,7 +294,19 @@ function readReply(v: unknown): Reply | undefined {
 //        | { status: 'offline' }(Pi に届いていない。呼び出し側がその場で取り消す)
 // Pi は同じ data の依頼をまとめる(「はい」の連打や、ここでのやり直しで二重に取り消さない)
 export const PI_CANCEL_WAIT_MS = 20000;
-export async function relayCancelToPi(env: Env, data: string, { waitMs = PI_CANCEL_WAIT_MS, fetchFn = fetch }: { waitMs?: number | undefined; fetchFn?: typeof fetch | undefined } = {}): Promise<CancelRelayResult> {
+export function relayCancelToPi(env: Env, data: string, opts: { waitMs?: number | undefined; fetchFn?: typeof fetch | undefined } = {}): Promise<CancelRelayResult> {
+  return relayToPi(env, '/cancel', data, opts);
+}
+
+// ---- 「よやく」を Pi に頼む(2026-12-08) ----
+// 取消と同じ理由(都サイトが遅いと 30 秒枠の中で一覧を取りきれない)。Pi の POST /reservations { data: 依頼ごとの印, waitMs } に回し、
+// Pi は Worker の /auto/reservations-line(30 秒の上限が無い)で一覧を最後まで取る。waitMs で終われば { status: 'done', reply }、
+// 終わらなければ { status: 'pending' }(取れたら Pi が一覧を push)。data は依頼ごとに変える(ここでのやり直しだけを Pi が 1 件にまとめる)
+export function relayReservationsToPi(env: Env, data: string, opts: { waitMs?: number | undefined; fetchFn?: typeof fetch | undefined } = {}): Promise<CancelRelayResult> {
+  return relayToPi(env, '/reservations', data, opts);
+}
+
+async function relayToPi(env: Env, path: '/cancel' | '/reservations', data: string, { waitMs = PI_CANCEL_WAIT_MS, fetchFn = fetch }: { waitMs?: number | undefined; fetchFn?: typeof fetch | undefined } = {}): Promise<CancelRelayResult> {
   const registered = await kvOf(env).get(KV_KEY);
   if (!registered || !env.BOOKING_SIGNING_SECRET) return { status: 'offline' };
   const body = JSON.stringify({ data, waitMs });
@@ -302,16 +314,16 @@ export async function relayCancelToPi(env: Env, data: string, { waitMs = PI_CANC
   for (let n = 1; n <= 3; n++) {
     let res: Response | null;
     try {
-      const headers = { ...(await signAutoRequest(env.BOOKING_SIGNING_SECRET, { method: 'POST', path: '/cancel', body })), 'content-type': 'application/json' };
-      res = await fetchFn(`${registered}/cancel`, { method: 'POST', headers, body, signal: AbortSignal.timeout(waitMs + 4000) });
+      const headers = { ...(await signAutoRequest(env.BOOKING_SIGNING_SECRET, { method: 'POST', path, body })), 'content-type': 'application/json' };
+      res = await fetchFn(`${registered}${path}`, { method: 'POST', headers, body, signal: AbortSignal.timeout(waitMs + 4000) });
     } catch (e) {
-      // 待ちきれなかった = Pi には届いていた可能性が高い(その場で取り消すと二重になる)
+      // 待ちきれなかった = Pi には届いていた可能性が高い(取消ならその場で取り消すと二重になる)
       if (errorName(e) === 'TimeoutError' || errorName(e) === 'AbortError') return { status: 'lost' };
       res = null;
     }
     if (res && ![502, 503, 504, 530].includes(res.status)) {
       if (!res.ok) {
-        console.warn(`[cancel] Pi が HTTP ${res.status} を返した(古い版で /cancel が無い等)。その場で取り消します`);
+        console.warn(`[relay] Pi が ${path} に HTTP ${res.status} を返した(古い版で受け口が無い等)。その場で処理します`);
         return { status: 'offline' };
       }
       const json: unknown = await res.json().catch(() => ({}));

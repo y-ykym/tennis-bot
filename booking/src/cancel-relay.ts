@@ -31,6 +31,7 @@ interface Job {
 
 const KEEP_MS = 10 * 60 * 1000;
 const UNKNOWN_TEXT = 'キャンセルできませんでした。自宅のサーバーから取消を頼めず、結果がわかりません。少し待って「よやく」で確かめてください';
+// 「よやく」(2026-12-08)も同じ仕組みで引き受ける。そのときの名前と、頼めなかったときの文面は呼び出し側が渡す
 
 export function createCancelRelay({
   runCancel,
@@ -38,12 +39,18 @@ export function createCancelRelay({
   log = () => {},
   now = Date.now,
   keepMs = KEEP_MS,
+  name = '取消',
+  pushWhat = '取消の結果カード',
+  failText = UNKNOWN_TEXT,
 }: {
   runCancel: (data: string) => Promise<{ status?: string | null; reply?: CancelReply | null } | null | undefined>;
   push: (messages: unknown[], what: string) => unknown;
   log?: Log;
   now?: () => number;
   keepMs?: number;
+  name?: string;
+  pushWhat?: string;
+  failText?: string;
 }) {
   const jobs = new Map<string, Job>();
 
@@ -55,7 +62,7 @@ export function createCancelRelay({
     if (job.pushed || !job.reply) return;
     job.pushed = true;
     const messages = job.reply.flex ? [job.reply.flex] : [{ type: 'text', text: job.reply.text }];
-    Promise.resolve(push(messages, '取消の結果カード')).catch((e: unknown) => log(`取消の結果カードを送れませんでした: ${errorMessage(e)}`));
+    Promise.resolve(push(messages, pushWhat)).catch((e: unknown) => log(`${pushWhat}を送れませんでした: ${errorMessage(e)}`));
   };
 
   const start = (data: string): Job => {
@@ -68,14 +75,14 @@ export function createCancelRelay({
         job.reply = r?.reply ?? null; // null = 署名不正など(何も送らない)
       })
       .catch((e: unknown) => {
-        log(`取消の依頼に失敗: ${errorMessage(e)}`);
+        log(`${name}の依頼に失敗: ${errorMessage(e)}`);
         job.status = 'error';
-        job.reply = { text: UNKNOWN_TEXT };
+        job.reply = { text: failText };
       })
       .finally(() => {
         job.done = true;
         job.doneAt = now();
-        log(`取消: ${job.status}(${Math.round((now() - started) / 1000)} 秒)${job.pushWanted ? '。結果を LINE に送ります' : ''}`);
+        log(`${name}: ${job.status}(${Math.round((now() - started) / 1000)} 秒)${job.pushWanted ? '。結果を LINE に送ります' : ''}`);
         if (job.pushWanted) sendPush(job);
       });
     jobs.set(data, job);

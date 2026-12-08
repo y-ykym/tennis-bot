@@ -79,7 +79,7 @@ import type { AutoRunner } from '../src/auto-runner.ts';
 import type { BookingPayload, BrowserBundle, HandoffInfo, JobKind, LabeledCredentials, LaunchOptions, ReserveOptions, ReserveResult } from '../src/types.ts';
 
 import { jstTodayIso } from '../../lib/date.ts';
-import { sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlansOrThrow, triggerCalendarSync, cancelReservationViaWorker, cancelLineViaWorker, verifySignedRequest } from '../../lib/auto-client.ts';
+import { sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlansOrThrow, triggerCalendarSync, cancelReservationViaWorker, cancelLineViaWorker, reservationsLineViaWorker, verifySignedRequest } from '../../lib/auto-client.ts';
 import { AUTO_BOOKING } from '../../lib/config.ts';
 import { slotKey } from '../../lib/auto-rules.ts';
 // 従来の空き通知カード(予約ボタン付き)。予約直前に対象外になった枠を Pi から通知するのに使う。
@@ -587,8 +587,20 @@ const cancelRelay = createCancelRelay({
   push: (messages, what) => lineQueue.send(messages, what),
   log: (m) => log(`[取消] ${m}`),
 });
+// 「よやく」も同じ仕組みで引き受ける(2026-12-08)。POST /reservations { data: Worker が依頼ごとに付ける印, waitMs }。
+// Worker の /auto/reservations-line で一覧を最後まで取り、waitMs で取れなければ取れしだい一覧を push する
+const reservationsRelay = createCancelRelay({
+  runCancel: () => reservationsLineViaWorker(WORKER_URL, SECRET),
+  push: (messages, what) => lineQueue.send(messages, what),
+  log: (m) => log(`[よやく] ${m}`),
+  keepMs: 60 * 1000,
+  name: '予約一覧',
+  pushWhat: '予約一覧',
+  failText: '予約サイトに繋がりませんでした。少し待って、もう一度「よやく」を送ってください',
+});
 const CANCEL_WAIT_MAX_MS = 25000;
-function handleCancelRelay(req: IncomingMessage, res: ServerResponse): void {
+type Relay = ReturnType<typeof createCancelRelay>;
+function handleCancelRelay(req: IncomingMessage, res: ServerResponse, { path: relayPath = '/cancel', relay = cancelRelay, tag = '取消' }: { path?: string; relay?: Relay; tag?: string } = {}): void {
   const chunks: Buffer[] = [];
   let size = 0;
   const header = (name: string): string | null => {
@@ -602,9 +614,9 @@ function handleCancelRelay(req: IncomingMessage, res: ServerResponse): void {
   req.on('end', async () => {
     const json = (status: number, body: unknown) => send(res, status, JSON.stringify(body), 'application/json');
     const body = Buffer.concat(chunks).toString('utf8');
-    const ok = size <= 16384 && verifySignedRequest(SECRET, { method: 'POST', path: '/cancel', body, ts: header('x-booking-ts'), auth: header('x-booking-auth') });
+    const ok = size <= 16384 && verifySignedRequest(SECRET, { method: 'POST', path: relayPath, body, ts: header('x-booking-ts'), auth: header('x-booking-auth') });
     if (!ok) {
-      log('[取消] 署名が合わない依頼を断りました');
+      log(`[${tag}] 署名が合わない依頼を断りました`);
       return json(401, { status: 'unauthorized' });
     }
     if (!WORKER_URL) return json(503, { status: 'no_worker' });
@@ -619,10 +631,10 @@ function handleCancelRelay(req: IncomingMessage, res: ServerResponse): void {
     const waitMs = Math.min(Math.max(Number(prop(parsed, 'waitMs')) || 0, 0), CANCEL_WAIT_MAX_MS);
     // 返事を受け取ってもらえなかった(Worker 側が先に切った)ときは、結果を push に切り替える
     res.on('close', () => {
-      if (!res.writableFinished) cancelRelay.wantPush(data);
+      if (!res.writableFinished) relay.wantPush(data);
     });
-    const r = await cancelRelay.request(data, waitMs);
-    log(`[取消] Worker に返答: ${r.status}`);
+    const r = await relay.request(data, waitMs);
+    log(`[${tag}] Worker に返答: ${r.status}`);
     json(200, r);
   });
 }
@@ -679,6 +691,7 @@ const server = http.createServer((req, res) => {
 
   // LINE の取消「はい」(Worker から署名付きで。2026-11-24)。Worker の 30 秒枠の外で最後まで取り消す(src/cancel-relay.ts)
   if (p === '/cancel' && req.method === 'POST') return handleCancelRelay(req, res);
+  if (p === '/reservations' && req.method === 'POST') return handleCancelRelay(req, res, { path: '/reservations', relay: reservationsRelay, tag: 'よやく' });
 
   if (!['/book', '/status', '/vnc', '/abort', '/result'].includes(p)) return send(res, 404, 'not found', 'text/plain');
 
