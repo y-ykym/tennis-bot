@@ -12,9 +12,11 @@ set -u
 cd "$(dirname "$0")"
 DAYS="${1:-30}"
 LIST=0; for a in "$@"; do [ "$a" = "--list" ] && LIST=1; done
-EVENTS=$(docker compose exec -T booking cat /var/lib/booking/auto-events.jsonl 2>/dev/null)
-if [ -z "$EVENTS" ]; then echo "記録がまだ無い(/var/lib/booking/auto-events.jsonl。コンテナが動いているか、記録を始めた 2026-10-11 より後か)"; exit 1; fi
-export EVENTS DAYS LIST
+# 記録は一時ファイルで渡す(環境変数に入れると 1 つ 128KB の上限に当たり「Argument list too long」で落ちる。2026-12-10)
+EVENTS_FILE=$(mktemp); trap 'rm -f "$EVENTS_FILE"' EXIT
+docker compose exec -T booking cat /var/lib/booking/auto-events.jsonl > "$EVENTS_FILE" 2>/dev/null
+if [ ! -s "$EVENTS_FILE" ]; then echo "記録がまだ無い(/var/lib/booking/auto-events.jsonl。コンテナが動いているか、記録を始めた 2026-10-11 より後か)"; exit 1; fi
+export EVENTS_FILE DAYS LIST
 python3 - <<'PY'
 import json, os, sys, time
 from datetime import datetime, timedelta, timezone
@@ -25,7 +27,7 @@ def jst(ms): return datetime.fromtimestamp(ms / 1000, JST)
 days = int(os.environ['DAYS']); want_list = os.environ['LIST'] == '1'
 since = time.time() * 1000 - days * 86400 * 1000
 ev = []
-for line in os.environ['EVENTS'].split('\n'):
+for line in open(os.environ['EVENTS_FILE'], encoding='utf-8'):
     line = line.strip()
     if not line: continue
     try: ev.append(json.loads(line))
