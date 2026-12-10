@@ -53,7 +53,7 @@ test('postback: 「キャンセル」ボタン → 確認カード(はい=10分�
   assert.equal(reply.flex.type, 'flex');
   const t = texts(reply.flex.contents);
   assert.ok(t.includes('⚠️ キャンセルの確認'));
-  assert.ok(t.includes('この予約をキャンセルしますか？'));
+  assert.ok(t.includes('この予約をキャンセルするッポ？'));
   assert.ok(t.includes('太郎') && t.includes('予約番号') && t.includes('2026000123'));
   assert.equal(t.some((s) => s.includes('ペナルティ')), false, '12日後なので警告なし');
   const pb = postbacks(reply.flex.contents);
@@ -85,7 +85,7 @@ test('postback: 明日からペナルティ対象になる予約は「はい」�
 test('postback: 利用日が3日以内ならペナルティ警告が付く', async () => {
   const token = await signCancelToken(SECRET, { ...base, date: '2026-09-08', kind: 'c', exp: Math.floor(NOW / 1000) + 3600 });
   const reply = await buildPostbackReply(env, token, { now: NOW });
-  assert.ok(texts(reply.flex.contents).some((s) => s.includes('利用日が3日以内のため')));
+  assert.ok(texts(reply.flex.contents).some((s) => s.includes('利用日が3日以内だから')));
 });
 
 test('attachCancelData: 終了済み以外の予約に署名付き data を付ける。停止中は付けない', async () => {
@@ -118,7 +118,7 @@ test('attachCancelData: 終了済み以外の予約に署名付き data を付�
   assert.equal(off[0].reservations[0].cancelData, undefined);
 });
 
-test('postback: 予約ボタン(book|トークン)は自宅サーバーの /book を叩いて「受け付けました」を返す', async () => {
+test('postback: 予約ボタン(book|トークン)は自宅サーバーの /book を叩いて「受け付けたッポ」を返す', async () => {
   const { sign, slotExpiry } = await import('../../booking/src/token.ts');
   const { MSG_BOOK } = await import('../src/booking.ts');
   const SECRET = 'test-secret';
@@ -136,7 +136,7 @@ test('postback: 予約ボタン(book|トークン)は自宅サーバーの /book
   try {
     const reply = await buildPostbackReply(env, `book|${token}`, { now: Date.UTC(2026, 8, 13) });
     assert.equal(reply.text, MSG_BOOK.started('太郎', '9/30(水) 13:00-15:00 亀戸中央公園'));
-    assert.match(reply.text, /受け付けました/);
+    assert.match(reply.text, /受け付けたッポ/);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -203,5 +203,5 @@ test('reservationsForLine(2026-12-08): Pi 経由の「よやく」は長めの�
   assert.equal(r.after.length, 1);
   assert.ok(opts.budgetMs > 30000, '30 秒枠より長く待つ');
   const failed = await reservationsForLine(env, { build: async () => { throw new Error('boom'); } });
-  assert.match(failed.reply.text, /繋がりませんでした/);
+  assert.match(failed.reply.text, /繋がらなかったッポ…/);
 });

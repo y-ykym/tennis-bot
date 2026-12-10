@@ -18,7 +18,7 @@
 //   │ ───────────────────────────── │ │ ───────────────────────────── │     行をタップするとイベント詳細ページが開く(uri アクション)
 //   │ 14:00 - 17:00 [荒川砂町] ¥1,500 │ │ …                              │
 //   ├──────────────────────────────┤ ├──────────────────────────────┤
-//   │   タップでイベントの詳細を開く   │ │   タップでイベントの詳細を開く   │  ← フッター(文字だけ。ボタンは置かない)
+//   │   タップでイベントの詳細が開くッポ   │ │   タップでイベントの詳細が開くッポ   │  ← フッター(文字だけ。ボタンは置かない)
 //   └──────────────────────────────┘ └──────────────────────────────┘
 //      ←── 横にスワイプで日付を切り替え ──→   (見本: docs/flex-design-events-v2.html)
 //
@@ -178,9 +178,9 @@ const DETAIL_CONCURRENCY = 6;
 // 2026-09-26 の初回「いべんと」は 67 件を取りに行って上限に当たり、LINE への返信ができなかった
 export const MAX_PRICE_FETCHES = 15;
 
-export const MSG_EVENT_SEARCH_FAILED = '🐻 テニスベアに繋がらず、新着イベントを確認できませんでした';
-export const MSG_EVENT_NONE = '🐻 条件に合うイベントは今ありません(近くのコート・土日祝・初中級・募集中)';
-export const MSG_EVENT_FAILED = '🐻 イベントの一覧を作れませんでした。少し待ってもう一度お試しください';
+export const MSG_EVENT_SEARCH_FAILED = '🐻 テニスベアに繋がらず、新着イベントを確認できなかったッポ…';
+export const MSG_EVENT_NONE = '🐻 条件に合うイベントは今ないッポ…(近くのコート・土日祝・初中級・募集中)';
+export const MSG_EVENT_FAILED = '🐻 イベントの一覧を作れなかったッポ… 少し待ってもう一度試してほしいクル';
 
 // Flex の配色(flex.ts と同じ値。日付の色は「よやく」の日付タイルに揃える)
 const HEADER_COLORS = {
@@ -621,7 +621,7 @@ function dateBubble(iso: string, rows: readonly SearchEvent[], prices: Prices, {
       type: 'box',
       layout: 'vertical',
       backgroundColor: '#FFFFFF',
-      contents: [{ type: 'separator', color: COLOR_LINE }, text('タップでイベントの詳細を開く', { size: 'xs', color: COLOR_MUTED, align: 'center', margin: 'md' })],
+      contents: [{ type: 'separator', color: COLOR_LINE }, text('タップでイベントの詳細が開くッポ', { size: 'xs', color: COLOR_MUTED, align: 'center', margin: 'md' })],
       paddingBottom: '10px',
     },
   };
@@ -722,7 +722,7 @@ export function eventText(events: readonly SearchEvent[], prices: Prices = new M
 }
 
 // 予定が取れなかった人がいるときにカードへ添える 1 行
-export const scheduleNote = (failed: readonly string[]): string | null => (failed.length ? `⚠️ ${failed.join('・')}を確認できなかったので、予定と重なるものも入っています` : null);
+export const scheduleNote = (failed: readonly string[]): string | null => (failed.length ? `⚠️ ${failed.join('・')}を確認できなかったから、予定と重なるものも入っているッポ` : null);
 
 // ---- 共通の取り込み: 検索 → 対象を絞る → 予定と突き合わせ → 料金 ----
 //   fetchResults / fetchTb は index.ts の fetchAllReservations / fetchAllTennisbear を包んだ関数(テストで差し替える)

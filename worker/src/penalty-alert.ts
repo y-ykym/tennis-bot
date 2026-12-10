@@ -149,18 +149,18 @@ export function pickDeadlineToday(results: AlertPerson[], { today, tomorrow }: {
 export function alertText(rows: AlertRow[], { deadline }: { deadline: boolean }): string {
   const lines = [
     deadline
-      ? '⏰ まもなく期限です。今日 23:59 までにキャンセルすればペナルティは付きません'
-      : '⏰ 今日 23:59 までにキャンセルすればペナルティが付かない予約があります',
+      ? '⏰ まもなく期限だッポ。今日 23:59 までにキャンセルすればペナルティは付かないッポ'
+      : '⏰ 今日 23:59 までにキャンセルすればペナルティが付かない予約があるッポ',
   ];
   for (const { label, reservation: r } of rows) {
     lines.push(`・${label}  ${r.date ? formatDate(r.date) : '日付不明'} ${formatTime(r.start)}-${formatTime(r.end)} ${r.facility}`);
   }
-  lines.push('「よやく」と送ると一覧からキャンセルできます');
+  lines.push('「よやく」と送ると一覧からキャンセルできるッポ');
   return lines.join('\n');
 }
 
 export const MSG_ALERT_FETCH_FAILED = (labels: string[]): string =>
-  `⏰ 今日 23:59 が無料キャンセルの期限ですが、予約サイトに繋がらず${labels.length ? `${labels.join('・')}の` : ''}予約を確認できませんでした\n心当たりがあれば予約サイトで確認してください`;
+  `⏰ 今日 23:59 が無料キャンセルの期限だけど、予約サイトに繋がらず${labels.length ? `${labels.join('・')}の` : ''}予約を確認できなかったッポ…\n心当たりがあれば予約サイトで確認してほしいクル`;
 
 // Flex を push し、形式不備(400)ならテキストで送り直す
 async function pushFlexOrText(env: Env, flex: FlexMessage, fallbackText: string, push: PushFn<Message[]>): Promise<'flex' | 'text'> {

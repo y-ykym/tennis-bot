@@ -49,7 +49,7 @@ test('cancel-relay: Worker への依頼が失敗したら「結果がわから�
   const relay = createCancelRelay({ runCancel: async () => { throw new Error('Worker HTTP 500'); }, push: async () => {} });
   const r = await relay.request('Y', 1000);
   assert.equal(r.status, 'done');
-  assert.match(r.reply.text, /結果がわかりません/);
+  assert.match(r.reply.text, /結果がわからないッポ…/);
 });
 
 test('cancel-relay: 署名不正など reply が null のときは何も送らない', async () => {

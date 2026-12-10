@@ -44,9 +44,9 @@ const CACHE_CONTROL = 'public, max-age=31536000, immutable';
 // 人ごとのカード画像を置く KV のキー(make-card-image.mjs で作った PNG を wrangler kv key put で入れる)
 export const KV_CARD_IMAGE = (slot: string): string => `card_image_${slot}`;
 
-export const MSG_CARD_FAILED = '利用者カードを表示できませんでした';
-export const MSG_CARD_UNSET = '利用者番号が登録されていません';
-export const MSG_CARD_NO_IMAGE = 'カードの画像が登録されていません(README のフェーズ7 を参照)';
+export const MSG_CARD_FAILED = '利用者カードを表示できなかったッポ…';
+export const MSG_CARD_UNSET = '利用者番号が登録されていないッポ';
+export const MSG_CARD_NO_IMAGE = 'カードの画像が登録されていないッポ(README のフェーズ7 を参照)';
 
 const enc = new TextEncoder();
 

@@ -26,7 +26,7 @@ test('monitor: 失敗したら 1 回だけ「繋がりません」。連続失�
   assert.deepEqual([r.fails, r.notified], [1, 'down']);
   assert.equal(pushed.length, 1);
   assert.equal(pushed[0].to, 'C1');
-  assert.match(pushed[0].text, /9\/13 12:00 から繋がりません/);
+  assert.match(pushed[0].text, /9\/13 12:00 から繋がらないッポ！？/);
   assert.match(pushed[0].text, /テスト理由/);
   r = await runMonitor(env, { now: T0 + 3600000, probe: down, quota: noQuota, push });
   assert.deepEqual([r.fails, r.notified], [2, null]);
@@ -42,7 +42,7 @@ test('monitor: 知らせた後に復帰したら「復帰しました(いつ〜�
   const r = await runMonitor(env, { now: T0 + 3600000, probe: up, quota: noQuota, push });
   assert.deepEqual([r.ok, r.fails, r.notified], [true, 0, 'up']);
   assert.equal(pushed.length, 2);
-  assert.match(pushed[1], /復帰しました\(9\/13 12:00 〜 9\/13 13:00、約60分\)/);
+  assert.match(pushed[1], /復帰したッポー！\(9\/13 12:00 〜 9\/13 13:00、約60分\)/);
   await runMonitor(env, { now: T0 + 7200000, probe: up, quota: noQuota, push });
   assert.equal(pushed.length, 2);
 });
@@ -80,7 +80,7 @@ test('monitor: LINE に送れなかった知らせは次回に再送し、停止
   r = await runMonitor(env, { now: T0 + 6 * 3600000, probe: up, quota: noQuota, push });
   assert.deepEqual([r.sent, r.pending, pushed.length], [1, 0, 2]);
   assert.match(pushed[1], /9\/13 12:00 〜 9\/13 13:00、約60分/, '5 時間遅れて送っても 60 分のまま');
-  assert.match(pushed[1], /遅れて届いています/);
+  assert.match(pushed[1], /遅れて届いているッポ/);
   await runMonitor(env, { now: T0 + 7 * 3600000, probe: up, quota: noQuota, push });
   assert.equal(pushed.length, 2, '再送は 1 回きり');
 });
@@ -125,7 +125,7 @@ test('monitor: 自動予約の判定(autoIssue)。auto-check.sh の「✔ 動い
   assert.equal(autoIssue({ ...autoOk, reachable: false }, now), null, 'Pi に届かないときは上の ⚠️ に任せる');
   // (a) 照会ループが止まった(mode=on なのに 15 分以上照会が無い)。起動直後は見ない。paused(じどうおふ)は止まっていても鳴らさない
   assert.equal(autoIssue({ ...autoOk, lastSeenAt: now - AUTO_STALL_MS - 1 }, now)?.kind, 'stalled');
-  assert.match(autoIssue({ ...autoOk, lastSeenAt: now - AUTO_STALL_MS - 1 }, now).text, /止まっています\(最後の合図: 9\/13 11:44\)/);
+  assert.match(autoIssue({ ...autoOk, lastSeenAt: now - AUTO_STALL_MS - 1 }, now).text, /止まっているッポ！？\(最後の合図: 9\/13 11:44\)/);
   assert.equal(autoIssue({ ...autoOk, lastSeenAt: null, startedAt: now - 60000 }, now), null, '起動直後');
   assert.equal(autoIssue({ ...autoOk, mode: 'paused', lastSeenAt: now - 3600000 }, now), null);
   // (b) 空き照会の連続失敗(6 回 = 20 分以上)。5 回(10/31 の回線不調の最大)では鳴らさない
@@ -137,7 +137,7 @@ test('monitor: 自動予約の判定(autoIssue)。auto-check.sh の「✔ 動い
   assert.equal(autoIssue({ ...autoOk, lastSeenAt: now - 60000, warm: { state: 'launching', failures: 2 } }, now), null);
   const c = autoIssue({ ...autoOk, lastSeenAt: now - 60000, warm: { state: 'launching', failures: 3 } }, now);
   assert.equal(c.kind, 'browser_failing');
-  assert.match(c.text, /ブラウザが起動できません\(3 回連続\)/);
+  assert.match(c.text, /ブラウザが起動できないッポ…\(3 回連続\)/);
   // 都サイトの 502 でトップが開けないだけ(Chromium は起動できている)なら鳴らさない(2026-11-22 の誤報)
   assert.equal(autoIssue({ ...autoOk, lastSeenAt: now - 60000, warm: { state: 'idle', failures: 6, launchFailures: 0 } }, now), null);
   assert.equal(autoIssue({ ...autoOk, lastSeenAt: now - 60000, warm: { state: 'idle', failures: 3, launchFailures: 3 } }, now)?.kind, 'browser_failing');
@@ -167,8 +167,8 @@ test('monitor: 自動予約の異常は 1 回だけ ⚠️、直ったら ✅ �
   auto = { ...autoOk };
   r = await runMonitor(env, { now: T0 + 14400000, probe: up, status, quota: noQuota, push });
   assert.deepEqual([r.notified, r.autoNotified, pushed.length], ['up', 'resumed', 4]);
-  assert.match(pushed[2], /✅ 自動予約が復帰しました/);
-  assert.match(pushed[3], /✅ 自宅の予約サーバーが復帰しました/);
+  assert.match(pushed[2], /✅ クルックー。自動予約が復帰したッポー！/);
+  assert.match(pushed[3], /✅ クルックー。自宅の予約サーバーが復帰したッポー！/);
   r = await runMonitor(env, { now: T0 + 18000000, probe: up, status, quota: noQuota, push });
   assert.deepEqual([r.autoNotified, pushed.length], [null, 4]);
 });
@@ -187,7 +187,7 @@ test('monitor: LINE の通数が 160 に達したら、その月に 1 回だけ 
   usage = 160;
   r = await runMonitor(env, { now: T0 + 3600000, probe: up, status, quota, push, pushCard });
   assert.deepEqual([r.quotaNotified, pushed.length], [160, 1]);
-  assert.match(pushed[0], /今月の通知はあと 40 通です\(160\/200 通\)/);
+  assert.match(pushed[0], /今月の通知はあと 40 通だッポ\(160\/200 通\)/);
   assert.match(pushed[0], /つうちおふ/);
   assert.equal(JSON.parse(env.BOOKING_KV.store.get('monitor_state')).quotaWarnedMonth, '2026-09');
   usage = 189;
@@ -221,8 +221,8 @@ test('monitor: LINE の通数が 190 に達したら、その月に 1 回だけ�
   usage = 192;
   r = await runMonitor(env, { now: T0 + 7200000, probe: up, status, quota, push, pushCard });
   assert.deepEqual([r.quotaNotified, pushed.length], [192, 2]);
-  assert.match(pushed[1], /今月の通知はここまでです\(192\/200 通/);
-  assert.match(pushed[1], /「よやく」で確認できます/);
+  assert.match(pushed[1], /今月の通知はここまでだッポ\(192\/200 通/);
+  assert.match(pushed[1], /「よやく」で確認できるッポ/);
   usage = 200;
   r = await runMonitor(env, { now: T0 + 10800000, probe: up, status, quota, push, pushCard });
   assert.deepEqual([r.quotaNotified, pushed.length], [null, 2], '同じ月は 1 回だけ');
@@ -231,7 +231,7 @@ test('monitor: LINE の通数が 190 に達したら、その月に 1 回だけ�
   usage = 194;
   r = await runMonitor(env, { now: oct, probe: up, status, quota, push, pushCard });
   assert.deepEqual([r.quotaNotified, pushed.length], [194, 3]);
-  assert.match(pushed[2], /ここまでです/);
+  assert.match(pushed[2], /ここまでだッポ/);
   r = await runMonitor(env, { now: oct + 3600000, probe: up, status, quota, push, pushCard });
   assert.equal(pushed.length, 3);
   const st = JSON.parse(env.BOOKING_KV.store.get('monitor_state'));
@@ -252,10 +252,10 @@ test('monitor: 上限は LINE の答えに合わせる(5,000 通なら 4,960 で
   q = { usage: 4960, limit: 5000 };
   r = await runMonitor(env, { now: T0 + 3600000, probe: up, status, quota, push, pushCard });
   assert.equal(r.quotaNotified, 4960);
-  assert.match(pushed[0], /あと 40 通です\(4960\/5000 通\)/);
+  assert.match(pushed[0], /あと 40 通だッポ\(4960\/5000 通\)/);
   q = { usage: 4990, limit: 5000 };
   r = await runMonitor(env, { now: T0 + 7200000, probe: up, status, quota, push, pushCard });
-  assert.match(pushed[1], /ここまでです\(4990\/5000 通/);
+  assert.match(pushed[1], /ここまでだッポ\(4990\/5000 通/);
   const env2 = baseEnv();
   q = { usage: 99999, limit: Infinity };
   r = await runMonitor(env2, { now: T0, probe: up, status, quota, push, pushCard });
@@ -277,20 +277,20 @@ test('monitor: 通数の知らせはカードで送る。OFF にするボタン�
   assert.equal(cards[0].type, 'flex');
   assert.match(cards[0].altText, /10\/1\(木\) 9:00 まで/);
   assert.deepEqual(find(cards[0], (o) => o.type === 'message').map((a) => a.text), ['つうちおふ']);
-  assert.ok(JSON.stringify(cards[0]).includes('あと 40 通で、10/1(木) まで通知が止まります'));
+  assert.ok(JSON.stringify(cards[0]).includes('あと 40 通で、10/1(木) まで通知が止まるッポ'));
   // もう OFF のとき: ボタンなし
   env = baseEnv();
   await env.BOOKING_KV.put('notify_switch', JSON.stringify({ enabled: false, at: T0 }));
   cards = [];
   await runMonitor(env, { now: T0, probe: up, status, quota, push, pushCard });
   assert.equal(find(cards[0], (o) => o.type === 'message').length, 0);
-  assert.match(cards[0].altText, /すでに止めています/);
+  assert.match(cards[0].altText, /すでに止めているッポ/);
   // 400 → テキストで送り直す。429 → 持ち越し
   env = baseEnv();
   pushCard = async () => { const e = new Error('LINE push失敗: HTTP 400'); e.status = 400; throw e; };
   let r = await runMonitor(env, { now: T0, probe: up, status, quota, push, pushCard });
   assert.deepEqual([r.sent, r.pending, texts.length], [1, 0, 1]);
-  assert.match(texts[0], /あと 40 通です/);
+  assert.match(texts[0], /あと 40 通だッポ/);
   env = baseEnv();
   pushCard = async () => { const e = new Error('LINE push失敗: HTTP 429'); e.status = 429; throw e; };
   r = await runMonitor(env, { now: T0, probe: up, status, quota, push, pushCard });

@@ -20,7 +20,7 @@
 //   │ [きゃんせる] 電話でキャンセル            │
 //   │ ───────────────────────────────── │
 //   │ [へるぷ]     この一覧                  │
-//   │ 行をタップすると、その合言葉が送られます │
+//   │ 行をタップすると、その合言葉が送られるッポ │
 //   └──────────────────────────────────┘
 //
 //   合言葉の文字列は各モジュールの定数を import して出す(ここに書き写さない。名前を変えたときにカードがずれないように)。
@@ -44,7 +44,7 @@ interface HelpRow {
 }
 export { HELP_COMMAND_TEXT };
 
-export const MSG_HELP_FAILED = '使い方を表示できませんでした';
+export const MSG_HELP_FAILED = '使い方を表示できなかったッポ…';
 
 const COLOR_HEADER_BG = '#1F2A44';
 const COLOR_TEXT = '#111827';
@@ -61,11 +61,11 @@ const text = (str: unknown, extra: TextExtra = {}): FlexText => ({ type: 'text',
 //   ON/OFF の打ち込み合言葉(じどうおん など)は載せない(設定カードのボタンで押せる。2026-09-25 本人決定)
 export function helpRows(): HelpRow[] {
   return [
-    { keyword: COMMAND_TEXT, title: '予約の一覧', desc: '都営コートとテニスベアの予定。キャンセルもここから' },
-    { keyword: EVENT_COMMAND_TEXT, title: 'イベントを探す', desc: '近くのコートの土日祝の練習会や大会' },
-    { keyword: AUTO_COMMAND_TEXT, title: '設定', desc: '自動予約と空き通知を止める・戻す' },
-    { keyword: CARD_COMMAND_TEXT, title: '受付で見せるカード', desc: '利用者カードの画像を人数分' },
-    { keyword: CONTACT_COMMAND_TEXT, title: '電話でキャンセル', desc: '都営コートの電話番号。タップでかかります' },
+    { keyword: COMMAND_TEXT, title: '予約の一覧', desc: '都営コートとテニスベアの予定だッポ。キャンセルもここからだッポ' },
+    { keyword: EVENT_COMMAND_TEXT, title: 'イベントを探す', desc: '近くのコートの土日祝の練習会や大会だッポ' },
+    { keyword: AUTO_COMMAND_TEXT, title: '設定', desc: '自動予約と空き通知を止めたり戻したりできるッポ' },
+    { keyword: CARD_COMMAND_TEXT, title: '受付で見せるカード', desc: '利用者カードの画像を人数分出すッポ' },
+    { keyword: CONTACT_COMMAND_TEXT, title: '電話でキャンセル', desc: '都営コートの電話番号だッポ。タップでかかるッポ' },
     { keyword: HELP_COMMAND_TEXT, title: 'この一覧', desc: '' },
   ];
 }
@@ -117,7 +117,7 @@ export function buildHelpFlex(rows: HelpRow[] = helpRows()): FlexMessage {
     if (i > 0) body.push({ type: 'separator', color: COLOR_LINE, margin: 'md' });
     body.push(helpRow(r, { first: i === 0 }));
   });
-  body.push(text('行をタップすると、その合言葉が送られます', { size: 'xs', color: COLOR_MUTED, margin: 'xl', wrap: true }));
+  body.push(text('行をタップすると、その合言葉が送られるッポ', { size: 'xs', color: COLOR_MUTED, margin: 'xl', wrap: true }));
   return {
     type: 'flex',
     altText: helpText(rows).slice(0, 400),

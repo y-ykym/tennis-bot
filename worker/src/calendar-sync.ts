@@ -153,7 +153,7 @@ export const LOOKAHEAD_DAYS = 180;
 export const KV_SYNC_STATE = 'calendar_sync_state';
 export const ALERT_AFTER_MS = 6 * 60 * 60 * 1000;
 export const MSG_CALENDAR_ALERT =
-  '⚠️ Google カレンダーへの同期が 6 時間以上失敗しています(認証または権限のエラー)。サービスアカウントの共有設定(「予定の変更」)と Worker の GCAL_* の Secrets を確認してください。直るまでこの知らせは繰り返しません';
+  '⚠️ Google カレンダーへの同期が 6 時間以上失敗しているッポ(認証または権限のエラー)。サービスアカウントの共有設定(「予定の変更」)と Worker の GCAL_* の Secrets を確認してほしいクル。直るまでこの知らせは繰り返さないッポ';
 export const DESCRIPTION_FOOTER = '自動登録: テニス予約ボット(手で消しても次の同期で戻ります。消すなら LINE の「よやく」からキャンセル)';
 // 予定の色。Google の予定の色は 1〜11 の番号で、'5' が黄色(「バナナ」)。カレンダー自体の色とは別
 export const EVENT_COLOR_ID = '5';

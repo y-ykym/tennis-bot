@@ -58,15 +58,15 @@ const header = (title: string, deadline: string | null, bg: string): FlexBox => 
 const body = (contents: FlexComponent[]): FlexBox => ({ type: 'box', layout: 'vertical', paddingAll: '16px', paddingTop: '12px', backgroundColor: '#FFFFFF', contents });
 
 const STATUS_TEXT: Record<string, string> = {
-  taken: '先に予約されていました',
-  duplicate: 'サイトが申込みを断りました',
-  rejected: 'サイトの認証で拒否されました',
-  auth_error: 'ログインできませんでした',
-  abandoned: '予約は行われませんでした(操作が完了しなかったか、中止しました)',
-  error: 'サイトのエラーで完了できませんでした',
+  taken: '先に予約されていたッポ',
+  duplicate: 'サイトが申込みを断ったッポ',
+  rejected: 'サイトの認証で拒否されたッポ',
+  auth_error: 'ログインできなかったッポ…',
+  abandoned: '予約は行われなかったッポ…(操作が完了しなかったか、中止したッポ)',
+  error: 'サイトのエラーで完了できなかったッポ…',
   dry_run: '動作確認(予約はしていません)',
-  capped: 'その日は既に予約があるため見送りました',
-  skipped: '見送りました',
+  capped: 'その日は既に予約があるから見送ったッポ',
+  skipped: '見送ったッポ',
 };
 
 export function slotText(slot: CardSlot): string {
@@ -109,15 +109,15 @@ export function buildResultFlex(
 ): FlexMessage {
   const ok = r.status === 'success';
   // 見出しで「自動予約」と「LINE のボタン(手動)」を見分けられるようにする(2026-09-25)。自動予約: 🤖 + 「自動予約」。手動: 🎾/⚠️ + 「(ボタン)」
-  const title = auto && ok && swapped ? '🤖 上位コートへ乗り換え' : auto ? (ok ? '🤖 自動予約が完了' : '🤖 自動予約できませんでした') : ok ? '🎾 予約完了(ボタン)' : '⚠️ 予約できませんでした(ボタン)';
+  const title = auto && ok && swapped ? '🤖 上位コートへ乗り換えたッポー！' : auto ? (ok ? '🤖 自動予約が完了だッポー！' : '🤖 自動予約できなかったッポ…') : ok ? '🎾 予約完了だッポー！(ボタン)' : '⚠️ 予約できなかったッポ…(ボタン)';
   const rows = slotRows(label, r.slot, r.facility);
   if (ok) {
     rows.push(row('予約番号', r.reservationNo), row('料金', r.fee));
     // 注意書きは本文のいちばん下 = 赤い「キャンセル」ボタンのすぐ上に置く(2026-11-10 本人指定)
     const warn = cancelData
-      ? '⚠ ペナルティなしの取消は今日中' // 利用日が 4 日後: ペナルティなしで取り消せるのは今日 23:59 まで
+      ? '⚠ ペナルティなしの取消は今日中だッポ' // 利用日が 4 日後: ペナルティなしで取り消せるのは今日 23:59 まで
       : penalty
-        ? '⚠ 取り消すとペナルティ 1 点が付きます' // 利用日が 3 日以内(「せってい」の追加枠)
+        ? '⚠ 取り消すとペナルティ 1 点が付くッポ' // 利用日が 3 日以内(「せってい」の追加枠)
         : null;
     const warnBox = (text: string): FlexBox => ({
       type: 'box',
@@ -129,8 +129,8 @@ export function buildResultFlex(
       contents: [{ type: 'text', text, size: 'sm', color: '#8A4B00', wrap: true }],
     });
     if (swapped) rows.push(row('取消', `${swapped}(乗り換え)`));
-    if (swapFailed) rows.push(warnBox(`⚠ 乗り換え前の予約(${swapFailed})を取り消せませんでした。「よやく」から取り消してください`));
-    if (doubleBooked) rows.push(warnBox(`⚠ この日は予約が重なっています(${doubleBooked})。どちらかを取り消してください`));
+    if (swapFailed) rows.push(warnBox(`⚠ 乗り換え前の予約(${swapFailed})を取り消せなかったッポ… 「よやく」から取り消してほしいクル`));
+    if (doubleBooked) rows.push(warnBox(`⚠ この日は予約が重なっているッポ(${doubleBooked})。どちらかを取り消してほしいクル`));
     if (warn) {
       rows.push({
         type: 'box',
@@ -182,7 +182,7 @@ export function buildResultFlex(
 // ボタンの url は玄関の Worker 経由の noVNC 画面(/vnc?token=…)。開くと「予約」を押した直後の確認画面が表示され、
 // チェック → 画像問題 → もう一度「予約」まで人間が行う。サイトのセッションが切れる前に minutes 分以内に。
 export function buildChallengeFlex({ slot, facility, label = '', url, minutes = 8 }: { slot: CardSlot; facility?: string | null; label?: string; url: string; minutes?: number }): FlexMessage {
-  const title = '🔐 確認が必要です';
+  const title = '🔐 確認が必要だッポ';
   // 手順は番号を太字にした span で 1 行ずつ
   const step = (n: string, text: string, margin: string = 'sm'): FlexText => ({
     type: 'text',
@@ -196,7 +196,7 @@ export function buildChallengeFlex({ slot, facility, label = '', url, minutes = 
   });
   // 期限(minutes 分)は帯の右と本文の先頭の 2 か所に出す(いちばん大事な情報。以前は最下段の小さい字だった)
   const rows: FlexComponent[] = [
-    { type: 'text', text: `ロボット確認が出ました。${minutes}分以内に操作してください`, size: 'md', weight: 'bold', color: COLOR_TEXT, wrap: true },
+    { type: 'text', text: `ロボット確認が出たッポ。${minutes}分以内に操作してほしいクル`, size: 'md', weight: 'bold', color: COLOR_TEXT, wrap: true },
     ...slotRows(label, slot, facility),
     { type: 'separator', margin: 'lg', color: COLOR_LINE },
     step('1', '下のボタンで画面を開く', 'lg'),
@@ -206,7 +206,7 @@ export function buildChallengeFlex({ slot, facility, label = '', url, minutes = 
   ];
   return {
     type: 'flex',
-    altText: `${title} ${label} ${slotText(slot)}: ${minutes}分以内にチェックを押してください`,
+    altText: `${title} ${label} ${slotText(slot)}: ${minutes}分以内にチェックを押してほしいクル`,
     contents: {
       type: 'bubble',
       size: 'mega',

@@ -168,7 +168,7 @@ test('23:35 に予約サイトへ繋がらなかったときだけテキスト�
     },
     push: async (t, to, messages) => thrown.push(messages),
   });
-  assert.match(thrown[0][0].text, /確認できませんでした/);
+  assert.match(thrown[0][0].text, /確認できなかったッポ…/);
 });
 
 test('Flex が 400 で弾かれたらテキストで送り直す', async () => {
@@ -197,7 +197,7 @@ test('Flex が 400 で弾かれたらテキストで送り直す', async () => {
 test('テキスト版は朝と 23:35 で書き出しが変わる', () => {
   const rows = [{ label: '太郎', reservation: res() }];
   assert.match(alertText(rows, { deadline: false }), /^⏰ 今日 23:59 までに/);
-  assert.match(alertText(rows, { deadline: true }), /^⏰ まもなく期限です/);
+  assert.match(alertText(rows, { deadline: true }), /^⏰ まもなく期限だッポ/);
 });
 
 test('cron は JST の 9:00 と 23:35(UTC で書く)', () => {

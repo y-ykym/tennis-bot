@@ -211,14 +211,14 @@ export function autoIssue(auto: AutoProbe, now: number): AutoIssue | null {
   if (!auto.reachable) return null;
   const justStarted = auto.startedAt != null && now - auto.startedAt < AUTO_STALL_MS;
   if (auto.mode === 'on' && !justStarted && (auto.lastSeenAt == null || now - auto.lastSeenAt > AUTO_STALL_MS)) {
-    return { kind: 'stalled', text: `⚠️ 自動予約の空きチェックが止まっています(最後の合図: ${auto.lastSeenAt ? jst(auto.lastSeenAt) : '不明'})\n予約サーバー自体は動いています。空き通知は従来どおり全部届きます。Pi で docker compose logs booking を確認してください` };
+    return { kind: 'stalled', text: `⚠️ 自動予約の空きチェックが止まっているッポ！？(最後の合図: ${auto.lastSeenAt ? jst(auto.lastSeenAt) : '不明'})\n予約サーバー自体は動いているッポ。空き通知は従来どおり全部届くッポ。Pi で docker compose logs booking を確認してほしいクル` };
   }
   if (auto.consecutiveFailures != null && auto.consecutiveFailures >= AUTO_FAIL_ALERT_AFTER) {
-    return { kind: 'scrape_failing', text: `⚠️ 自動予約の空きチェックが連続 ${auto.consecutiveFailures} 回失敗しています(予約サイトのメンテナンスか、サイトの変更か、自宅回線の不調)\n空き通知(Actions)が届いていればサイトは生きているので Pi 側の問題です。Pi で ./auto-check.sh を確認してください` };
+    return { kind: 'scrape_failing', text: `⚠️ 自動予約の空きチェックが連続 ${auto.consecutiveFailures} 回失敗しているッポ(予約サイトのメンテナンスか、サイトの変更か、自宅回線の不調)\n空き通知(Actions)が届いていればサイトは生きているから Pi 側の問題だッポ。Pi で ./auto-check.sh を確認してほしいクル` };
   }
   const warmFails = auto.warm ? (typeof auto.warm.launchFailures === 'number' ? auto.warm.launchFailures : auto.warm.failures) : 0;
   if (warmFails >= AUTO_WARM_ALERT_AFTER) {
-    return { kind: 'browser_failing', text: `⚠️ 自動予約のブラウザが起動できません(${warmFails} 回連続)。空きが出ても予約が遅れるか失敗します\nPi で ./auto-check.sh と docker compose logs booking を確認してください` };
+    return { kind: 'browser_failing', text: `⚠️ 自動予約のブラウザが起動できないッポ…(${warmFails} 回連続)。空きが出ても予約が遅れるか失敗するッポ\nPi で ./auto-check.sh と docker compose logs booking を確認してほしいクル` };
   }
   return null;
 }
@@ -262,7 +262,7 @@ export async function runMonitor(env: Env, { now = Date.now(), probe = probeBook
     } else if (!issue && prev.autoAlerted) {
       next.autoAlerted = false;
       autoNotified = 'resumed';
-      queue.push({ at: now, text: '✅ 自動予約が復帰しました(空きチェック・ブラウザとも正常)' });
+      queue.push({ at: now, text: '✅ クルックー。自動予約が復帰したッポー！(空きチェック・ブラウザとも正常)' });
     }
   }
 
@@ -297,12 +297,12 @@ export async function runMonitor(env: Env, { now = Date.now(), probe = probeBook
   if (!ok && !prev.alerted && next.fails >= ALERT_AFTER_FAILS) {
     next.alerted = true;
     notified = 'down';
-    queue.push({ at: now, text: `⚠️ 自宅の予約サーバーに ${jst(next.since ?? now)} から繋がりません\n${reason}\n通知の「予約」ボタンは使えないので、必要なら予約サイトで手動で。復帰したらお知らせします` });
+    queue.push({ at: now, text: `⚠️ 自宅の予約サーバーに ${jst(next.since ?? now)} から繋がらないッポ！？\n${reason}\n通知の「予約」ボタンは使えないから、必要なら予約サイトで手動で。復帰したら知らせるッポ` });
   } else if (ok && prev.alerted) {
     notified = 'up';
     // 停止時間は「復帰に気づいた今」で確定させる。送信が遅れても水増しされないよう、文面はここで作る
     const span = prev.since ? `(${jst(prev.since)} 〜 ${jst(now)}、${humanDuration(now - prev.since)})` : '';
-    queue.push({ at: now, text: `✅ 自宅の予約サーバーが復帰しました${span}。「予約」ボタンが使えます` });
+    queue.push({ at: now, text: `✅ クルックー。自宅の予約サーバーが復帰したッポー！${span}「予約」ボタンが使えるッポ` });
   }
 
   // ① 先に保存する。保存できなければ今回は送らない(送ったのに記録が残らず連投する事故を防ぐ)。
@@ -325,7 +325,7 @@ export async function runMonitor(env: Env, { now = Date.now(), probe = probeBook
       remaining.push(m);
       continue;
     }
-    const late = now - m.at > DELAYED_NOTE_MS ? `\n(${jst(m.at)} 時点のお知らせです。送信できなかったため遅れて届いています)` : '';
+    const late = now - m.at > DELAYED_NOTE_MS ? `\n(${jst(m.at)} 時点のお知らせだッポ。送信できなかったから遅れて届いているッポ)` : '';
     try {
       // カードがある知らせ(通数)はカードで。遅れて届くぶんと、形式の不備(400)で弾かれたときはテキストで
       let asCard = false;

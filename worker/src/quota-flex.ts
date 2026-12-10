@@ -76,15 +76,15 @@ const badge = (on: boolean): FlexBox => ({
 export function quotaWarnText({ usage, limit, resume, notifyOn = true }: QuotaInfo): string {
   const left = Math.max(0, limit - usage);
   return (
-    `⚠️ 今月の通知はあと ${left} 通です(${usage}/${limit} 通)\n` +
-    `なくなると ${resume} まで通知が止まります。` +
-    (notifyOn ? `「${NOTIFY_OFF_TEXT}」で空き通知カードを止めると節約できます` : '空き通知カードはすでに止めています')
+    `⚠️ 今月の通知はあと ${left} 通だッポ(${usage}/${limit} 通)\n` +
+    `なくなると ${resume} まで通知が止まるッポ。` +
+    (notifyOn ? `「${NOTIFY_OFF_TEXT}」で空き通知カードを止めると節約できるッポ` : '空き通知カードはすでに止めているッポ')
   );
 }
 export function buildQuotaWarnFlex({ usage, limit, resume, notifyOn = true }: QuotaInfo): FlexMessage {
   const left = Math.max(0, limit - usage);
   const body: FlexComponent[] = [
-    text(`あと ${left} 通で、${resume.split(' ')[0]} まで通知が止まります`, { size: 'sm', color: COLOR_TEXT, wrap: true }),
+    text(`あと ${left} 通で、${resume.split(' ')[0]} まで通知が止まるッポ`, { size: 'sm', color: COLOR_TEXT, wrap: true }),
     {
       type: 'box',
       layout: 'vertical',
@@ -128,7 +128,7 @@ export function buildQuotaWarnFlex({ usage, limit, resume, notifyOn = true }: Qu
           alignItems: 'flex-start',
           contents: [
             badge(notifyOn),
-            text(notifyOn ? 'OFF にすると通知を節約できます' : 'すでに止めています', { size: 'xs', color: COLOR_SUB, wrap: true, flex: 1, margin: 'md' }),
+            text(notifyOn ? 'OFF にすると通知を節約できるッポ' : 'すでに止めているッポ', { size: 'xs', color: COLOR_SUB, wrap: true, flex: 1, margin: 'md' }),
           ],
         },
       ],
@@ -140,14 +140,14 @@ export function buildQuotaWarnFlex({ usage, limit, resume, notifyOn = true }: Qu
 // ---- 上限の直前(今月はここまで) ----
 export function quotaEndText({ usage, limit, resume }: QuotaInfo): string {
   return (
-    `🔕 今月の通知はここまでです(${usage}/${limit} 通)\n` +
-    `${resume} に戻ります。自動予約は続きます。取れたかどうかは「よやく」で確認できます`
+    `🔕 今月の通知はここまでだッポ(${usage}/${limit} 通)\n` +
+    `${resume} に戻るッポ。自動予約は続くッポ。取れたかどうかは「よやく」で確認できるッポ`
   );
 }
 export function buildQuotaEndFlex({ usage, limit, resume }: QuotaInfo): FlexMessage {
   const body = [
     tableRow('通知が戻る日', resume, { bold: true, first: true }),
-    tableRow('自動予約', '続きます'),
+    tableRow('自動予約', '続くッポ'),
   ];
   return bubble(quotaEndText({ usage, limit, resume }), header('🔕 今月の通知はここまで', `${usage}/${limit} 通`, COLOR_HEADER_READ), body);
 }

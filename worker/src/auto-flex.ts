@@ -133,22 +133,22 @@ const jstHHMM = (ms: number | null | undefined): string => new Date(Number(ms) +
 export function autoSwitchView(status: SwitchStatus): SwitchView {
   // LINE で OFF にした直後は Pi がまだ「稼働中」を申告していることがある(次の照会で反映)ので、スイッチの表示を優先する
   if (status.enabled === false) {
-    return { on: false, detail: `停止中${status.active ? '(Pi への反映待ち 1〜3 分)' : ''}。空きは通知カードで届きます`, color: COLOR_NG };
+    return { on: false, detail: `停止中${status.active ? '(Pi への反映待ち 1〜3 分)' : ''}。空きは通知カードで届くッポ`, color: COLOR_NG };
   }
   if (status.alive && status.active) return { on: true, detail: `稼働中(最終チェック ${jstHHMM(status.lastSeenAt)})`, color: COLOR_OK };
   if (status.alive) {
-    if (status.mode === 'dry-run') return { on: true, detail: 'Pi は照会だけの試運転(dry-run)。予約はしません', color: COLOR_NG };
+    if (status.mode === 'dry-run') return { on: true, detail: 'Pi は照会だけの試運転(dry-run)。予約はしないッポ', color: COLOR_NG };
     if (status.mode === 'paused') return { on: true, detail: 'ON の反映待ち(1〜3 分)', color: COLOR_SUB };
-    return { on: true, detail: `Pi の設定が mode=${status.mode || '?'} のため予約しません`, color: COLOR_NG };
+    return { on: true, detail: `Pi の設定が mode=${status.mode || '?'} だから予約しないッポ`, color: COLOR_NG };
   }
-  return { on: true, detail: `Pi からの合図なし${status.lastSeenAt ? `(最後は ${jstHHMM(status.lastSeenAt)})` : ''}。空きは通知カードで届きます`, color: COLOR_NG };
+  return { on: true, detail: `Pi からの合図なし${status.lastSeenAt ? `(最後は ${jstHHMM(status.lastSeenAt)})` : ''}。空きは通知カードで届くッポ`, color: COLOR_NG };
 }
 // 何が止まるのかが伝わるよう、止まるカードを実際の題(「🎾 新しい空き」)で名指しする(2026-11-16 本人の希望)
 export function notifySwitchView(status: SwitchStatus): SwitchView {
   const on = status.notifyEnabled !== false;
   return on
-    ? { on, detail: '「🎾 新しい空き」のカードを送ります。OFF にすると止まります', color: COLOR_OK }
-    : { on, detail: '「🎾 新しい空き」のカードを止めています(自動予約・結果カード・予告・「よやく」は動きます)', color: COLOR_NG };
+    ? { on, detail: '「🎾 新しい空き」のカードを送るッポ。OFF にすると止まるッポ', color: COLOR_OK }
+    : { on, detail: '「🎾 新しい空き」のカードを止めているッポ(自動予約・結果カード・予告・「よやく」は動くッポ)', color: COLOR_NG };
 }
 
 // 角丸の小さいボタン(「解除」「OFF にする」など)。filled は濃紺の塗り(スイッチ用。薄い「解除」と区別がつくように)
@@ -248,12 +248,12 @@ export function buildAutoSettingsFlex({ status, dates, slots, allowSlots = [], a
   body.push({ type: 'separator', color: COLOR_LINE, margin: 'xl' });
 
   // 除外日・除外枠。「＋ 追加」は日付ピッカー(LINE の datetimepicker)。選ぶと postback に params.date が付いて返る
-  body.push(heading('除外日', 'この日は自動予約も空き通知もしない', { type: 'datetimepicker', label: '＋ 追加', data: addData, mode: 'date', initial: today, min: today, max: maxDate }));
+  body.push(heading('除外日', 'この日は自動予約も空き通知もしないッポ', { type: 'datetimepicker', label: '＋ 追加', data: addData, mode: 'date', initial: today, min: today, max: maxDate }));
   if (dates.length === 0) body.push(text('なし', { size: 'md', color: COLOR_MUTED, margin: 'sm' }));
   dates.slice(0, MAX_ROWS).forEach((d) => body.push(row(fmtDate(d.date), removePill(d.removeData, `${fmtDate(d.date)} の除外を解除`))));
   if (dates.length > MAX_ROWS) body.push(text(`…ほか${dates.length - MAX_ROWS}件`, { size: 'xs', color: COLOR_MUTED, margin: 'sm' }));
 
-  body.push(heading('除外枠', 'この枠は空きが出ても取らない'));
+  body.push(heading('除外枠', 'この枠は空きが出ても取らないッポ'));
   if (slots.length === 0) body.push(text('なし', { size: 'md', color: COLOR_MUTED, margin: 'sm' }));
   slots.slice(0, MAX_ROWS).forEach((s) => {
     const label = `${fmtDate(s.date)} ${fmtTime(s.start)} ${s.facility}`;
@@ -264,7 +264,7 @@ export function buildAutoSettingsFlex({ status, dates, slots, allowSlots = [], a
   // 追加枠(2026-10-25。11-03 に改名)。場所と時間を本人が指定した枠。ペナルティ期間・1 日 1 件の上限・場所の制約に関係なく取りに行く。
   // 「＋ 追加」は日付ピッカー。選ぶと params.date が付いて返り、Worker が時間帯とコートを選ぶカード(buildPickFlex)を返す
   const addSlotAction: Action | null = addSlotData ? { type: 'datetimepicker', label: '＋ 追加', data: addSlotData, mode: 'date', initial: today, min: today, max: maxDate } : null;
-  body.push(heading('追加枠', 'ペナルティ期間でも自動予約する枠。1 件取れたら、その日の残りは消える', addSlotAction));
+  body.push(heading('追加枠', 'ペナルティ期間でも自動予約する枠だッポ。1 件取れたら、その日の残りは消えるッポ', addSlotAction));
   if (allowSlots.length === 0) body.push(text('なし', { size: 'md', color: COLOR_MUTED, margin: 'sm' }));
   // 日ごとにまとめる(2026-10-25 実機: 8 枠で「10/25(日) 17:00 猿江恩賜公園 / ⚠ 取消にペナルティ」が 8 回並び、公園名も折り返して読みにくかった)。
   // 日付の行に ⚠ を 1 回だけ、枠の行は「17:00〜19:00 猿江恩賜」と短く(「公園」を省く)。一覧は date → start の順に並んでいる
@@ -282,7 +282,7 @@ export function buildAutoSettingsFlex({ status, dates, slots, allowSlots = [], a
   });
   if (allowSlots.length > MAX_ROWS) body.push(text(`…ほか${allowSlots.length - MAX_ROWS}件`, { size: 'xs', color: COLOR_MUTED, margin: 'sm' }));
 
-  body.push(text('過ぎた日時は自動で消えます', { size: 'xs', color: COLOR_SUB, wrap: true, margin: 'xl' }));
+  body.push(text('過ぎた日時は自動で消えるッポ', { size: 'xs', color: COLOR_SUB, wrap: true, margin: 'xl' }));
 
   const [, tm, td] = today.split('-').map(Number);
   return {
@@ -364,9 +364,9 @@ const blockedRow = (label: string): FlexBox => ({
 export function buildPickFlex({ date, penalty, hours, parks, count, confirmData = null, warn = null }: PickModel): FlexMessage {
   const body: FlexComponent[] = [
     text(fmtDate(date), { size: 'lg', weight: 'bold', color: COLOR_TEXT, wrap: true }),
-    text('時間帯とコートを押して選び(複数可。もう一度押すと外れます)、「決定」を押してください', { size: 'sm', color: COLOR_SUB, wrap: true, margin: 'sm' }),
+    text('時間帯とコートを押して選んで(複数可。もう一度押すと外れるッポ)、「決定」を押してほしいクル', { size: 'sm', color: COLOR_SUB, wrap: true, margin: 'sm' }),
   ];
-  if (penalty) body.push(text('⚠ ペナルティ期間の日です。取れたあとで取り消すとペナルティ 1 点が付きます', { size: 'xs', color: '#8A4B00', wrap: true, margin: 'md' }));
+  if (penalty) body.push(text('⚠ ペナルティ期間の日だッポ。取れたあとで取り消すとペナルティ 1 点が付くッポ', { size: 'xs', color: '#8A4B00', wrap: true, margin: 'md' }));
   if (warn) body.push(text(`⚠ ${warn}`, { size: 'xs', color: '#8A4B00', wrap: true, margin: 'md' }));
   body.push(text('時間帯', { size: 'xs', weight: 'bold', color: COLOR_SUB, margin: 'lg' }));
   for (const h of hours) body.push(h.blocked ? blockedRow(h.label) : toggleRow(h.label, h.selected, h.data));
@@ -386,9 +386,9 @@ export function buildPickFlex({ date, penalty, hours, parks, count, confirmData 
       contents: [text(`決定(${count} 枠)`, { size: 'md', weight: 'bold', color: '#FFFFFF', align: 'center' })],
     });
   } else {
-    body.push(text('時間帯とコートを 1 つ以上ずつ選ぶと「決定」が出ます', { size: 'xs', color: COLOR_MUTED, wrap: true, margin: 'xl', align: 'center' }));
+    body.push(text('時間帯とコートを 1 つ以上ずつ選ぶと「決定」が出るッポ', { size: 'xs', color: COLOR_MUTED, wrap: true, margin: 'xl', align: 'center' }));
   }
-  body.push(text('やめるときは何も押さずにそのままで大丈夫です(ボタンは 1 時間で時間切れ)', { size: 'xs', color: COLOR_MUTED, wrap: true, margin: 'lg' }));
+  body.push(text('やめるときは何も押さずにそのままで大丈夫だッポ(ボタンは 1 時間で時間切れ)', { size: 'xs', color: COLOR_MUTED, wrap: true, margin: 'lg' }));
   return {
     type: 'flex',
     altText: pickText({ date, penalty, hours, parks, count, warn }).slice(0, 400),
@@ -407,8 +407,8 @@ export function pickText({ date, penalty, hours, parks, count, warn = null }: Pi
     `時間帯(複数可): ${hours.map((h) => mark(h, h.label)).join(' ')}`,
     `コート(複数可): ${parks.map((p) => mark(p, p.name)).join(' ')}`,
     `いま選んでいる: ${count ? `${count} 枠` : 'なし'}`,
-    ...(penalty ? ['⚠ ペナルティ期間の日です'] : []),
+    ...(penalty ? ['⚠ ペナルティ期間の日だッポ'] : []),
     ...(warn ? [`⚠ ${warn}`] : []),
-    'このカードのボタンが使えないときは「せってい」からやり直してください',
+    'このカードのボタンが使えないときは「せってい」からやり直してほしいクル',
   ].join('\n');
 }

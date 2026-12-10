@@ -27,14 +27,14 @@ test('結果カード: 成功は予約番号と料金、失敗は理由。フッ
   assert.equal(ok.contents.header.contents.length, 1, '見出しの下の言い直しは置かない');
   assert.equal(JSON.stringify(ok.contents).includes('取り消すときは'), false, '取り消し方の案内文は置かない');
   const ng = buildResultFlex({ slot, status: 'taken', message: '満員', facility: '亀戸中央公園' }, 'ゆう');
-  assert.match(JSON.stringify(ng.contents), /先に予約されていました/);
+  assert.match(JSON.stringify(ng.contents), /先に予約されていたッポ/);
   assert.equal(ng.contents.footer, undefined);
 });
 
 test('結果カード(自動予約): 見出しに「自動予約」。cancelData があれば警告文とキャンセル postback ボタンが付く', () => {
   const ok = buildResultFlex({ slot, status: 'success', reservationNo: '2026000562', fee: '2,600円', facility: '亀戸中央公園' }, 'ゆう', { auto: true, cancelData: 'c|A|2026000562|20260930|1300|1500|亀戸中央公園|3|1|.sig' });
   const text = JSON.stringify(ok.contents);
-  assert.equal(ok.contents.header.contents[0].text, '🤖 自動予約が完了');
+  assert.equal(ok.contents.header.contents[0].text, '🤖 自動予約が完了だッポー！');
   assert.equal(text.match(/今日中/g).length, 1, '「今日中ならペナルティなし」は注意書きの 1 か所だけ');
   assert.match(text, /⚠ ペナルティなしの取消は今日中/);
   assert.match(JSON.stringify(ok.contents.body.contents.at(-1)), /ペナルティなしの取消は今日中/, '注意書きは本文の最後 = キャンセルボタンのすぐ上');
@@ -52,19 +52,19 @@ test('結果カード(自動予約): 見出しに「自動予約」。cancelData
   assert.equal(JSON.stringify(plain.contents).includes('ペナルティなしの取消は今日中'), false);
 
   const ng = buildResultFlex({ slot, status: 'taken', message: '先に取られた', facility: '亀戸中央公園' }, 'ゆう', { auto: true });
-  assert.equal(ng.contents.header.contents[0].text, '🤖 自動予約できませんでした');
+  assert.equal(ng.contents.header.contents[0].text, '🤖 自動予約できなかったッポ…');
   // 手動(LINE のボタン)のカードは見出しの「(ボタン)」で見分ける(2026-09-25。小見出しは 2026-11-10 に外した)
   const manual = buildResultFlex({ slot, status: 'success', reservationNo: '1', facility: '亀戸中央公園' }, 'ゆう');
-  assert.equal(manual.contents.header.contents[0].text, '🎾 予約完了(ボタン)');
+  assert.equal(manual.contents.header.contents[0].text, '🎾 予約完了だッポー！(ボタン)');
   assert.equal(JSON.stringify(manual.contents).includes('自動'), false, '手動カードに「自動」という言葉を出さない');
   const manualNg = buildResultFlex({ slot, status: 'taken', message: '満員', facility: '亀戸中央公園' }, 'ゆう');
-  assert.equal(manualNg.contents.header.contents[0].text, '⚠️ 予約できませんでした(ボタン)');
+  assert.equal(manualNg.contents.header.contents[0].text, '⚠️ 予約できなかったッポ…(ボタン)');
 });
 
 test('結果カード(自動予約・ペナルティ期間の日): 取消にペナルティが付く旨の警告。キャンセルボタンは付けない', () => {
   const m = buildResultFlex({ slot, status: 'success', reservationNo: '1', fee: '2,600円', facility: '亀戸中央公園' }, 'ゆう', { auto: true, penalty: true });
   const text = JSON.stringify(m.contents);
-  assert.match(text, /取り消すとペナルティ 1 点が付きます/);
+  assert.match(text, /取り消すとペナルティ 1 点が付くッポ/);
   assert.equal(text.includes('ペナルティなしの取消は今日中'), false);
   assert.equal(text.includes('"type":"postback"'), false);
   assert.ok(bytes(m) < 10000);
@@ -97,7 +97,7 @@ test('結果カード・確認依頼カードの形(2026-11-10): 帯の色・表
   assert.deepEqual(rowsOf(ng).at(-1), ['理由', 'bold', '#DC2626'], '理由は赤の太字');
   const ch = buildChallengeFlex({ slot, facility: '亀戸中央公園', label: 'ゆう', url: 'https://example.workers.dev/vnc', minutes: 8 });
   assert.equal(ch.contents.header.backgroundColor, '#9A3412', '対応が要るカードは琥珀');
-  assert.deepEqual(ch.contents.header.contents.map((n) => n.text), ['🔐 確認が必要です', '8分以内'], '期限を帯の右に');
-  assert.match(ch.contents.body.contents[0].text, /8分以内に操作してください/, '期限を本文の先頭にも');
+  assert.deepEqual(ch.contents.header.contents.map((n) => n.text), ['🔐 確認が必要だッポ', '8分以内'], '期限を帯の右に');
+  assert.match(ch.contents.body.contents[0].text, /8分以内に操作してほしいクル/, '期限を本文の先頭にも');
   assert.deepEqual(rowsOf(ch).map((r) => r[0]), ['予約者', '日時', '公園']);
 });

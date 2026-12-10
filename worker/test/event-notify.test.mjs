@@ -346,7 +346,7 @@ test('events: カードは日付ごとに 1 枚(開始時刻順)。行に時間�
   const titles = nodes(b2.body, (n) => n.type === 'text' && n.size === 'sm' && n.maxLines === 2);
   assert.equal(titles.length, 2);
   assert.deepEqual(nodes(b2.body, (n) => n.type === 'text' && ['Kei', 'たかさん'].includes(n.text)).map((n) => n.size), ['xs', 'xs']);
-  assert.deepEqual(texts(b2.footer), ['タップでイベントの詳細を開く']);
+  assert.deepEqual(texts(b2.footer), ['タップでイベントの詳細が開くッポ']);
   // 「いべんと」(mode: all)は「新着」を付けない
   const all = buildEventMessages(events, prices, { mode: 'all' });
   assert.equal(all[0].altText, '🐻 イベント 3 件(10/12〜10/17)');

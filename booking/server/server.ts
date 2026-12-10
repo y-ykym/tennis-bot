@@ -596,7 +596,7 @@ const reservationsRelay = createCancelRelay({
   keepMs: 60 * 1000,
   name: '予約一覧',
   pushWhat: '予約一覧',
-  failText: '予約サイトに繋がりませんでした。少し待って、もう一度「よやく」を送ってください',
+  failText: '予約サイトに繋がらなかったッポ… 少し待って、もう一度「よやく」を送ってほしいクル',
 });
 const CANCEL_WAIT_MAX_MS = 25000;
 type Relay = ReturnType<typeof createCancelRelay>;

@@ -744,7 +744,7 @@ export async function buildPostbackReply(
     console.log(`[cancel] 確認カード: ${slotText(token)}${penalty ? ' (ペナルティ対象)' : ''}`);
     return {
       flex: buildCancelConfirmFlex({ label: person.label, reservation, penalty, penaltyDay: token.penaltyDay ?? 3, yesData, noData: POSTBACK_NO }),
-      text: 'キャンセルの確認カードを表示できませんでした。「よやく」からやり直してください',
+      text: 'キャンセルの確認カードを表示できなかったッポ… 「よやく」からやり直してほしいクル',
     };
   }
 
@@ -810,7 +810,7 @@ async function executeCancel(
     status: result.status,
     flex: buildCancelResultFlex({ ok, status: result.status, label: person.label, reservation }),
     text: ok
-      ? `キャンセルしました: ${person.label} ${token.date} ${token.start}-${token.end} ${token.facility}`
+      ? `キャンセルしたッポ: ${person.label} ${token.date} ${token.start}-${token.end} ${token.facility}`
       : cancelFailedText(result.status),
     // フェーズ11: 返信のあとにカレンダーから消す 1 件(handlePostback が使う)
     ...(ok && token.id ? { calendarRemove: { slot: person.slot, key: siteKey(token.id) } } : {}),

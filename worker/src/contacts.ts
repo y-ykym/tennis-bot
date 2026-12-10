@@ -16,7 +16,7 @@
 //   │ ───────────────────────────────── │
 //   │ 大島小松川公園                        │
 //   │ 03-3636-9365                    📞  │
-//   │ 番号をタップすると電話がかかります       │
+//   │ 番号をタップすると電話がかかるッポ       │
 //   └──────────────────────────────────┘
 //
 //   番号は courts.ts の台帳(phone)から出す。予約サイト・KV・Secrets には触らないので返信は 1 秒以内。
@@ -35,7 +35,7 @@ interface ContactRow {
 import { CONTACT_COMMAND_TEXT } from './commands.ts';
 export { CONTACT_COMMAND_TEXT };
 
-export const MSG_CONTACT_FAILED = '連絡先を表示できませんでした';
+export const MSG_CONTACT_FAILED = '連絡先を表示できなかったッポ…';
 
 const COLOR_HEADER_BG = '#1F2A44';
 const COLOR_TEXT = '#111827';
@@ -90,7 +90,7 @@ export function buildContactFlex(rows: ContactRow[] = contactRows()): FlexMessag
     if (i > 0) body.push({ type: 'separator', color: COLOR_LINE, margin: 'md' });
     body.push(contactRow(r, { first: i === 0 }));
   });
-  body.push(text('番号をタップすると電話がかかります', { size: 'xs', color: COLOR_MUTED, margin: 'xl', wrap: true }));
+  body.push(text('番号をタップすると電話がかかるッポ', { size: 'xs', color: COLOR_MUTED, margin: 'xl', wrap: true }));
   return {
     type: 'flex',
     altText: contactText(rows).slice(0, 400),

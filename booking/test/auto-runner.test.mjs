@@ -199,7 +199,7 @@ test('1 日の上限: 一覧で既にその日に予約(手動分)があれば�
   assert.equal(h.state.attemptStatus('1160|2026-09-27|09:00'), 'capped');
   assert.equal(h.state.attemptStatus('1040|2026-09-25|19:00'), 'taken');
   assert.equal(h.state.attemptStatus('1040|2026-09-29|19:00'), 'success');
-  assert.deepEqual(h.notified.map((x) => x.m.contents.header.contents[0].text), ['🤖 自動予約が完了'], 'taken のカードは送らない');
+  assert.deepEqual(h.notified.map((x) => x.m.contents.header.contents[0].text), ['🤖 自動予約が完了だッポー！'], 'taken のカードは送らない');
   assert.ok(h.logs.some((l) => l.includes('結果カードは送りません(taken')));
 });
 
@@ -221,7 +221,7 @@ test('失敗カード: ログインできない・reCAPTCHA 拒否は送る(放�
   assert.equal(i, 7);
   const reasons = h.notified.map((x) => JSON.stringify(x.m.contents.body));
   assert.equal(reasons.length, 2);
-  assert.match(reasons[0], /ログインできませんでした/);
+  assert.match(reasons[0], /ログインできなかったッポ…/);
   assert.match(reasons[1], /認証で拒否/);
   assert.ok(h.logs.some((l) => l.includes('結果カードは送りません(error')));
 });
@@ -1000,7 +1000,7 @@ test('追加枠(2026-10-25): heartbeat の allowSlots にある枠はペナル�
   assert.ok(h.logs.some((l) => l.includes('2026-09-15') && l.includes('ペナルティ期間')));
   assert.equal(h.notified.length, 1);
   const card = JSON.stringify(h.notified[0].m);
-  assert.match(card, /取り消すとペナルティ 1 点が付きます/);
+  assert.match(card, /取り消すとペナルティ 1 点が付くッポ/);
   assert.equal(card.includes('"type":"postback"'), false, '+4 日の枠ではないのでキャンセルボタンは無い');
 
   // allowSlots が無い(古い Worker)応答でも落ちない
@@ -1767,7 +1767,7 @@ test('一覧の省略(2026-11-19): 手元の一覧が知らなかった予約が
   await flush();
   assert.equal(h.state.attemptStatus('1040|2026-09-26|13:00'), 'success');
   assert.ok(h.logs.some((l) => l.includes('⚠ 二重予約: 2026-09-26 に 2 件の予約があります') && l.includes('17:00 木場公園')), h.logs.join('\n'));
-  assert.ok(JSON.stringify(h.notified[0].m).includes('この日は予約が重なっています(17:00 木場公園)'));
+  assert.ok(JSON.stringify(h.notified[0].m).includes('この日は予約が重なっているッポ(17:00 木場公園)'));
   assert.deepEqual(readEvents(eventsFile).find((e) => e.type === 'double_booked').others, [{ start: '17:00', facility: '木場公園', id: '7' }]);
   assert.deepEqual(h.runner.siteList().byPerson.A.map((r) => `${r.start} ${r.park}`).sort(), ['13:00 1040', '17:00 1060']);
   // 次に同じ日の枠が出ても、もう取りに行かない
@@ -2022,7 +2022,7 @@ test('乗り換え(2026-11-22): 取消を頼む通信が 1 回失敗したらや
   assert.equal(h2.cancels.length, 1, '取消 POST の結果が失敗のときはやり直さない');
   assert.equal(h2.runner.siteList().byPerson.A.length, 2);
   assert.ok(h2.notified[0].m.altText.includes('自動予約が完了'));
-  assert.ok(allTexts(h2.notified[0].m.contents).some((t) => t.includes('取り消せませんでした')));
+  assert.ok(allTexts(h2.notified[0].m.contents).some((t) => t.includes('取り消せなかったッポ…')));
   assert.ok(h2.logs.some((l) => l.includes('⚠ 乗り換えの取消に失敗')));
 });
 

@@ -8,7 +8,7 @@
 //
 //   - 人ごと(A → B の順)にまとめ、各人の中は日付・開始時刻の昇順
 //   - 全員 0件: 「予約はありません」
-//   - 全員 取得失敗: 「予約サイトに繋がりませんでした。少し待ってもう一度お試しください」
+//   - 全員 取得失敗: 「予約サイトに繋がらなかったッポ… 少し待ってもう一度試してほしいクル」
 //   - 片方だけ失敗: 取れた方を出し、失敗した方は「(取得失敗)」の1行
 //
 // フェーズ5(§15): 人に tennisbear が添えられていれば、その人の行にテニスベアの予定を日付順で混ぜる
@@ -26,9 +26,9 @@ import { courtByFacility, courtByTbCode } from './courts.ts';
 import { tbStatusLabel } from './tennisbear.ts';
 import type { PersonOk, PersonResult, Row, SiteRow, TbRow, Weather } from './types.ts';
 
-export const MSG_NO_RESERVATIONS = '予約はありません';
-export const MSG_FETCH_FAILED = '予約サイトに繋がりませんでした。少し待ってもう一度お試しください';
-export const MSG_TB_FAILED = '🐻 テニスベアの取得に失敗しました';
+export const MSG_NO_RESERVATIONS = '予約はないッポ';
+export const MSG_FETCH_FAILED = '予約サイトに繋がらなかったッポ… 少し待ってもう一度試してほしいクル';
+export const MSG_TB_FAILED = '🐻 テニスベアの取得に失敗したッポ…';
 
 const DOW_JA = ['日', '月', '火', '水', '木', '金', '土'];
 
@@ -147,7 +147,7 @@ export function formatReply(people: PersonResult[], { today = jstTodayIso() }: {
     if (p.error) lines.push(`・${p.label}  (取得失敗)`);
     else if (rows.length === 0) lines.push(`・${p.label}  予約なし`);
     for (const r of rows) lines.push(reservationLine(p.label, r));
-    if (p.tennisbear?.error) lines.push(`・${p.label}  (${MSG_TB_FAILED.replace('しました', '')})`);
+    if (p.tennisbear?.error) lines.push(`・${p.label}  (${MSG_TB_FAILED.replace('したッポ…', '')})`);
   }
   return lines.join('\n');
 }

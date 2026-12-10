@@ -199,7 +199,7 @@ function sortSlots(slots: Slot[]): Slot[] {
 function formatMessage(slots: Slot[]): string {
   const sorted = sortSlots(slots);
   const shown = sorted.slice(0, MAX_SLOTS);
-  const lines = ['🎾 新しい空きが出ました!'];
+  const lines = ['🎾 クルックー。新しい空きが出たッポー！'];
   let prevDate: string | null = null;
   for (const s of shown) {
     if (s.date !== prevDate) {

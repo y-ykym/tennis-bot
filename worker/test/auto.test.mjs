@@ -174,7 +174,7 @@ test('キャンセル成功 → その枠が除外枠に載る(返信より前�
     return { status: 'success', reservation: { id: '2026000123' } };
   };
   const reply = await buildPostbackReply(env2, yes, { now: NOW, cancel });
-  assert.match(reply.text, /キャンセルしました/);
+  assert.match(reply.text, /キャンセルしたッポ/);
   assert.equal(kvAtCancel, null, '取消 POST の時点では未登録');
   const ex = await loadExclusions(env, NOW);
   assert.equal(ex.slots.length, 1);
@@ -229,20 +229,20 @@ test('「せってい」postback: 日を追加(params.date)・除外日の解除
   const exp = Math.floor(NOW / 1000) + 3600;
   const add = await signAutoData(SECRET, 'a', '-', exp);
   const r1 = await buildPostbackReply(env, add, { now: NOW, params: { date: '2026-09-27' } });
-  assert.ok(texts(r1.flex.contents).some((s) => s.includes('9/27(日) を除外日に追加しました')));
+  assert.ok(texts(r1.flex.contents).some((s) => s.includes('9/27(日) を除外日に追加したッポ')));
   assert.deepEqual((await loadExclusions(env, NOW)).dates, ['2026-09-27']);
   assert.deepEqual(await buildPostbackReply(env, add, { now: NOW, params: { date: '2026-09-13' } }), { text: MSG_AUTO_BAD_DATE }, '過去の日');
   assert.deepEqual(await buildPostbackReply(env, add, { now: NOW, params: { date: '2026-12-01' } }), { text: MSG_AUTO_BAD_DATE }, '遠すぎる日');
 
   const del = await signAutoData(SECRET, 'd', '20260927', exp);
   const r2 = await buildPostbackReply(env, del, { now: NOW });
-  assert.ok(texts(r2.flex.contents).some((s) => s.includes('9/27(日) の除外を解除しました')));
+  assert.ok(texts(r2.flex.contents).some((s) => s.includes('9/27(日) の除外を解除したッポ')));
   assert.deepEqual((await loadExclusions(env, NOW)).dates, []);
 
   await addExcludedSlots(env, [{ park: '1040', date: '2026-09-25', start: '19:00' }], NOW);
   const rs = await signAutoData(SECRET, 's', '1040_20260925_1900', exp);
   const r3 = await buildPostbackReply(env, rs, { now: NOW });
-  assert.ok(texts(r3.flex.contents).some((s) => s.includes('猿江恩賜公園 の除外を解除しました')));
+  assert.ok(texts(r3.flex.contents).some((s) => s.includes('猿江恩賜公園 の除外を解除したッポ')));
   assert.equal((await loadExclusions(env, NOW)).slots.length, 0);
 
   const expired = await signAutoData(SECRET, 'a', '-', Math.floor(NOW / 1000) - 1);
@@ -270,7 +270,7 @@ test('生存監視: Pi は動いているのに自動予約の照会が 15 分�
   assert.equal(r.autoNotified, null);
   r = await withPiStatus({ mode: 'on', startedAt: started, lastCycle: { at: NOW } }, () => runMonitor(env, { now: NOW + AUTO_STALL_MS + 60000, probe: up, push }));
   assert.equal(r.autoNotified, 'stalled');
-  assert.match(pushed[0], /自動予約の空きチェックが止まっています/);
+  assert.match(pushed[0], /自動予約の空きチェックが止まっているッポ！？/);
   r = await withPiStatus({ mode: 'on', startedAt: started, lastCycle: { at: NOW } }, () => runMonitor(env, { now: NOW + AUTO_STALL_MS + 120000, probe: up, push }));
   assert.equal(r.autoNotified, null, '連続では鳴らさない');
   const t2 = NOW + AUTO_STALL_MS + 180000;
@@ -292,7 +292,7 @@ test('「じどうおふ」「じどうおん」: KV のスイッチを切り替
   assert.equal((await loadAutoSwitch(env)).enabled, true, '既定は ON');
   // OFF
   const off = await withPiStatus({ mode: 'on', active: true, lastCycle: { at: NOW } }, () => handleAutoSwitchCommand(env, false, { now: NOW }));
-  assert.ok(texts(off.flex.contents).some((s) => s.includes('自動予約を OFF にしました')));
+  assert.ok(texts(off.flex.contents).some((s) => s.includes('自動予約を OFF にしたッポ')));
   assert.ok(texts(off.flex.contents).some((s) => s.includes('停止中')), '自動予約の行が停止中の説明');
   assert.ok(texts(off.flex.contents).includes('OFF'), 'スイッチが OFF 表示');
   assert.ok(actions(off.flex.contents).some((a) => a.type === 'message' && a.label === 'ON にする' && a.text === AUTO_ON_TEXT), 'ボタンは「ON にする」(じどうおん)');
@@ -306,7 +306,7 @@ test('「じどうおふ」「じどうおん」: KV のスイッチを切り替
   });
   // ON(Pi の .env が dry-run なら注意書き)
   const on = await withPiStatus({ mode: 'dry-run', active: false, lastCycle: { at: NOW } }, () => handleAutoSwitchCommand(env, true, { now: NOW }));
-  assert.ok(texts(on.flex.contents).some((s) => s.includes('自動予約を ON にしました') && s.includes('dry-run')));
+  assert.ok(texts(on.flex.contents).some((s) => s.includes('自動予約を ON にしたッポ') && s.includes('dry-run')));
   assert.equal((await loadAutoSwitch(env)).enabled, true);
   // 合言葉の抽出
   const ev = (text) => ({ type: 'message', replyToken: 'rt', source: { type: 'group', groupId: 'C1' }, message: { type: 'text', text } });
@@ -318,8 +318,8 @@ test('「つうちおふ」「つうちおん」: 空き通知のスイッチを
   const env = envOf();
   assert.equal((await loadNotifySwitch(env)).enabled, true, '既定は届く');
   const off = await withPiStatus(null, () => handleNotifySwitchCommand(env, false, { now: NOW }));
-  assert.ok(texts(off.flex.contents).some((s) => s.includes('空き通知を OFF にしました')));
-  assert.ok(texts(off.flex.contents).some((s) => s.includes('止めています')));
+  assert.ok(texts(off.flex.contents).some((s) => s.includes('空き通知を OFF にしたッポ')));
+  assert.ok(texts(off.flex.contents).some((s) => s.includes('止めているッポ')));
   assert.ok(actions(off.flex.contents).some((a) => a.type === 'message' && a.label === 'ON にする' && a.text === 'つうちおん'), 'ボタンは「ON にする」(つうちおん)');
   assert.equal((await loadNotifySwitch(env)).enabled, false);
   const st = await (await handleAuto(signed('GET', '/auto/state', undefined, NOW), env, ctx, { now: NOW })).json();
@@ -327,7 +327,7 @@ test('「つうちおふ」「つうちおん」: 空き通知のスイッチを
   const hb = await (await handleAuto(signed('POST', '/auto/heartbeat', { active: true, mode: 'on' }, NOW), env, ctx, { now: NOW })).json();
   assert.equal(hb.notifyEnabled, false);
   const on = await withPiStatus(null, () => handleNotifySwitchCommand(env, true, { now: NOW }));
-  assert.ok(texts(on.flex.contents).some((s) => s.includes('空き通知を ON にしました')));
+  assert.ok(texts(on.flex.contents).some((s) => s.includes('空き通知を ON にしたッポ')));
   assert.equal((await loadNotifySwitch(env)).enabled, true);
   assert.match(on.text, /空き通知カード: ON/);
 });
@@ -447,7 +447,7 @@ test('追加枠(2026-10-25): 日付ピッカー(b)→ 時間帯とコートを�
   const r2 = await buildPostbackReply(env, acts1[2].data, { now: NOW });
   const acts2 = pb(r2);
   assert.deepEqual(acts2.map((a) => a.label), [...HOURS, ...PARKS]);
-  assert.ok(texts(r2.flex.contents).includes('時間帯とコートを 1 つ以上ずつ選ぶと「決定」が出ます'));
+  assert.ok(texts(r2.flex.contents).includes('時間帯とコートを 1 つ以上ずつ選ぶと「決定」が出るッポ'));
   assert.equal((await verifyAutoData(SECRET, acts2[3].data, NOW)).value, '0_20260916_13-15_0');
   assert.equal((await verifyAutoData(SECRET, acts2[7].data, NOW)).value, '1050_20260916_13_0');
   // 15:00 → 亀戸 → 大島 の順に押す → 「決定(4 枠)」(2 時間帯 × 2 コート)。まだ KV には書かない
@@ -473,7 +473,7 @@ test('追加枠(2026-10-25): 日付ピッカー(b)→ 時間帯とコートを�
 
   // 「決定」(13:00・15:00 × 亀戸・大島)→ KV の allowSlots に 4 枠入り、設定カードに一覧(⚠)と「解除」(u)。heartbeat / state でも返る
   const r7 = await withPiStatus(pi, () => buildPostbackReply(env, confirm.data, { now: NOW }));
-  assert.ok(texts(r7.flex.contents).some((s) => s.includes('9/16(水) 13:00〜17:00 亀戸中央公園・大島小松川公園 の 4 枠を追加枠に入れました') && s.includes('ペナルティ 1 点')));
+  assert.ok(texts(r7.flex.contents).some((s) => s.includes('9/16(水) 13:00〜17:00 亀戸中央公園・大島小松川公園 の 4 枠を追加枠に入れたッポ') && s.includes('ペナルティ 1 点')));
   const KEYS4 = ['1050|2026-09-16|13:00', '1050|2026-09-16|15:00', '1160|2026-09-16|13:00', '1160|2026-09-16|15:00'];
   const ex7 = await loadExclusions(env, NOW);
   assert.deepEqual(ex7.allowSlots.map(slotKeyOf).sort(), KEYS4);
@@ -510,7 +510,7 @@ test('追加枠(2026-10-25): 日付ピッカー(b)→ 時間帯とコートを�
 
   // 「解除」→ 消える
   const r8 = await withPiStatus(pi, () => buildPostbackReply(env, undo[0].data, { now: NOW }));
-  assert.ok(texts(r8.flex.contents).some((s) => s.includes('9/16(水) 13:00 亀戸中央公園 を追加枠から外しました')));
+  assert.ok(texts(r8.flex.contents).some((s) => s.includes('9/16(水) 13:00 亀戸中央公園 を追加枠から外したッポ')));
   assert.deepEqual((await loadExclusions(env, NOW)).allowSlots, []);
 
   // 今日(9/14 10:00)を選ぶと、もう始まった 9:00 の行は出ない。36 日先・日なしは断る。今日の枠が全部始まっていれば(20:00)断る
@@ -596,10 +596,10 @@ test('追加枠(2026-11-03): 日を選ぶと A・B の都の予約一覧を見�
   // 片方の人の一覧が取れなければ、その旨を添えて全部の時間帯を出す。取得自体が落ちても同じ
   const half = async () => [{ slot: 'A', label: 'ゆう', reservations: [] }, { slot: 'B', label: 'たろ', error: 'timeout' }];
   const rHalf = await buildPostbackReply(env, add.data, { now: NOW, params: { date: '2026-09-16' }, fetchResults: half });
-  assert.ok(texts(rHalf.flex.contents).some((x) => x.includes('たろ(都の予約)が取れなかったため、予約済みの時間帯も出ています')));
+  assert.ok(texts(rHalf.flex.contents).some((x) => x.includes('たろ(都の予約)が取れなかったから、予約済みの時間帯も出ているッポ')));
   assert.equal(pb(rHalf).filter((a) => a.label.includes('〜')).length, 6);
   const rErr = await buildPostbackReply(env, add.data, { now: NOW, params: { date: '2026-09-16' }, fetchResults: async () => { throw new Error('down'); } });
-  assert.ok(texts(rErr.flex.contents).some((x) => x.includes('都の予約一覧が取れなかったため')));
+  assert.ok(texts(rErr.flex.contents).some((x) => x.includes('都の予約一覧が取れなかったから')));
   // 配線が無ければ(テスト等)全部出す
   const rNone = await buildPostbackReply(env, add.data, { now: NOW, params: { date: '2026-09-16' } });
   assert.equal(pb(rNone).filter((a) => a.label.includes('〜')).length, 6);
@@ -665,9 +665,9 @@ test('取消「はい」: Pi が 20 秒以内に終えたら、その結果を�
   const reply = await buildPostbackReply(env, yes, {
     now: NOW,
     cancel: async () => { direct++; return { status: 'success' }; },
-    cancelViaPi: async (_env, data) => { assert.equal(data, yes); return { status: 'done', reply: { text: 'キャンセルしました: X', flex: { type: 'flex' } } }; },
+    cancelViaPi: async (_env, data) => { assert.equal(data, yes); return { status: 'done', reply: { text: 'キャンセルしたッポ: X', flex: { type: 'flex' } } }; },
   });
-  assert.equal(reply.text, 'キャンセルしました: X');
+  assert.equal(reply.text, 'キャンセルしたッポ: X');
   assert.deepEqual(reply.flex, { type: 'flex' });
   assert.equal(direct, 0);
 });
@@ -688,7 +688,7 @@ test('取消「はい」: Pi に届かない(offline)・CANCEL_VIA_PI=0 のと�
   let direct = 0;
   const cancel = async () => { direct++; return { status: 'success', reservation: { id: '2026000123' } }; };
   const r1 = await buildPostbackReply(env, yes, { now: NOW, cancel, cancelViaPi: async () => ({ status: 'offline' }) });
-  assert.match(r1.text, /^キャンセルしました/);
+  assert.match(r1.text, /^キャンセルしたッポ/);
   let asked = 0;
   await buildPostbackReply({ ...env, CANCEL_VIA_PI: '0' }, yes, { now: NOW, cancel, cancelViaPi: async () => { asked++; return { status: 'done' }; } });
   assert.equal(asked, 0);
@@ -722,7 +722,7 @@ test('/auto/cancel-line: 「はい」の data で取り消し、結果カード�
   const yes = await yesTokenOf();
   const r = await cancelForLine(env, yes, { now: NOW, cancel: async () => ({ status: 'success', reservation: { id: '2026000123' } }) });
   assert.equal(r.status, 'success');
-  assert.match(r.reply.text, /^キャンセルしました/);
+  assert.match(r.reply.text, /^キャンセルしたッポ/);
   assert.equal(r.reply.flex.type, 'flex');
   assert.equal((await loadExclusions(env, NOW)).slots.length, 1);
   assert.ok(r.after.length >= 1, 'カレンダーの削除を応答の後に回す');

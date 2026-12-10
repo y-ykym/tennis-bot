@@ -402,10 +402,10 @@ export function buildReservationFlex(people: PersonResult[], { today = jstTodayI
       // 都だけ失敗: 従来どおりの断り書きを出したうえで、テニスベアの予定があれば下に出す(§15.2)
       right = '取得失敗';
       bg = COLOR_NG_BG;
-      rows.push(text('予約サイトに繋がりませんでした。少し待って、もう一度「よやく」を送ってください', { size: 'sm', color: COLOR_SUB, wrap: true, margin: 'lg' }));
+      rows.push(text('予約サイトに繋がらなかったッポ… 少し待って、もう一度「よやく」を送ってほしいクル', { size: 'sm', color: COLOR_SUB, wrap: true, margin: 'lg' }));
     } else if (merged.length === 0) {
       right = '0件';
-      rows.push(text('予約はありません', { size: 'sm', color: COLOR_SUB, margin: 'lg' }));
+      rows.push(text('予約はないッポ', { size: 'sm', color: COLOR_SUB, margin: 'lg' }));
     } else {
       right = `${merged.length}件`;
     }
@@ -469,10 +469,10 @@ const tableBody = (contents: FlexComponent[]): FlexBox => body(contents, { paddi
 const reservationText = (label: string, r: ReservationLike): string =>
   `${label} ${r.date ? `${shortDate(r.date)}(${dowOf(r.date)})` : ''} ${formatTime(r.start)}-${formatTime(r.end)} ${r.facility}`.replace(/\s+/g, ' ').trim();
 
-// 確認カード: 「この予約をキャンセルしますか？」+ 対象の表 + (該当時)ペナルティ警告 + [はい、キャンセルする][いいえ]
+// 確認カード: 「この予約をキャンセルするッポ？」+ 対象の表 + (該当時)ペナルティ警告 + [はい、キャンセルする][いいえ]
 //   yesData: kind='y' の署名付きトークン(10分)。noData: 「いいえ」の postback data
 export function buildCancelConfirmFlex({ label, reservation: r, penalty = false, penaltyDay = 3, yesData, noData }: { label: string; reservation: ReservationLike; penalty?: boolean | undefined; penaltyDay?: number | null | undefined; yesData: string; noData: string }): FlexMessage {
-  const contents: FlexComponent[] = [text('この予約をキャンセルしますか？', { size: 'md', weight: 'bold', color: COLOR_TEXT, wrap: true }), ...reservationRows(label, r)];
+  const contents: FlexComponent[] = [text('この予約をキャンセルするッポ？', { size: 'md', weight: 'bold', color: COLOR_TEXT, wrap: true }), ...reservationRows(label, r)];
   if (penalty) {
     contents.push({
       type: 'box',
@@ -481,7 +481,7 @@ export function buildCancelConfirmFlex({ label, reservation: r, penalty = false,
       backgroundColor: COLOR_WARN_BG,
       cornerRadius: 'md',
       paddingAll: '10px',
-      contents: [text(`⚠ 利用日が${penaltyDay}日以内のため、キャンセルするとペナルティ(1点)が付きます`, { size: 'sm', color: COLOR_WARN_FG, wrap: true })],
+      contents: [text(`⚠ 利用日が${penaltyDay}日以内だから、キャンセルするとペナルティ(1点)が付くッポ`, { size: 'sm', color: COLOR_WARN_FG, wrap: true })],
     });
   }
   return {
@@ -516,16 +516,16 @@ export function buildCancelConfirmFlex({ label, reservation: r, penalty = false,
 //   failed  : 返事が完了画面ではなく、一覧でも消えたと確かめられなかった
 // 2026-11-24 23:41〜23:44 に 5 回とも同じ文言を返し、送っていない回と成否不明の回の区別がつかなかった反省
 const CANCEL_FAILED_LINES: Record<string, string[]> = {
-  not_sent: ['予約サイトが混んでいて、取消を送る前に時間切れになりました。', '取消はされていません。少し待って、もう一度「はい」を押してください。'],
-  unknown: ['取消を送りましたが、予約サイトの返事が遅く、結果がわかりません。', '取消されている可能性があります。少し待って「よやく」で確かめてください。'],
+  not_sent: ['予約サイトが混んでいて、取消を送る前に時間切れになったッポ… ', '取消はされていないッポ。少し待って、もう一度「はい」を押してほしいクル。'],
+  unknown: ['取消を送ったけど、予約サイトの返事が遅くて、結果がわからないッポ… ', '取消されているかもしれないッポ。少し待って「よやく」で確かめてほしいクル。'],
 };
-const CANCEL_FAILED_DEFAULT = ['予約サイトで状態を確認してください。', '既にキャンセル済みの場合は一覧に表示されません。'];
+const CANCEL_FAILED_DEFAULT = ['予約サイトで状態を確認してほしいクル。', 'もうキャンセル済みなら一覧には出ないッポ。'];
 
 // status に応じた説明の 2 行(知らない status・status なしは既定の文)
 const cancelFailedLines = (status: string | null | undefined): string[] => (status == null ? undefined : CANCEL_FAILED_LINES[status]) ?? CANCEL_FAILED_DEFAULT;
 
 export function cancelFailedText(status?: string | null): string {
-  return `キャンセルできませんでした。${cancelFailedLines(status).join('')}`;
+  return `キャンセルできなかったッポ… ${cancelFailedLines(status).join('')}`;
 }
 
 export function buildCancelResultFlex({ ok, status, label, reservation: r }: { ok: boolean; status?: string | null | undefined; label: string; reservation: ReservationLike }): FlexMessage {
@@ -535,11 +535,11 @@ export function buildCancelResultFlex({ ok, status, label, reservation: r }: { o
     : lines.map((l, i) => text(l, { size: 'sm', color: COLOR_TEXT, wrap: true, ...(i === 0 ? { margin: 'lg' } : {}) }));
   return {
     type: 'flex',
-    altText: (ok ? `キャンセルしました: ${reservationText(label, r)}` : `キャンセルできませんでした: ${reservationText(label, r)}`).slice(0, 400),
+    altText: (ok ? `キャンセルしたッポ: ${reservationText(label, r)}` : `キャンセルできなかったッポ…: ${reservationText(label, r)}`).slice(0, 400),
     contents: {
       type: 'bubble',
       size: 'mega',
-      header: header(ok ? '✅ キャンセルしました' : 'キャンセルできませんでした', null, ok ? COLOR_OK_BG : COLOR_NG_BG),
+      header: header(ok ? '✅ キャンセルしたッポ' : 'キャンセルできなかったッポ…', null, ok ? COLOR_OK_BG : COLOR_NG_BG),
       body: ok ? tableBody(contents) : body(contents),
     },
   };
@@ -554,7 +554,7 @@ export function buildCancelResultFlex({ ok, status, label, reservation: r }: { o
 //   ┌────────────────────────────────────────┐
 //   │ ⏰ 今日中にキャンセル          9/17 9:00 現在 │ ← 琥珀ヘッダー(確認カードと同色)
 //   ├────────────────────────────────────────┤
-//   │ 今日 23:59 までなら、ペナルティなしで取り消せます │
+//   │ 今日 23:59 までなら、ペナルティなしで取り消せるッポ │
 //   │ ┌────┐ 9:00 - 11:00            (キャンセル) │
 //   │ │9/21│ 猿江恩賜公園  太郎                │
 //   │ │ 日 │                                    │
@@ -581,7 +581,7 @@ function penaltyRow(label: string, r: ReservationLike): FlexBox {
 export function buildPenaltyAlertFlex({ rows, kind = 'morning', failedLabels = [] }: { rows: PenaltyAlertRow[]; kind?: string | undefined; failedLabels?: string[] | undefined }): FlexMessage {
   const deadline = kind === 'deadline';
   const contents: FlexComponent[] = [
-    text(deadline ? 'まもなく期限です。今日 23:59 までならペナルティなしで取り消せます' : '今日 23:59 までなら、ペナルティなしで取り消せます', {
+    text(deadline ? 'まもなく期限だッポ。今日 23:59 までならペナルティなしで取り消せるッポ' : '今日 23:59 までなら、ペナルティなしで取り消せるッポ', {
       size: 'sm',
       weight: 'bold',
       color: COLOR_TEXT,
@@ -596,10 +596,10 @@ export function buildPenaltyAlertFlex({ rows, kind = 'morning', failedLabels = [
     contents.push(penaltyRow(label, reservation));
   });
   if (rows.length > shown.length) {
-    contents.push(text(`…ほか${rows.length - shown.length}件(「よやく」で全部見られます)`, { size: 'xs', color: COLOR_MUTED, align: 'center', margin: 'lg' }));
+    contents.push(text(`…ほか${rows.length - shown.length}件(「よやく」で全部見られるッポ)`, { size: 'xs', color: COLOR_MUTED, align: 'center', margin: 'lg' }));
   }
   if (failedLabels.length > 0) {
-    contents.push(text(`※ ${failedLabels.join('・')} は予約サイトに繋がらず確認できていません`, { size: 'xs', color: COLOR_ERROR, margin: 'md', wrap: true }));
+    contents.push(text(`※ ${failedLabels.join('・')} は予約サイトに繋がらず確認できていないッポ`, { size: 'xs', color: COLOR_ERROR, margin: 'md', wrap: true }));
   }
   const first = rows[0];
   const alt = first

@@ -76,10 +76,10 @@ test('flex: 片方0件・片方失敗は、それぞれのカードに表示', (
   const msg = buildReservationFlex([{ label: 'A', reservations: [] }, { label: 'B', error: new Error('x') }], opts);
   const [a, b] = msg.contents.contents;
   assert.deepEqual(texts(a.header), ['A', '0件']);
-  assert.ok(texts(a.body).includes('予約はありません'));
+  assert.ok(texts(a.body).includes('予約はないッポ'));
   assert.deepEqual(texts(b.header), ['B', '取得失敗']);
   assert.equal(b.header.backgroundColor, '#6B7280', '失敗はグレーのヘッダー');
-  assert.ok(texts(b.body).some((s) => s.includes('繋がりませんでした')));
+  assert.ok(texts(b.body).some((s) => s.includes('繋がらなかったッポ…')));
   assert.equal(msg.altText, '📅 予約一覧 0件');
 });
 
@@ -141,7 +141,7 @@ test('flex: フッターのリンク(予約サイトを開く・一覧を更新)
   assert.equal(find(msg.contents, (n) => n.type === 'button').length, 0);
   // 取得失敗の案内はボタンではなく合言葉を指す
   const failed = buildReservationFlex([{ label: 'A', error: 'x' }, { label: 'B', reservations: A }], opts);
-  assert.ok(texts(failed.contents.contents[0].body).some((s) => s.includes('もう一度「よやく」を送ってください')));
+  assert.ok(texts(failed.contents.contents[0].body).some((s) => s.includes('もう一度「よやく」を送ってほしいクル')));
 });
 
 test('flex: 確認カード(ペナルティ警告あり/なし・ボタン2つ)', () => {
@@ -150,7 +150,7 @@ test('flex: 確認カード(ペナルティ警告あり/なし・ボタン2つ)'
   const t = texts(msg.contents);
   assert.deepEqual(t.slice(0, 2), ['⚠️ キャンセルの確認', '10分以内'], '帯: 題 + 期限');
   assert.deepEqual(find(msg.contents.header, (n) => n.text === '10分以内').map((n) => [n.size, n.weight, n.color]), [['sm', 'bold', '#FFFFFF']], '期限は 14px・太字・白');
-  assert.ok(t.includes('この予約をキャンセルしますか？'));
+  assert.ok(t.includes('この予約をキャンセルするッポ？'));
   // 予約結果と同じ表(2026-11-10 本人指定)。予約者・日時・公園は太字、予約番号は細字
   const rows = find(msg.contents.body, (n) => n.type === 'box' && n.layout === 'horizontal').map((b) => [b.contents[0].text, b.contents[1].text, b.contents[1].weight]);
   assert.deepEqual(rows, [
@@ -160,7 +160,7 @@ test('flex: 確認カード(ペナルティ警告あり/なし・ボタン2つ)'
     ['予約番号', '2026000123', undefined],
   ]);
   assert.equal(tiles(msg).length, 0, '日付タイルは使わない');
-  assert.ok(t.some((s) => s.includes('利用日が3日以内のため')));
+  assert.ok(t.some((s) => s.includes('利用日が3日以内だから')));
   assert.equal(t.some((s) => s.includes('支払')), false, '支払状況は出さない');
   assert.equal(t.some((s) => s.includes('取り消せません')), false);
   const pb = pills(msg).map((b) => b.action);
@@ -180,7 +180,7 @@ test('flex: 結果カード(成功=緑・打ち消し線 / 失敗=グレー・�
   const r = { id: '2026000123', date: '2026-09-18', start: '17:00', end: '19:00', facility: '大島小松川公園' };
   const ok = buildCancelResultFlex({ ok: true, label: '太郎', reservation: r });
   const t = texts(ok.contents);
-  assert.deepEqual(texts(ok.contents.header), ['✅ キャンセルしました'], '時刻は出さない(2026-11-10)');
+  assert.deepEqual(texts(ok.contents.header), ['✅ キャンセルしたッポ'], '時刻は出さない(2026-11-10)');
   const rows = find(ok.contents.body, (n) => n.type === 'box' && n.layout === 'horizontal').map((b) => [b.contents[0].text, b.contents[1].text, b.contents[1].decoration]);
   assert.deepEqual(rows, [
     ['予約者', '太郎', undefined],
@@ -194,16 +194,16 @@ test('flex: 結果カード(成功=緑・打ち消し線 / 失敗=グレー・�
   assert.equal(ok.contents.footer, undefined, 'フッターのリンクは置かない(2026-11-10)');
   const ng = buildCancelResultFlex({ ok: false, label: '太郎', reservation: r });
   const t2 = texts(ng.contents);
-  assert.equal(t2[0], 'キャンセルできませんでした');
+  assert.equal(t2[0], 'キャンセルできなかったッポ…');
   assert.ok(t2.some((s) => s.includes('予約サイトで状態を確認')));
   assert.equal(ng.contents.header.backgroundColor, '#6B7280');
   assert.equal(ng.contents.footer, undefined);
   // 取消を送っていない(ログイン途中で時間切れ)と、送ったが結果不明を分けて伝える(2026-11-24)
   const notSent = texts(buildCancelResultFlex({ ok: false, status: 'not_sent', label: '太郎', reservation: r }).contents);
-  assert.ok(notSent.some((s) => s.includes('取消はされていません')));
+  assert.ok(notSent.some((s) => s.includes('取消はされていないッポ')));
   const unknown = texts(buildCancelResultFlex({ ok: false, status: 'unknown', label: '太郎', reservation: r }).contents);
-  assert.ok(unknown.some((s) => s.includes('取消されている可能性があります')));
-  assert.match(cancelFailedText('not_sent'), /^キャンセルできませんでした。.*取消はされていません/);
+  assert.ok(unknown.some((s) => s.includes('取消されているかもしれないッポ')));
+  assert.match(cancelFailedText('not_sent'), /^キャンセルできなかったッポ… .*取消はされていないッポ/);
   assert.match(cancelFailedText('failed'), /予約サイトで状態を確認/);
 });
 
@@ -216,7 +216,7 @@ test('buildPenaltyAlertFlex: 23:35 版は見出しが変わり、取得失敗し
   assert.deepEqual(texts(morning.contents.header), ['⏰ 今日中にキャンセル'], '見出し右の時刻は出さない(題が切れるため)');
   const mt = texts(morning.contents);
   assert.ok(mt.includes('⏰ 今日中にキャンセル'));
-  assert.ok(mt.includes('今日 23:59 までなら、ペナルティなしで取り消せます'));
+  assert.ok(mt.includes('今日 23:59 までなら、ペナルティなしで取り消せるッポ'));
   assert.equal(mt.some((s) => s.includes('日付が変わると')), false, '同じ内容の ⚠ 枠は置かない(2026-11-10)');
   assert.equal(morning.contents.footer, undefined, 'フッターのリンクは置かない');
   assert.equal(find(morning.contents, (n) => n.type === 'postback').length, 1);
@@ -224,9 +224,9 @@ test('buildPenaltyAlertFlex: 23:35 版は見出しが変わり、取得失敗し
   const night = buildPenaltyAlertFlex({ rows, kind: 'deadline', failedLabels: ['B'] });
   const nt = texts(night.contents);
   assert.ok(nt.includes('⏰ まもなく期限(23:59)'));
-  assert.ok(nt.some((s) => s.includes('まもなく期限です')));
+  assert.ok(nt.some((s) => s.includes('まもなく期限だッポ')));
   assert.ok(nt.some((s) => s.includes('…ほか3件')), '15行を超えた分はまとめる');
-  assert.ok(nt.some((s) => s.includes('B は予約サイトに繋がらず確認できていません')));
+  assert.ok(nt.some((s) => s.includes('B は予約サイトに繋がらず確認できていないッポ')));
   assert.ok(bubbleBytes(night.contents) <= MAX_BUBBLE_BYTES);
 });
 
@@ -333,19 +333,19 @@ test('flex(§15): テニスベアだけ失敗 → 都の予約は普通に出し
   const [a, b] = msg.contents.contents;
   assert.deepEqual(texts(a.header), ['A', '2件']);
   const last = texts(a.body).at(-1);
-  assert.equal(last, '🐻 テニスベアの取得に失敗しました');
+  assert.equal(last, '🐻 テニスベアの取得に失敗したッポ…');
   assert.equal(texts(b.body).some((s) => s.includes('テニスベア')), false, 'B には出ない');
   // 都が 0 件でも黙って「予約はありません」だけにしない
   const zero = buildReservationFlex([{ label: 'A', reservations: [], tennisbear: { error: new Error('x') } }], opts);
-  assert.deepEqual(texts(zero.contents.body), ['予約はありません', '🐻 テニスベアの取得に失敗しました']);
+  assert.deepEqual(texts(zero.contents.body), ['予約はないッポ', '🐻 テニスベアの取得に失敗したッポ…']);
 });
 
-test('flex(§15): 都だけ失敗 → 「繋がりませんでした」の下にテニスベアの予定を出す(ヘッダーは従来どおり取得失敗)', () => {
+test('flex(§15): 都だけ失敗 → 「繋がらなかったッポ…」の下にテニスベアの予定を出す(ヘッダーは従来どおり取得失敗)', () => {
   const msg = buildReservationFlex([{ label: 'A', error: new Error('x'), tennisbear: { events: TB } }], opts);
   const t = texts(msg.contents.body);
   assert.deepEqual(texts(msg.contents.header), ['A', '取得失敗']);
   assert.equal(msg.contents.header.backgroundColor, '#6B7280');
-  assert.ok(t[0].includes('繋がりませんでした'));
+  assert.ok(t[0].includes('繋がらなかったッポ…'));
   assert.ok(t.indexOf('\n🐻 朝練') > 0 && t.indexOf('\n🐻 朝練') < t.indexOf('\n🐻 ストローク多め練'));
   assert.equal(pills(msg).length, 0);
   assert.equal(msg.altText, '📅 予約一覧 2件: A 9/8(火) 9:00-11:00 🐻 朝練 ほか');

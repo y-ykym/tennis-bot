@@ -769,14 +769,14 @@ export async function handleAutoSwitchCommand(env: Env, enabled: boolean, { now 
   const status = await autoStatus(env, now);
   let note: string;
   if (enabled) {
-    note = '自動予約を ON にしました。Pi は次の照会(1〜3 分以内)から予約を再開します';
+    note = '自動予約を ON にしたッポ。Pi は次の照会(1〜3 分以内)から予約を再開するッポ';
     if (status.reachable && status.mode !== 'on' && status.mode !== 'paused') {
-      note += `。ただし Pi 側の設定が ${status.mode}(.env の AUTO_BOOKING)のため、Pi の設定を on にするまで実際には予約しません`;
+      note += `。ただし Pi 側の設定が ${status.mode}(.env の AUTO_BOOKING)だから、Pi の設定を on にするまで実際には予約しないッポ`;
     } else if (!status.reachable) {
-      note += '(いま Pi に届いていません。Pi が動いていれば、復帰後に反映されます)';
+      note += '(いま Pi に届いていないッポ。Pi が動いていれば、復帰後に反映されるッポ)';
     }
   } else {
-    note = '自動予約を OFF にしました。Pi は次の照会(1〜3 分以内)から予約せず、空きは従来どおり通知カードで届きます。再開は「ON にする」';
+    note = '自動予約を OFF にしたッポ。Pi は次の照会(1〜3 分以内)から予約せず、空きは従来どおり通知カードで届くッポ。再開は「ON にする」だッポ';
   }
   return buildAutoSettingsReply(env, { now, note });
 }
@@ -785,8 +785,8 @@ export async function handleAutoSwitchCommand(env: Env, enabled: boolean, { now 
 export async function handleNotifySwitchCommand(env: Env, enabled: boolean, { now = Date.now() }: { now?: number | undefined } = {}): Promise<SettingsReply> {
   await setNotifySwitch(env, enabled, now);
   const note = enabled
-    ? '空き通知を ON にしました。次の空きチェック(3 分以内)から、新しい空きのカードが届きます'
-    : '空き通知を OFF にしました。新しい空きのカードは届きません(自動予約と、その結果カード・予告カード・「よやく」は動きます)。戻すのは「ON にする」';
+    ? '空き通知を ON にしたッポ。次の空きチェック(3 分以内)から、新しい空きのカードが届くッポ'
+    : '空き通知を OFF にしたッポ。新しい空きのカードは届かないッポ(自動予約と、その結果カード・予告カード・「よやく」は動くッポ)。戻すのは「ON にする」だッポ';
   return buildAutoSettingsReply(env, { now, note });
 }
 
@@ -887,9 +887,9 @@ async function buildPickReply(
   return { flex: buildPickFlex(model), text: pickText(model) };
 }
 
-export const MSG_AUTO_EXPIRED = '時間切れです。「せってい」からやり直してください';
-export const MSG_AUTO_BAD_DATE = 'その日は指定できません(今日から 35 日先まで)。「せってい」からやり直してください';
-export const MSG_AUTO_BAD_SLOT = 'その枠は指定できません(今日から 35 日先までの、まだ始まっていない枠だけ)。「せってい」からやり直してください';
+export const MSG_AUTO_EXPIRED = '時間切れだッポ… 「せってい」からやり直してほしいクル';
+export const MSG_AUTO_BAD_DATE = 'その日は指定できないッポ(今日から 35 日先まで)。「せってい」からやり直してほしいクル';
+export const MSG_AUTO_BAD_SLOT = 'その枠は指定できないッポ(今日から 35 日先までの、まだ始まっていない枠だけ)。「せってい」からやり直してほしいクル';
 
 // 「せってい」カードのボタン(postback)を処理する。戻り値 { flex, text } | { text } | null(無視)
 //   fetchResults: A・B の都の予約一覧の取得(index.ts の fetchAllReservations。追加枠の日を選んだとき、予約済みの時間帯を選べなくするのに使う。2026-11-03)。
@@ -917,12 +917,12 @@ export async function handleAutoPostback(
     const picked = prop(params, 'date');
     if (typeof picked !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(picked) || picked < today || picked > addDaysIso(today, MAX_DAYS_AHEAD)) return { text: MSG_AUTO_BAD_DATE };
     await addExcludedDate(env, picked, now);
-    note = `${fmt(picked)} を除外日に追加しました(この日は自動予約せず、空き通知もしません)`;
+    note = `${fmt(picked)} を除外日に追加したッポ(この日は自動予約せず、空き通知もしないッポ)`;
     console.log(`[auto] 除外日を追加: ${picked}`);
   } else if (t.kind === 'd') {
     const iso = `${t.value.slice(0, 4)}-${t.value.slice(4, 6)}-${t.value.slice(6, 8)}`;
     await removeExcludedDate(env, iso, now);
-    note = `${fmt(iso)} の除外を解除しました(この日も自動予約の対象になります)`;
+    note = `${fmt(iso)} の除外を解除したッポ(この日も自動予約の対象になるッポ)`;
     console.log(`[auto] 除外日を解除: ${iso}`);
   } else if (t.kind === 'b') {
     // 日付ピッカーで日を選んだ → 時間帯とコートを選ぶカードを返す(まだ KV には書かない)。その日の枠が全部始まっていれば断る
@@ -935,15 +935,15 @@ export async function handleAutoPostback(
       try {
         const r = blockedHoursOf(await fetchResults(), date);
         blocked = r.blocked;
-        if (r.failed.length) warn = `${r.failed.join('・')}が取れなかったため、予約済みの時間帯も出ています`;
+        if (r.failed.length) warn = `${r.failed.join('・')}が取れなかったから、予約済みの時間帯も出ているッポ`;
       } catch (e) {
         console.warn(`[auto] 追加枠: 予約一覧が取れませんでした(${errorMessage(e)})`);
-        warn = '都の予約一覧が取れなかったため、予約済みの時間帯も出ています';
+        warn = '都の予約一覧が取れなかったから、予約済みの時間帯も出ているッポ';
       }
     }
     const open = futureHours(date, now).filter((h) => !blocked.includes(h));
     console.log(`[auto] 追加枠: ${date} の時間帯とコートを選ぶカードを返す(予約済み ${blocked.length} 時間帯${warn ? `。${warn}` : ''})`);
-    if (!open.length) return { text: `${fmt(date)} は、まだ始まっていない時間帯が全部予約済みです。「せってい」からやり直してください` };
+    if (!open.length) return { text: `${fmt(date)} は、まだ始まっていない時間帯が全部予約済みだッポ。「せってい」からやり直してほしいクル` };
     return buildPickReply(env, { date, hours: [], parks: [], blocked, today, now, warn });
   } else if (t.kind === 't' || t.kind === 'c') {
     // 時間帯・コートの選択を切り替えた(t。カードを返すだけ)/ 決定(c。選んだ時間帯 × コートの枠をまとめて追加)。
@@ -961,14 +961,14 @@ export async function handleAutoPostback(
     await addAllowedSlots(env, toAdd, now);
     const added = toAdd.map((a) => `${a.park}|${a.date}|${a.start}`);
     const names = s.parks.map((p) => PARK_NAMES[p]).join('・');
-    note = `${fmt(s.date)} ${hoursRangeText(hours)} ${names} の ${added.length} 枠を追加枠に入れました(空きが出れば自動予約します${isPenaltyPeriod(s.date, today) ? '。ペナルティ期間なので、取り消すとペナルティ 1 点が付きます' : ''})`;
+    note = `${fmt(s.date)} ${hoursRangeText(hours)} ${names} の ${added.length} 枠を追加枠に入れたッポ(空きが出れば自動予約するッポ${isPenaltyPeriod(s.date, today) ? '。ペナルティ期間だから、取り消すとペナルティ 1 点が付くッポ' : ''})`;
     console.log(`[auto] 追加枠を追加: ${added.join(', ')}`);
   } else if (t.kind === 'u') {
     const s = parseSlotValue(t.value);
     if (!s) return { text: MSG_AUTO_BAD_SLOT };
     const key = `${s.park}|${s.date}|${s.start}`;
     await removeAllowedSlot(env, key, now);
-    note = `${fmt(s.date)} ${s.start.replace(/^0/, '')} ${PARK_NAMES[s.park]} を追加枠から外しました(普段の判定に戻ります)`;
+    note = `${fmt(s.date)} ${s.start.replace(/^0/, '')} ${PARK_NAMES[s.park]} を追加枠から外したッポ(普段の判定に戻るッポ)`;
     console.log(`[auto] 追加枠を解除: ${key}`);
   } else {
     const [park = '', ymd, hhmm] = t.value.split('_');
@@ -976,7 +976,7 @@ export async function handleAutoPostback(
     if (ymd === undefined || hhmm === undefined) throw new TypeError('除外枠の値の形が違います');
     const key = `${park}|${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}|${hhmm.slice(0, 2)}:${hhmm.slice(2, 4)}`;
     await removeExcludedSlot(env, key, now);
-    note = `${fmt(key.split('|')[1] ?? '')} ${hhmm.slice(0, 2)}:${hhmm.slice(2, 4)} ${PARK_NAMES[park] || park} の除外を解除しました(空きが出れば自動予約の対象になります)`;
+    note = `${fmt(key.split('|')[1] ?? '')} ${hhmm.slice(0, 2)}:${hhmm.slice(2, 4)} ${PARK_NAMES[park] || park} の除外を解除したッポ(空きが出れば自動予約の対象になるッポ)`;
     console.log(`[auto] 除外枠を解除: ${key}`);
   }
   return buildAutoSettingsReply(env, { now, note });
