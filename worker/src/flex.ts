@@ -349,7 +349,7 @@ export function groupByDate<T extends { date?: string | null | undefined }>(rows
 // 帯: 題(19px・太字・白。長い題は縮めて 1 行に収める)+ 右に補足。
 // 帯の色は「してほしいこと」で決める(2026-11-10。緑: 良い知らせ / 琥珀: 期限つきで対応が要る / 濃紺: 読むだけ / 灰: うまくいかなかった)。
 // deadline: 右の補足が期限(「10分以内」)のときは 14px・太字・白で目立たせる。件数などは 13px の薄い白
-function header(title: string, right: string | null, bg: string, { deadline = false }: { deadline?: boolean } = {}): FlexBox {
+export function header(title: string, right: string | null, bg: string, { deadline = false }: { deadline?: boolean } = {}): FlexBox {
   const rightStyle: TextExtra = deadline ? { color: '#FFFFFF', size: 'sm', weight: 'bold' } : { color: '#E5E7EB', size: 'xs' };
   return {
     type: 'box',
@@ -447,7 +447,7 @@ export function buildReservationFlex(people: PersonResult[], { today = jstTodayI
 // 確認カード・結果カードは 1 件の予約についてのカードなので、予約結果(booking/src/result-flex.ts)と同じ表にする
 // (2026-11-10 本人指定。それまでは日付タイル + 名前ラベルだった)。予約者・日時・公園は太字(大事な情報)。
 //   gone: 取り消した予約の行(薄い灰 + 打ち消し線)
-function tableRow(k: string, v: string | null | undefined, { strong = false, gone = false, first = false }: { strong?: boolean; gone?: boolean; first?: boolean } = {}): FlexBox {
+export function tableRow(k: string, v: string | null | undefined, { strong = false, gone = false, first = false }: { strong?: boolean; gone?: boolean; first?: boolean } = {}): FlexBox {
   const value: TextExtra = gone ? { color: COLOR_GONE, decoration: 'line-through' } : { color: COLOR_TEXT, ...(strong ? { weight: 'bold' } : {}) };
   return {
     type: 'box',
@@ -464,7 +464,7 @@ const reservationRows = (label: string, r: ReservationLike, { gone = false, firs
   tableRow('公園', r.facility, { strong: true, gone }),
   tableRow('予約番号', r.id),
 ];
-const tableBody = (contents: FlexComponent[]): FlexBox => body(contents, { paddingTop: '12px' });
+export const tableBody = (contents: FlexComponent[]): FlexBox => body(contents, { paddingTop: '12px' });
 
 const reservationText = (label: string, r: ReservationLike): string =>
   `${label} ${r.date ? `${shortDate(r.date)}(${dowOf(r.date)})` : ''} ${formatTime(r.start)}-${formatTime(r.end)} ${r.facility}`.replace(/\s+/g, ' ').trim();

@@ -58,6 +58,7 @@ import { PARK_NAMES, courtByTbCode, courtByFacility } from './courts.ts';
 import { buildAutoSettingsFlex, autoSettingsText, buildPickFlex, pickText } from './auto-flex.ts';
 import { fetchTennisbearEvents } from './tennisbear.ts';
 import { syncGodaiLessons } from './calendar-sync.ts';
+import { saveGodaiLessons } from './godai-rest.ts';
 import type { GodaiSource } from './calendar-sync.ts';
 import { errorMessage, errorName, isObject, isRecord, isUnknownArray, kvOf, parseJson, prop, str } from './guard.ts';
 import type { HourRow, ParkRow, PickModel, SettingsModel, SlotRow } from './auto-flex.ts';
@@ -739,7 +740,10 @@ export async function handleAuto(request: Request, env: Env, ctx: Pick<Execution
     const optStr = (v: unknown): string | null => (typeof v === 'string' ? v.slice(0, 40) : null);
     const lessons: GodaiSource[] = raw.map((l) => ({ date: optStr(prop(l, 'date')), start: optStr(prop(l, 'start')), name: optStr(prop(l, 'name')), course: optStr(prop(l, 'course')), attending: prop(l, 'attending') === true }));
     const sync = syncGodai ?? ((who, ls, opts) => syncGodaiLessons(env, who, ls, opts));
-    return Response.json({ [person]: await sync(person, lessons, { dryRun: field('dryRun') === true, now }) });
+    const dryRun = field('dryRun') === true;
+    // LINE の「おやすみ」の一覧に使うので、KV にも控える(godai-rest.ts。失敗してもカレンダーの同期は続ける)
+    if (!dryRun && env.BOOKING_KV) await saveGodaiLessons(env, person, raw, now).catch((e: unknown) => console.error(`[godai] 受講予定を KV に控えられませんでした: ${errorMessage(e)}`));
+    return Response.json({ [person]: await sync(person, lessons, { dryRun, now }) });
   }
   if (p === '/auto/tennisbear' && request.method === 'POST') {
     const person = field('person');

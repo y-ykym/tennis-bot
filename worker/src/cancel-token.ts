@@ -70,6 +70,19 @@ function safeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+// 任意の本文に短い署名を付ける / 確かめる(GODAI のお休みボタンが使う。2026-12-11)。本文に '.' があってもよい(最後の '.' から後ろが署名)
+export async function signShort(secret: string | undefined, body: string): Promise<string> {
+  if (!secret) throw new Error('署名鍵が未設定です');
+  return `${body}.${b64u((await hmac(secret, body)).slice(0, SIG_BYTES))}`;
+}
+export async function verifyShort(secret: string | undefined, data: unknown): Promise<string | null> {
+  if (!secret || typeof data !== 'string') return null;
+  const dot = data.lastIndexOf('.');
+  if (dot < 0) return null;
+  const body = data.slice(0, dot);
+  return safeEqual(b64u((await hmac(secret, body)).slice(0, SIG_BYTES)), data.slice(dot + 1)) ? body : null;
+}
+
 const compact = (s: string): string => String(s).replace(/[-:]/g, ''); // "2026-09-18" → "20260918", "17:00" → "1700"
 const expandDate = (s: string): string => `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
 const expandTime = (s: string): string => `${s.slice(0, 2)}:${s.slice(2, 4)}`;

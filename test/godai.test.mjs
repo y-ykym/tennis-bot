@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { fetchGodaiLessons, parseLessons, parseDispMonth, monthsFrom, GodaiAuthError, GodaiError } from '../lib/godai.ts';
+import { fetchGodaiLessons, requestGodaiRest, parseLessons, parseDispMonth, monthsFrom, GodaiAuthError, GodaiError } from '../lib/godai.ts';
 
 const J040 = readFileSync(new URL('./fixtures/godai-j040.html', import.meta.url), 'utf8');
 const NOW = Date.parse('2026-12-11T03:00:00Z'); // JST 12/11 12:00
@@ -105,4 +105,78 @@ test('godai: months: 1 なら今月だけ(翌月は取りに行かない)', asyn
   const site = fakeSite();
   await fetchGodaiLessons({ user: 'u', password: 'p' }, { baseUrl: BASE, now: NOW, months: 1, fetchFn: site.fetchFn });
   assert.equal(site.calls.some((c) => c.method === 'POST' && c.path.startsWith('/kameido_furikae/J040')), false);
+});
+
+// ---- お休みの登録(requestGodaiRest) ----
+const J050 = `<title>WEB振替システム(受講内容)</title><form action="/kameido_furikae/J050" id="J050Form" method="post">
+<input name="チェックコード" type="hidden" value="CHECK+CD/x==" /><input id="J050SyoriKubunn" name="選択処理" type="hidden" value="0" />
+<input name="振替元部門" type="hidden" value="411" /><input name="振替元年月度" type="hidden" value="202610" />
+<input name="振替元予定年月日" type="hidden" value="20261216" /><input name="振替元コース" type="hidden" value="3345" />
+<input type="button" id="J050BtnFurikae" value="振替" /><input type="button" id="J050BtnOyasumi" value="お休み" /></form>`;
+const J090 = `<title>WEB振替システム(お休み確認)</title><form action="/kameido_furikae/J090" id="J090Form" method="post">
+<input name="チェックコード" type="hidden" value="CHECK+CD/x==" /><input name="token" type="hidden" value="tok123" />
+<h5>2026年 12月 16日(水)</h5><input type="button" id="J090BtnCancel" value="キャンセル" /><input type="button" id="J090BtnRegist" value="登録" /></form>`;
+const J040_RESTED = J040.replace('<div>○</div><div>20:25 - 水N2C</div>', '<div>△</div><div>20:25 - 水N2C</div>');
+const TARGET = { date: '2026-12-16', course: '3345', getudo: '202610' };
+const page = (text) => new Response(text, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
+const restSite = (overrides = {}) =>
+  fakeSite({
+    'GET /kameido_furikae/J050': () => page(J050),
+    'POST /kameido_furikae/J050': () => new Response(null, { status: 302, headers: { location: '/kameido_furikae/J090?checkCD=ENC' } }),
+    'GET /kameido_furikae/J090': () => page(J090),
+    'POST /kameido_furikae/J090': () => page('<title>WEB振替システム(受講カレンダー)</title>'),
+    'POST /kameido_furikae/J040': () => page(J040_RESTED),
+    ...overrides,
+  });
+const paths = (calls) => calls.map((c) => `${c.method} ${c.path.split('?')[0]}`);
+
+test('godai: お休みの登録。受講内容 → お休み(選択処理=2)→ 確認画面 → 登録(チェックコードと token だけ)→ 印が ○ でなくなったら done', async () => {
+  assert.notEqual(J040_RESTED, J040);
+  const site = restSite();
+  const r = await requestGodaiRest({ user: 'U', password: 'P' }, TARGET, { baseUrl: BASE, now: NOW, fetchFn: site.fetchFn });
+  assert.deepEqual(r, { status: 'done', mark: '△' });
+  assert.deepEqual(paths(site.calls).slice(6), ['GET /kameido_furikae/J050', 'POST /kameido_furikae/J050', 'GET /kameido_furikae/J090', 'POST /kameido_furikae/J090', 'POST /kameido_furikae/J040']);
+  const detail = site.calls.find((c) => c.method === 'GET' && c.path.startsWith('/kameido_furikae/J050'));
+  assert.deepEqual(Object.fromEntries(new URL(`https://x${detail.path}`).searchParams), { intBumon: '411', strGetudo: '202610', strDate: '20261216', strCourse: '3345', intDispType: '0', checkCD: 'CHECK+CD/x==' });
+  const press = site.calls.find((c) => c.method === 'POST' && c.path.startsWith('/kameido_furikae/J050'));
+  assert.deepEqual(press.body, { チェックコード: 'CHECK+CD/x==', 選択処理: '2', 振替元部門: '411', 振替元年月度: '202610', 振替元予定年月日: '20261216', 振替元コース: '3345' });
+  const regist = site.calls.find((c) => c.method === 'POST' && c.path.startsWith('/kameido_furikae/J090'));
+  assert.deepEqual(regist.body, { チェックコード: 'CHECK+CD/x==', token: 'tok123' });
+  assert.equal(site.calls.filter((c) => c.method === 'POST' && c.path.startsWith('/kameido_furikae/J090')).length, 1, '登録は 1 回だけ');
+});
+
+test('godai: お休みの dry-run は確認画面で止まる(登録を送らない)', async () => {
+  const site = restSite();
+  const r = await requestGodaiRest({ user: 'U', password: 'P' }, TARGET, { baseUrl: BASE, now: NOW, fetchFn: site.fetchFn, dryRun: true });
+  assert.deepEqual(r, { status: 'dry' });
+  assert.equal(paths(site.calls).includes('POST /kameido_furikae/J090'), false);
+});
+
+test('godai: お休みにできないときは登録を送らない(コマが無い・○ でない・ボタンが無い・別のコマの画面・確認画面が出ない)', async () => {
+  const run = async (target, overrides) => {
+    const site = restSite(overrides);
+    const r = await requestGodaiRest({ user: 'U', password: 'P' }, target, { baseUrl: BASE, now: NOW, fetchFn: site.fetchFn });
+    assert.equal(paths(site.calls).includes('POST /kameido_furikae/J090'), false, r.status);
+    return r;
+  };
+  assert.deepEqual(await run({ ...TARGET, date: '2026-12-18' }), { status: 'not_found' });
+  assert.deepEqual(await run({ date: '2026-12-17', course: '4345', getudo: '202610' }), { status: 'not_open', mark: '△' });
+  assert.deepEqual(await run(TARGET, { 'GET /kameido_furikae/J050': () => page(J050.replace(/<input type="button" id="J050BtnOyasumi"[^>]*>/, '')) }), { status: 'no_button' });
+  assert.deepEqual(await run(TARGET, { 'GET /kameido_furikae/J050': () => page(J050.replace('value="20261216"', 'value="20261223"')) }), { status: 'failed' });
+  assert.deepEqual(await run(TARGET, { 'GET /kameido_furikae/J090': () => page(J090.replace('お休み確認', '振替確認')) }), { status: 'failed' });
+  assert.deepEqual(await run(TARGET, { 'GET /kameido_furikae/J090': () => page(J090.replace('12月 16日', '12月 23日')) }), { status: 'failed' });
+  await assert.rejects(() => run({ ...TARGET, course: 'x' }), GodaiError);
+});
+
+test('godai: 登録を送った後、印が ○ のままなら failed・確かめられなければ unknown(やり直さない)', async () => {
+  const run = async (overrides) => {
+    const site = restSite(overrides);
+    const r = await requestGodaiRest({ user: 'U', password: 'P' }, TARGET, { baseUrl: BASE, now: NOW, fetchFn: site.fetchFn });
+    assert.equal(site.calls.filter((c) => c.method === 'POST' && c.path.startsWith('/kameido_furikae/J090')).length, 1);
+    return r;
+  };
+  assert.deepEqual(await run({ 'POST /kameido_furikae/J040': () => page(J040) }), { status: 'failed', mark: '○' });
+  assert.deepEqual(await run({ 'POST /kameido_furikae/J040': () => new Response('x', { status: 500 }) }), { status: 'unknown' });
+  // 登録の応答が 500 でも、印が変わっていれば done
+  assert.deepEqual(await run({ 'POST /kameido_furikae/J090': () => new Response('x', { status: 500 }) }), { status: 'done', mark: '△' });
 });

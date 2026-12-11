@@ -20,7 +20,7 @@
 //   3. POST <base>/WmpAJ01UpAcd     { checkCD: 確認コード(Plain) } → { result, accessCd }(WEB振替へ渡す一時の合言葉)
 //   4. GET  <振替>/J010?acd=…       → 受講カレンダー(J040。今月)へ転送される(acd は返ってきた文字のまま付ける。変換し直すと弾かれる)
 //   5. POST <振替>/J040?            表示年月を変えて送ると、その月の受講カレンダーが返る(2 か月目以降)
-//   読むだけ(「振替」「お休み」は送らない)。ログアウトはしない(本人がブラウザで開いている画面に響かないように)。
+//   fetchGodaiLessons は読むだけ。お休みの登録は下の requestGodaiRest。ログアウトはしない(本人がブラウザで開いている画面に響かないように)。
 //
 // 方針:
 //   - 認証エラー(ログイン後もログイン画面のまま)は GodaiAuthError。繰り返すとロックの恐れがあるので、呼ぶ側は再試行しない
@@ -200,11 +200,17 @@ function createSession(fetchFn: typeof fetch, signal: AbortSignal | undefined, l
   };
 }
 
-// 受講予定を取る。months か月ぶん(今月から)。お休みの予定(attending: false)も含めて返す
-export async function fetchGodaiLessons(
-  { user, password }: GodaiCredentials,
-  { baseUrl = GODAI_BASE_URL, months = GODAI_MONTHS, now = Date.now(), fetchFn = globalThis.fetch, signal, log = () => {} }: GodaiOptions = {}
-): Promise<GodaiLesson[]> {
+interface Furikae {
+  session: ReturnType<typeof createSession>;
+  furikae: string; // WEB振替システムの URL(末尾 /)
+  first: Page; // 受講カレンダー(今月)
+  firstMonth: string;
+  checkCd: string;
+  bumon: string;
+}
+
+// ログインして WEB振替システムの受講カレンダー(今月)を開く(上の 1〜4)
+async function openFurikae({ user, password }: GodaiCredentials, { baseUrl = GODAI_BASE_URL, fetchFn = globalThis.fetch, signal, log = () => {} }: GodaiOptions): Promise<Furikae> {
   const base = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
   const session = createSession(fetchFn, signal, log);
 
@@ -238,30 +244,146 @@ export async function fetchGodaiLessons(
   }
 
   // 4: 受講カレンダー(今月)
-  const wantedMonths = monthsFrom(now, Math.max(1, months));
   // 合言葉は、サーバーが URL 用に変換済みの形(% 付き)で返す。サイトの画面もそのまま URL に付けているので、ここでも変換し直さない
   // (2026-12-11: 変換し直したら「会員権限がありません」になった)。念のため、URL に置けない文字が混じっていたら止める
   if (!/^[A-Za-z0-9%._~-]+$/.test(accessCd)) throw new GodaiError('GODAI: 合言葉の形が想定と違います');
   const first = await session.request(`${furikae}J010?acd=${accessCd}`);
-  const lessons = new Map<string, GodaiLesson>();
-  const collect = (html: string): void => {
-    for (const l of parseLessons(html)) lessons.set(`${l.date}:${l.course}`, l);
-  };
   const firstMonth = parseDispMonth(first.text);
   if (!firstMonth) throw new GodaiError(`GODAI: 受講カレンダーを開けませんでした(「${titleOf(first.text).slice(0, 30)}」)`);
-  collect(first.text);
+  return { session, furikae, first, firstMonth, checkCd: inputValue(first.text, 'name', 'チェックコード'), bumon: selectValue(first.text, 'J040Bumon') };
+}
 
-  // 5: 残りの月(最初に開いた月はもう読んだので飛ばす)
-  const checkCd = inputValue(first.text, 'name', 'チェックコード');
-  const bumon = selectValue(first.text, 'J040Bumon');
-  for (const ym of wantedMonths) {
-    if (ym === firstMonth) continue;
-    const page = await session.request(`${furikae}J040?`, { method: 'POST', form: { チェックコード: checkCd, 選択部門: bumon, 表示年月: ym } });
-    if (parseDispMonth(page.text) !== ym) throw new GodaiError(`GODAI: ${ym} の受講カレンダーを開けませんでした(「${titleOf(page.text).slice(0, 30)}」)`);
-    collect(page.text);
+// 受講カレンダーの ym("YYYYMM")の月を開く(今月ならもう開いてある)
+async function openMonth(f: Furikae, ym: string): Promise<Page> {
+  if (ym === f.firstMonth) return f.first;
+  const page = await f.session.request(`${f.furikae}J040?`, { method: 'POST', form: { チェックコード: f.checkCd, 選択部門: f.bumon, 表示年月: ym } });
+  if (parseDispMonth(page.text) !== ym) throw new GodaiError(`GODAI: ${ym} の受講カレンダーを開けませんでした(「${titleOf(page.text).slice(0, 30)}」)`);
+  return page;
+}
+
+// 受講予定を取る。months か月ぶん(今月から)。お休みの予定(attending: false)も含めて返す
+export async function fetchGodaiLessons(cred: GodaiCredentials, opts: GodaiOptions = {}): Promise<GodaiLesson[]> {
+  const { months = GODAI_MONTHS, now = Date.now(), log = () => {} } = opts;
+  const f = await openFurikae(cred, opts);
+  const { session } = f;
+  const lessons = new Map<string, GodaiLesson>();
+  // 5: 今月と、残りの月
+  for (const ym of monthsFrom(now, Math.max(1, months))) {
+    for (const l of parseLessons((await openMonth(f, ym)).text)) lessons.set(`${l.date}:${l.course}`, l);
   }
 
   const out = [...lessons.values()].toSorted((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
   log(`受講予定 ${out.length} 件(うち受講 ${out.filter((l) => l.attending).length} 件)・通信 ${session.calls} 回`);
   return out;
+}
+
+// ============================================================
+// お休みの登録(2026-12-11。LINE の「おやすみ」から Pi が呼ぶ)
+//
+//   requestGodaiRest({ user, password }, { date: "YYYY-MM-DD", course, getudo }, { dryRun, … }) → { status, mark? }
+//
+// 通信の流れ(2026-12-11 に本人のブラウザで確認画面まで確認。「登録」の先は初回の本番で確かめる):
+//   1〜4. ログイン → 受講カレンダー(上と同じ)
+//   5. その月の受講カレンダーで、そのコマが「○ 受講予定」か見る(違えば送らない)
+//   6. GET  <振替>/J050?…   受講内容。「お休み」ボタンが無ければ送らない(開始 30 分前を過ぎた等)
+//   7. POST <振替>/J050?    画面の隠し項目 + 選択処理=2(お休み) → お休み確認(J090)
+//   8. POST <振替>/J090     チェックコードと 1 回きりの token だけを送る = 「登録」(dryRun ならここで止める)
+//   9. 受講カレンダーを取り直し、印が ○ でなくなったかで成否を決める(登録後の画面の文言には頼らない)
+//
+// status:
+//   done      … お休みになった(印が ○ でなくなった)
+//   dry       … dryRun。確認画面まで進めて止めた(登録していない)
+//   not_found … そのコマが受講カレンダーに無い
+//   not_open  … 受講予定(○)ではない(もうお休み済み・振替済みなど)。mark に今の印
+//   no_button … 受講内容に「お休み」ボタンが無い(締切を過ぎた等)
+//   failed    … 確認画面が出なかった、または登録を送ったのに印が ○ のまま
+//   unknown   … 登録を送ったが、その後の確認ができなかった(お休みになったかもしれない)
+// 登録(8)は 1 回だけ送る。やり直さない。認証エラーは GodaiAuthError(呼ぶ側は繰り返さない)
+// ============================================================
+export type GodaiRestStatus = 'done' | 'dry' | 'not_found' | 'not_open' | 'no_button' | 'failed' | 'unknown';
+export interface GodaiRestResult {
+  status: GodaiRestStatus;
+  mark?: string;
+}
+export interface GodaiRestTarget {
+  date: string; // "YYYY-MM-DD"
+  course: string;
+  getudo: string;
+}
+
+const SYORI_YASUMI = '2'; // 受講内容(J050)の「選択処理」: 1 振替 / 2 お休み / 3 振替取消 / 4 お休み取消
+
+// <form id="…"> の中の input(name と value を持つもの)を { name: value } で返す。フォームが無ければ null
+export function formFields(html: string, formId: string): Record<string, string> | null {
+  const body = new RegExp(`<form\\b[^>]*\\bid="${escapeRe(formId)}"[^>]*>([\\s\\S]*?)</form>`, 'i').exec(html)?.[1];
+  if (body === undefined) return null;
+  const out: Record<string, string> = {};
+  for (const tag of body.match(/<input\b[^>]*>/gi) ?? []) {
+    const name = /\bname="([^"]*)"/i.exec(tag)?.[1];
+    if (!name) continue;
+    out[decodeHtml(name)] = decodeHtml(/\bvalue="([^"]*)"/i.exec(tag)?.[1] ?? '');
+  }
+  return out;
+}
+
+export async function requestGodaiRest(cred: GodaiCredentials, target: GodaiRestTarget, opts: GodaiOptions & { dryRun?: boolean | undefined } = {}): Promise<GodaiRestResult> {
+  const { dryRun = false, log = () => {} } = opts;
+  const ymd = target.date.replaceAll('-', '');
+  if (!/^\d{8}$/.test(ymd) || !/^\d+$/.test(target.course) || !/^\d{6}$/.test(target.getudo)) throw new GodaiError('GODAI: お休みにするコマの指定が不正です');
+  const ym = ymd.slice(0, 6);
+  const f = await openFurikae(cred, opts);
+  const { session, furikae } = f;
+  const find = (html: string): GodaiLesson | undefined => parseLessons(html).find((l) => l.date === target.date && l.course === target.course);
+
+  // 5: いまの印
+  const before = find((await openMonth(f, ym)).text);
+  if (!before) return { status: 'not_found' };
+  if (before.mark !== '○') return { status: 'not_open', mark: before.mark };
+
+  // 6: 受講内容
+  const query = new URLSearchParams({ intBumon: f.bumon, strGetudo: target.getudo, strDate: ymd, strCourse: target.course, intDispType: '0', checkCD: f.checkCd });
+  const detail = await session.request(`${furikae}J050?${query.toString()}`);
+  const fields = formFields(detail.text, 'J050Form');
+  if (!fields || !/\bid="J050BtnOyasumi"/.test(detail.text)) {
+    log(`お休み: 受講内容に「お休み」ボタンがありません(「${titleOf(detail.text).slice(0, 30)}」)`);
+    return { status: 'no_button' };
+  }
+  // 別のコマの画面でないこと(画面の隠し項目の日付・コースが頼んだものと同じ)
+  if (fields['振替元予定年月日'] !== ymd || fields['振替元コース'] !== target.course) {
+    log('お休み: 受講内容のコマが頼んだものと違います');
+    return { status: 'failed' };
+  }
+
+  // 7: お休み → 確認画面
+  const confirm = await session.request(`${furikae}J050?`, { method: 'POST', form: { ...fields, 選択処理: SYORI_YASUMI } });
+  const confirmFields = formFields(confirm.text, 'J090Form');
+  const dateText = `${Number(ymd.slice(0, 4))}年 ${Number(ymd.slice(4, 6))}月 ${Number(ymd.slice(6, 8))}日`;
+  if (!confirmFields || !titleOf(confirm.text).includes('お休み確認') || !confirm.text.replace(/\s+/g, ' ').includes(dateText) || !confirmFields.token) {
+    log(`お休み: 確認画面が出ませんでした(「${titleOf(confirm.text).slice(0, 30)}」)`);
+    return { status: 'failed' };
+  }
+  if (dryRun) {
+    log('お休み: 確認画面まで進めました(dry-run。登録していません)');
+    return { status: 'dry' };
+  }
+
+  // 8: 登録(1 回だけ)
+  let sent: Page | null = null;
+  try {
+    sent = await session.request(`${furikae}J090`, { method: 'POST', form: confirmFields });
+  } catch (e) {
+    log(`お休み: 登録の応答を受け取れませんでした(${e instanceof Error ? e.name : 'error'})`);
+  }
+  if (sent) log(`お休み: 登録を送りました(「${titleOf(sent.text).slice(0, 30)}」)`);
+
+  // 9: 印で確かめる
+  try {
+    const page = await session.request(`${furikae}J040?`, { method: 'POST', form: { チェックコード: f.checkCd, 選択部門: f.bumon, 表示年月: ym } });
+    if (parseDispMonth(page.text) !== ym) return { status: 'unknown' };
+    const after = find(page.text);
+    if (!after) return { status: 'unknown' };
+    return after.mark === '○' ? { status: 'failed', mark: after.mark } : { status: 'done', mark: after.mark };
+  } catch {
+    return { status: 'unknown' };
+  }
 }

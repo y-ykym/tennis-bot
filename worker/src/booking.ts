@@ -306,7 +306,14 @@ export function relayReservationsToPi(env: Env, data: string, opts: { waitMs?: n
   return relayToPi(env, '/reservations', data, opts);
 }
 
-async function relayToPi(env: Env, path: '/cancel' | '/reservations', data: string, { waitMs = PI_CANCEL_WAIT_MS, fetchFn = fetch }: { waitMs?: number | undefined; fetchFn?: typeof fetch | undefined } = {}): Promise<CancelRelayResult> {
+// ---- GODAI のお休み「はい」を Pi に頼む(2026-12-11) ----
+// Worker からは GODAI に入れないので、登録は Pi がする。POST /godai-rest { data: 「はい」の postback data, waitMs }。
+// offline(Pi に届いていない)のときは登録されていない
+export function relayRestToPi(env: Env, data: string, opts: { waitMs?: number | undefined; fetchFn?: typeof fetch | undefined } = {}): Promise<CancelRelayResult> {
+  return relayToPi(env, '/godai-rest', data, opts);
+}
+
+async function relayToPi(env: Env, path: '/cancel' | '/reservations' | '/godai-rest', data: string, { waitMs = PI_CANCEL_WAIT_MS, fetchFn = fetch }: { waitMs?: number | undefined; fetchFn?: typeof fetch | undefined } = {}): Promise<CancelRelayResult> {
   const registered = await kvOf(env).get(KV_KEY);
   if (!registered || !env.BOOKING_SIGNING_SECRET) return { status: 'offline' };
   const body = JSON.stringify({ data, waitMs });

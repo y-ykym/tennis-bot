@@ -70,7 +70,8 @@ import { formatReply, MSG_FETCH_FAILED, MSG_NO_RESERVATIONS, jstTodayIso } from 
 import { buildReservationFlex, buildCancelConfirmFlex, buildCancelResultFlex, cancelFailedText, isPast, jstNowHHMM } from './flex.ts';
 import { signCancelToken, verifyCancelToken, penaltyApplies } from './cancel-token.ts';
 import { attachWeather } from './weather.ts';
-import { handleBooking, startBooking, BOOK_POSTBACK_PREFIX, MSG_BOOK, bookSlotText, relayCancelToPi, relayReservationsToPi } from './booking.ts';
+import { handleBooking, startBooking, BOOK_POSTBACK_PREFIX, MSG_BOOK, bookSlotText, relayCancelToPi, relayReservationsToPi, relayRestToPi } from './booking.ts';
+import { REST_PREFIX, REST_COMMAND_TEXT, MSG_REST_FAILED, buildRestListReply, handleRestPostback } from './godai-rest.ts';
 import { runMonitor } from './monitor.ts';
 import { handleAuto, parkCodeOf, addExcludedSlots, buildAutoSettingsReply, handleAutoPostback, handleAutoSwitchCommand, handleNotifySwitchCommand, AUTO_COMMAND_TEXT, AUTO_ON_TEXT, AUTO_OFF_TEXT, NOTIFY_ON_TEXT, NOTIFY_OFF_TEXT, AUTO_POSTBACK_PREFIX } from './auto.ts';
 import { runPenaltyAlert, PENALTY_ALERT_CRONS, DEADLINE_CRON, endOfJstDaySec, DEFAULT_PENALTY_DAYS } from './penalty-alert.ts';
@@ -256,6 +257,7 @@ async function handleWebhook(request: Request, env: Env, ctx: ExecutionContext):
   const contactCommands = pickTextCommandEvents(rawBody, env.LINE_GROUP_ID, [CONTACT_COMMAND_TEXT]);
   const helpCommands = pickTextCommandEvents(rawBody, env.LINE_GROUP_ID, [HELP_COMMAND_TEXT]);
   const eventCommands = pickTextCommandEvents(rawBody, env.LINE_GROUP_ID, [EVENT_COMMAND_TEXT]);
+  const restCommands = pickTextCommandEvents(rawBody, env.LINE_GROUP_ID, [REST_COMMAND_TEXT]);
   const postbacks = pickPostbackEvents(rawBody, env.LINE_GROUP_ID);
   console.log(`webhook受信: 対象イベント ${targets.length}件, せってい ${autoCommands.length}件, うけつけ ${cardCommands.length}件, きゃんせる ${contactCommands.length}件, へるぷ ${helpCommands.length}件, いべんと ${eventCommands.length}件, postback ${postbacks.length}件`);
 
@@ -281,6 +283,10 @@ async function handleWebhook(request: Request, env: Env, ctx: ExecutionContext):
   // フェーズ10: テニスベアを検索し、A・B の予定と突き合わせてから返す(都の予約の取得と並行)
   for (const ev of eventCommands) {
     ctx.waitUntil(replyEvents(env, ev.replyToken));
+  }
+  // GODAI のお休み(2026-12-11): KV に控えた受講予定をカードで返すだけ(GODAI には行かない)
+  for (const ev of restCommands) {
+    ctx.waitUntil(replyRestList(env, ev.replyToken));
   }
   for (const ev of postbacks) {
     ctx.waitUntil(handlePostback(env, ev.replyToken, ev.postback.data, ev.postback.params));
@@ -397,6 +403,25 @@ async function replyEvents(env: Env, replyToken: string): Promise<void> {
     console.error(`[events] 返信に失敗 (${Date.now() - started}ms): ${errorMessage(e)}`);
   }
   await Promise.allSettled(logouts.map((fn) => fn()));
+}
+
+// GODAI のお休み: これからの受講予定のカードを reply する(waitUntil 内。例外は全て握ってログに出す)
+async function replyRestList(env: Env, replyToken: string): Promise<void> {
+  const started = Date.now();
+  let reply: Reply;
+  try {
+    reply = await buildRestListReply(env);
+  } catch (e) {
+    console.error(`[rest] 一覧の作成に失敗: ${errorMessage(e)}`);
+    reply = { text: MSG_REST_FAILED };
+  }
+  try {
+    if (reply.flex) await replyFlexOrText(env, replyToken, reply.flex, reply.text);
+    else await replyText(env.LINE_CHANNEL_ACCESS_TOKEN, replyToken, reply.text);
+    console.log(`[rest] 一覧を返信しました (${Date.now() - started}ms)`);
+  } catch (e) {
+    console.error(`[rest] 一覧の返信に失敗 (${Date.now() - started}ms): ${errorMessage(e)}`);
+  }
 }
 
 // フェーズ9: 使い方(合言葉の一覧)を reply する(waitUntil 内。例外は全て握ってログに出す)
@@ -682,6 +707,7 @@ export async function buildPostbackReply(
     cancel = cancelReservation,
     fetchResults = null,
     cancelViaPi = relayCancelToPi,
+    restViaPi = relayRestToPi,
   }: {
     deferLogout?: DeferLogout | undefined;
     now?: number | undefined;
@@ -690,9 +716,12 @@ export async function buildPostbackReply(
     cancel?: CancelFn | undefined;
     fetchResults?: (() => Promise<SiteResult[]>) | null | undefined;
     cancelViaPi?: typeof relayCancelToPi | null | undefined;
+    restViaPi?: typeof relayRestToPi | undefined;
   } = {}
 ): Promise<PostbackReply | null> {
   if (data === POSTBACK_NO) return { text: MSG_CANCEL_DECLINED };
+  // GODAI のお休み(確認カード・「はい」・「いいえ」)。キャンセル機能の ON/OFF とは独立
+  if (data.startsWith(REST_PREFIX)) return handleRestPostback(env, data, { now, relay: restViaPi });
   // フェーズ3 「せってい」カードのボタン(除外日の追加・解除、除外枠の解除)
   if (data.startsWith(AUTO_POSTBACK_PREFIX)) {
     if (!env.BOOKING_SIGNING_SECRET || !env.BOOKING_KV) return { text: MSG_AUTO_UNAVAILABLE };

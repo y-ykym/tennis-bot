@@ -74,7 +74,9 @@ import { codeHash, configSnapshot } from '../src/boot-info.ts';
 import { createAutoRunner, createScraper } from '../src/auto-runner.ts';
 import { createCalendarSyncRequester } from '../src/calendar-sync-request.ts';
 import { createGodaiSync } from '../src/godai-sync.ts';
-import { fetchGodaiLessons } from '../../lib/godai.ts';
+import { fetchGodaiLessons, requestGodaiRest } from '../../lib/godai.ts';
+import { createGodaiRest } from '../src/godai-rest.ts';
+import type { GodaiRestMode } from '../src/godai-rest.ts';
 import { createCancelRelay } from '../src/cancel-relay.ts';
 import { errorMessage, firstLine, isBookingPayload, isLineMessages, parseJson, prop, str } from '../src/guard.ts';
 import type { AutoRunner } from '../src/auto-runner.ts';
@@ -398,15 +400,26 @@ function requestCalendarSync(person: unknown, reason: string): void {
 // 会員番号とパスワード(GODAI_USER_A / GODAI_PASS_A)が .env にあるときだけ動く。GODAI_SYNC=0 で止める
 const GODAI_USER = process.env.GODAI_USER_A || '';
 const GODAI_PASS = process.env.GODAI_PASS_A || '';
+let godaiSync: ReturnType<typeof createGodaiSync> | null = null;
 if (GODAI_USER && GODAI_PASS && WORKER_URL && SECRET && process.env.GODAI_SYNC !== '0') {
-  createGodaiSync({
+  godaiSync = createGodaiSync({
     fetchLessons: () => fetchGodaiLessons({ user: GODAI_USER, password: GODAI_PASS }, { baseUrl: process.env.GODAI_BASE_URL || undefined, log: (m) => log(`[godai] ${m}`) }),
     send: (lessons) => sendGodaiLessons(WORKER_URL, SECRET, 'A', lessons),
     person: 'A',
     log,
-  }).start();
+  });
+  godaiSync.start();
   log('GODAI の受講予定の同期: 起動しました(3 時間おき)');
 }
+// LINE の「おやすみ」→「はい」で GODAI にお休みを登録する(src/godai-rest.ts。2026-12-11)。
+// GODAI_REST=dry で確認画面まで(登録しない)、GODAI_REST=0 で止める
+const GODAI_REST_MODE: GodaiRestMode = process.env.GODAI_REST === '0' || !GODAI_USER || !GODAI_PASS ? 'off' : process.env.GODAI_REST === 'dry' ? 'dry' : 'on';
+const godaiRest = createGodaiRest({
+  rest: (target, { dryRun }) => requestGodaiRest({ user: GODAI_USER, password: GODAI_PASS }, target, { baseUrl: process.env.GODAI_BASE_URL || undefined, dryRun, log: (m) => log(`[godai] ${m}`) }),
+  resync: () => godaiSync?.runOnce(),
+  mode: GODAI_REST_MODE,
+  log,
+});
 let autoRunner: AutoRunner | null = null;
 if (AUTO_MODE !== 'off') {
   if (!WORKER_URL || !SECRET) {
@@ -613,6 +626,16 @@ const reservationsRelay = createCancelRelay({
   pushWhat: '予約一覧',
   failText: '予約サイトに繋がらなかったッポ… 少し待って、もう一度「よやく」を送ってほしいクル',
 });
+// GODAI のお休みも同じ仕組みで引き受ける(2026-12-11)。POST /godai-rest { data: 「はい」の postback data, waitMs }。
+// 登録は Pi がここでする(Worker を呼び返さない)。waitMs で終わらなければ、終わりしだい結果を push する
+const restRelay = createCancelRelay({
+  runCancel: (data) => godaiRest(data),
+  push: (messages, what) => lineQueue.send(messages, what),
+  log: (m) => log(`[お休み] ${m}`),
+  name: 'お休み',
+  pushWhat: 'お休みの結果',
+  failText: 'お休みにできなかったッポ… スクールのマイページから操作してほしいクル',
+});
 const CANCEL_WAIT_MAX_MS = 25000;
 type Relay = ReturnType<typeof createCancelRelay>;
 function handleCancelRelay(req: IncomingMessage, res: ServerResponse, { path: relayPath = '/cancel', relay = cancelRelay, tag = '取消' }: { path?: string; relay?: Relay; tag?: string } = {}): void {
@@ -706,6 +729,7 @@ const server = http.createServer((req, res) => {
 
   // LINE の取消「はい」(Worker から署名付きで。2026-11-24)。Worker の 30 秒枠の外で最後まで取り消す(src/cancel-relay.ts)
   if (p === '/cancel' && req.method === 'POST') return handleCancelRelay(req, res);
+  if (p === '/godai-rest' && req.method === 'POST') return handleCancelRelay(req, res, { path: '/godai-rest', relay: restRelay, tag: 'お休み' });
   if (p === '/reservations' && req.method === 'POST') return handleCancelRelay(req, res, { path: '/reservations', relay: reservationsRelay, tag: 'よやく' });
 
   if (!['/book', '/status', '/vnc', '/abort', '/result'].includes(p)) return send(res, 404, 'not found', 'text/plain');
