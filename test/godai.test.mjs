@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { fetchGodaiLessons, requestGodaiRest, parseLessons, parseDispMonth, monthsFrom, GodaiAuthError, GodaiError } from '../lib/godai.ts';
+import { fetchGodaiLessons, requestGodaiRest, parseCoach, parseLessons, parseDispMonth, monthsFrom, GodaiAuthError, GodaiError } from '../lib/godai.ts';
 
 const J040 = readFileSync(new URL('./fixtures/godai-j040.html', import.meta.url), 'utf8');
 const NOW = Date.parse('2026-12-11T03:00:00Z'); // JST 12/11 12:00
@@ -179,4 +179,26 @@ test('godai: 登録を送った後、印が ○ のままなら failed・確か�
   assert.deepEqual(await run({ 'POST /kameido_furikae/J040': () => new Response('x', { status: 500 }) }), { status: 'unknown' });
   // 登録の応答が 500 でも、印が変わっていれば done
   assert.deepEqual(await run({ 'POST /kameido_furikae/J090': () => new Response('x', { status: 500 }) }), { status: 'done', mark: '△' });
+});
+
+test('godai: withCoach のときは各コマの受講内容も開いてコーチ名を付ける(取れないコマは名前なし。受講予定は返す)', async () => {
+  assert.equal(parseCoach('<div class="col-4 bg-warning">コーチ</div>\r\n    <div class="col-8">山田　太郎</div>'), '山田 太郎');
+  assert.equal(parseCoach('<div class="col-4">コーチ</div><div class="col-8">-</div>'), '');
+  assert.equal(parseCoach(J040), '');
+  const seen = [];
+  const site = fakeSite({
+    'GET /kameido_furikae/J050': (call) => {
+      const q = new URL(`https://x${call.path}`).searchParams;
+      seen.push(`${q.get('strDate')}:${q.get('strCourse')}:${q.get('intDispType')}`);
+      if (q.get('strCourse') === '4345') return new Response('x', { status: 500 });
+      return page(`<div class="col-4 bg-warning">コーチ</div><div class="col-8">山田　太郎</div><div class="col-4 bg-warning">アシスタント1</div><div class="col-8">鈴木　花子</div>`);
+    },
+  });
+  const lessons = await fetchGodaiLessons({ user: 'U', password: 'P' }, { baseUrl: BASE, now: NOW, fetchFn: site.fetchFn, months: 1, withCoach: true });
+  assert.deepEqual(seen, ['20261216:3345:0', '20261217:4345:1', '20261220:7145:2']);
+  assert.deepEqual(lessons.map((l) => l.coach), ['山田 太郎', undefined, '山田 太郎']);
+  // 頼まなければ開かない
+  const plain = fakeSite();
+  await fetchGodaiLessons({ user: 'U', password: 'P' }, { baseUrl: BASE, now: NOW, fetchFn: plain.fetchFn, months: 1 });
+  assert.equal(plain.calls.some((c) => c.path.includes('J050')), false);
 });

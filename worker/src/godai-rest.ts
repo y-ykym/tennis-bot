@@ -38,6 +38,7 @@ export const MSG_REST_OFFLINE = '自宅のサーバーに繋がらなかった�
 // KV に控える受講予定(Pi が届けたもの)
 export interface StoredLesson extends RestLesson {
   mark: string;
+  coach?: string; // コーチ名(Pi が受講内容の画面から取れたときだけ)
 }
 interface Stored {
   at: number;
@@ -50,7 +51,8 @@ function readStoredLesson(v: unknown): StoredLesson | null {
   const { date, start, name, course, getudo, mark } = v;
   if (typeof date !== 'string' || typeof start !== 'string' || typeof name !== 'string' || typeof course !== 'string' || typeof getudo !== 'string' || typeof mark !== 'string') return null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(start) || !/^\d{1,8}$/.test(course) || !/^\d{6}$/.test(getudo) || !name) return null;
-  return { date, start, name: name.slice(0, 20), course, getudo, mark: mark.slice(0, 4) };
+  const coach = typeof v.coach === 'string' ? v.coach.trim().slice(0, 20) : '';
+  return { date, start, name: name.slice(0, 20), course, getudo, mark: mark.slice(0, 4), ...(coach ? { coach } : {}) };
 }
 
 // Pi が届けた受講予定(形は確かめていない配列)を KV に控える。中身が前回と同じなら書かない(KV の書き込みは 1 日 1,000 回まで)
@@ -118,7 +120,7 @@ function listRow({ lesson, data, note }: ListRow, first: boolean): FlexBox {
         flex: 1,
         contents: [
           text(date, { size: 'md', weight: 'bold', color: can ? COLOR_TEXT : COLOR_MUTED }),
-          text(`${time} ${name.join(' ')}`, { size: 'xs', color: COLOR_MUTED, margin: 'xs' }),
+          text(`${time} ${name.join(' ')}${lesson.coach ? `・${lesson.coach}コーチ` : ''}`, { size: 'xs', color: COLOR_MUTED, margin: 'xs', wrap: true }),
         ],
       },
       can
@@ -160,7 +162,7 @@ export function buildRestListFlex(rows: ListRow[]): FlexMessage {
   };
 }
 
-export function buildRestConfirmFlex(l: RestLesson, yesData: string): FlexMessage {
+export function buildRestConfirmFlex(l: RestLesson, yesData: string, coach = ''): FlexMessage {
   const [date = '', time = ''] = restSlotText(l).split(' ');
   return {
     type: 'flex',
@@ -173,6 +175,7 @@ export function buildRestConfirmFlex(l: RestLesson, yesData: string): FlexMessag
         text('このレッスンをお休みにするッポ？', { size: 'md', weight: 'bold', color: COLOR_TEXT, wrap: true }),
         tableRow('日時', `${date} ${time}`, { strong: true }),
         tableRow('コース', l.name, { strong: true }),
+        ...(coach ? [tableRow('コーチ', coach)] : []),
       ]),
       footer: {
         type: 'box',
@@ -233,7 +236,10 @@ export async function handleRestPostback(env: Env, data: string, { now = Date.no
   if (token.kind === 'c') {
     const yesData = await signShort(env.BOOKING_SIGNING_SECRET, restBody('y', token, Math.floor(now / 1000) + REST_CONFIRM_TTL_SEC));
     console.log(`[rest] 確認カード: ${restSlotText(token)}`);
-    return { flex: buildRestConfirmFlex(token, yesData), text: 'お休みの確認カードを表示できなかったッポ… 「おやすみ」からやり直してほしいクル' };
+    // コーチ名は控え(KV)から(ボタンの data には入れていない。無くても確認は出す)
+    const stored = await loadGodaiLessons(env, REST_PERSON).catch(() => null);
+    const coach = stored?.lessons.find((l) => l.date === token.date && l.course === token.course)?.coach ?? '';
+    return { flex: buildRestConfirmFlex(token, yesData, coach), text: 'お休みの確認カードを表示できなかったッポ… 「おやすみ」からやり直してほしいクル' };
   }
 
   // 2 段階目: Pi に頼む

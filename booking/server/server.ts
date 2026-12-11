@@ -403,7 +403,7 @@ const GODAI_PASS = process.env.GODAI_PASS_A || '';
 let godaiSync: ReturnType<typeof createGodaiSync> | null = null;
 if (GODAI_USER && GODAI_PASS && WORKER_URL && SECRET && process.env.GODAI_SYNC !== '0') {
   godaiSync = createGodaiSync({
-    fetchLessons: () => fetchGodaiLessons({ user: GODAI_USER, password: GODAI_PASS }, { baseUrl: process.env.GODAI_BASE_URL || undefined, log: (m) => log(`[godai] ${m}`) }),
+    fetchLessons: () => fetchGodaiLessons({ user: GODAI_USER, password: GODAI_PASS }, { baseUrl: process.env.GODAI_BASE_URL || undefined, withCoach: true, log: (m) => log(`[godai] ${m}`) }),
     send: (lessons) => sendGodaiLessons(WORKER_URL, SECRET, 'A', lessons),
     person: 'A',
     log,

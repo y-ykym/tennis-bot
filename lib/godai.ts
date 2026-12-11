@@ -38,6 +38,7 @@ export interface GodaiLesson {
   getudo: string;
   mark: string;
   attending: boolean;
+  coach?: string; // コーチ名(withCoach のときだけ。受講内容の画面から。取れなければ無い)
 }
 
 export interface GodaiCredentials {
@@ -48,6 +49,7 @@ export interface GodaiCredentials {
 export interface GodaiOptions {
   baseUrl?: string | undefined; // マイページの URL(末尾 /)。既定は亀戸校
   months?: number | undefined; // 今月から何か月ぶん読むか(既定 2)
+  withCoach?: boolean | undefined; // 各コマの受講内容(J050)も開いてコーチ名を取る(1 コマ 1 通信。LINE の「おやすみ」カード用)
   now?: number | undefined;
   fetchFn?: typeof fetch | undefined;
   signal?: AbortSignal | undefined;
@@ -127,6 +129,26 @@ export function parseLessons(html: string): GodaiLesson[] {
   }
   return out;
 }
+
+// 受講内容(J050)の「コーチ」の行 → コーチ名(全角の空白は半角 1 個に)。無ければ ''
+//   <div class="col-4 bg-warning">コーチ</div> <div class="col-8">姓(全角の空白)名</div>
+export function parseCoach(html: string): string {
+  const v = />\s*コーチ\s*<\/div>\s*<div[^>]*>([^<]*)<\/div>/.exec(html)?.[1] ?? '';
+  const name = decodeHtml(v).replace(/[\s\u3000]+/g, ' ').trim();
+  return name === '-' ? '' : name.slice(0, 20);
+}
+// 受講カレンダー(J040)の各コマの表示区分("<日付>:<コース番号>" → 値)。受講内容(J050)を開くときに要る
+function parseDispTypes(html: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const m of html.matchAll(/\bid="calendarPanelDispType__(\d+_\d+)"/g)) {
+    const row = m[1] ?? '';
+    const date = /^(\d{4})(\d{2})(\d{2})$/.exec(inputValue(html, 'id', `calendarPanelDate__${row}`));
+    const course = inputValue(html, 'id', `calendarPanelCourse__${row}`);
+    if (date && course) out.set(`${date[1]}-${date[2]}-${date[3]}:${course}`, inputValue(html, 'id', `calendarPanelDispType__${row}`));
+  }
+  return out;
+}
+const MAX_COACH_LOOKUPS = 12;
 
 const JST_MS = 9 * 60 * 60 * 1000;
 // 今月から n か月ぶんの "YYYYMM"(JST)
@@ -268,8 +290,23 @@ export async function fetchGodaiLessons(cred: GodaiCredentials, opts: GodaiOptio
   const { session } = f;
   const lessons = new Map<string, GodaiLesson>();
   // 5: 今月と、残りの月
+  const dispTypes = new Map<string, string>();
   for (const ym of monthsFrom(now, Math.max(1, months))) {
-    for (const l of parseLessons((await openMonth(f, ym)).text)) lessons.set(`${l.date}:${l.course}`, l);
+    const html = (await openMonth(f, ym)).text;
+    for (const l of parseLessons(html)) lessons.set(`${l.date}:${l.course}`, l);
+    for (const [k, v] of parseDispTypes(html)) dispTypes.set(k, v);
+  }
+  // コーチ名(受講内容の画面)。取れないコマは名前なしのまま(受講予定そのものは返す)
+  if (opts.withCoach) {
+    for (const [key, l] of [...lessons].slice(0, MAX_COACH_LOOKUPS)) {
+      try {
+        const query = new URLSearchParams({ intBumon: f.bumon, strGetudo: l.getudo, strDate: l.date.replaceAll('-', ''), strCourse: l.course, intDispType: dispTypes.get(key) ?? '0', checkCD: f.checkCd });
+        const coach = parseCoach((await session.request(`${f.furikae}J050?${query.toString()}`)).text);
+        if (coach) lessons.set(key, { ...l, coach });
+      } catch (e) {
+        log(`コーチ名を取れませんでした(${e instanceof Error ? e.name : 'error'})`);
+      }
+    }
   }
 
   const out = [...lessons.values()].toSorted((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
