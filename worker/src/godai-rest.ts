@@ -122,7 +122,8 @@ function listRow({ lesson, data, note }: ListRow, first: boolean): FlexBox {
         contents: [
           // 1 行目に日時、2 行目にコース名とコーチ名(名前だけ。「コーチ」は付けない = 本人指定。2026-12-11: 時刻も 2 行目に置いたら「コー / チ」と折り返した。入りきらなければ字を縮める)
           text(`${date} ${time}`, { size: 'md', weight: 'bold', color: can ? COLOR_TEXT : COLOR_MUTED, adjustMode: 'shrink-to-fit' }),
-          text(`${name.join(' ')}${lesson.coach ? `・${lesson.coach}` : ''}`, { size: 'sm', color: can ? COLOR_SUB : COLOR_MUTED, margin: 'xs', adjustMode: 'shrink-to-fit' }),
+          // コーチの名前だけ(コース名「水N2C」は出さない = 本人指定。名前が届いていないときだけコース名で代える)
+          text(lesson.coach || name.join(' '), { size: 'sm', color: can ? COLOR_SUB : COLOR_MUTED, margin: 'xs', adjustMode: 'shrink-to-fit' }),
         ],
       },
       can
@@ -176,8 +177,8 @@ export function buildRestConfirmFlex(l: RestLesson, yesData: string, coach = '')
       body: tableBody([
         text('このレッスンをお休みにするッポ？', { size: 'md', weight: 'bold', color: COLOR_TEXT, wrap: true }),
         tableRow('日時', `${date} ${time}`, { strong: true }),
-        tableRow('コース', l.name, { strong: true }),
-        ...(coach ? [tableRow('コーチ', coach)] : []),
+        // コーチの名前だけ(コース名は出さない = 本人指定。名前が届いていないときだけコース名で代える)
+        coach ? tableRow('コーチ', coach, { strong: true }) : tableRow('コース', l.name, { strong: true }),
       ]),
       footer: {
         type: 'box',
