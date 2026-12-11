@@ -23,7 +23,8 @@
 //   fetchGodaiLessons は読むだけ。お休みの登録は下の requestGodaiRest。ログアウトはしない(本人がブラウザで開いている画面に響かないように)。
 //
 // 方針:
-//   - 認証エラー(ログイン後もログイン画面のまま)は GodaiAuthError。繰り返すとロックの恐れがあるので、呼ぶ側は再試行しない
+//   - 認証エラー(ログイン後もログイン画面のまま)は GodaiAuthError。繰り返すとロックの恐れがあるので、呼ぶ側は再試行しない。
+//     ログイン画面でもマイページでもない画面(メンテナンスなど)は GodaiError(一時的な失敗。呼ぶ側が後でやり直す)
 //   - 受講カレンダー以外の画面が返ったら例外(空の予定と取り違えて、カレンダーの予定を消さないため)
 //   - ログに会員番号・パスワード・確認コード・氏名を出さない(画面の番号・ステータス・所要時間だけ)
 //   - Node 専用の機能は使わない(Worker も読むため。標準の fetch だけ)
@@ -244,9 +245,11 @@ async function openFurikae({ user, password }: GodaiCredentials, { baseUrl = GOD
     form: { 認証コード: '0', 会員番号: user, パスワード: password, 次回入力省略フラグ: 'false' },
   });
   const plain = inputValue(home.text, 'id', 'kaiinCheckCdPlain');
-  if (/\bid="DN10InputPassword"/.test(home.text) || !plain) {
-    throw new GodaiAuthError('GODAI にログインできませんでした(会員番号かパスワードが違うか、画面が変わっています)');
-  }
+  // 認証エラーは「ログイン画面がもう一度出た」ときだけ(会員番号かパスワードが違う)。呼ぶ側は 24 時間止める。
+  // ログイン画面でもマイページでもない画面(メンテナンスのお知らせなど)は一時的な失敗として扱い、呼ぶ側が後でやり直す
+  // (2026-12-11。それまでは確認コードが無いだけで認証エラーにしていて、メンテナンスでも 24 時間止まる恐れがあった)
+  if (/\bid="DN10InputPassword"/.test(home.text)) throw new GodaiAuthError('GODAI にログインできませんでした(会員番号かパスワードが違います)');
+  if (!plain) throw new GodaiError('GODAI: ログイン後の画面を読めませんでした(メンテナンス中か、画面が変わっています)');
   const furikaeUrl = inputValue(home.text, 'id', 'menuItemUrlWebFurikae');
   if (!furikaeUrl) throw new GodaiError('GODAI: マイページに振替予約のメニューがありません');
   // 振替システムはマイページと同じサーバーにあるはず。違う行き先には合言葉を渡さない

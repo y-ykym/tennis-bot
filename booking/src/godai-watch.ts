@@ -15,10 +15,12 @@
 //   - 枠に振替元の回(slot.source)があれば、お休みの分ではなくその回から移す。その回の 1 時間前を過ぎたら外して知らせる
 //   - 結果ごと: done / already / no_source / unknown は見張りから外して知らせる。full(先に取られた)は黙って見張りを続ける。
 //     failed は 3 回続いたら外して知らせる。外せなかった枠は、この起動のあいだ二度と振替しない(二重の振替を防ぐ)
-//   - 認証エラーは authPauseMs の間は何もしない(繰り返すとロックの恐れ)
+//   - 認証エラー(会員番号かパスワードが違う)は authPauseMs の間は何もしない(繰り返すとロックの恐れ)。止めたことは LINE に 1 通知らせる
+//   - 空き状況を読めない失敗(通信の乱れ・メンテナンスなど)は次の回にやり直す。slowAfter 回続いたら「メンテナンスらしい」と見て
+//     slowMs(1 時間)おきに広げ、1 回でも読めたら元の間隔に戻す(2026-12-11 本人決定。知らせは送らない)
 //   - mode: 'on' / 'dry'(確認画面まで。1 枠につき 1 回だけ試して知らせる)/ 'off'。.env の GODAI_TRANSFER
 // ============================================================
-import { watchKey, watchClosed, sourceClosed, cancelPaid, transferResultText } from '../../lib/godai-transfer.ts';
+import { watchKey, watchClosed, sourceClosed, cancelPaid, transferResultText, MSG_WATCH_AUTH_PAUSED } from '../../lib/godai-transfer.ts';
 import type { WatchSlot } from '../../lib/godai-transfer.ts';
 import type { GodaiTransferResult, GodaiRestTarget, GodaiVacancy } from '../../lib/godai.ts';
 import { errorMessage, prop } from './guard.ts';
@@ -29,6 +31,8 @@ export const GODAI_WATCH_FIRST_MS = 3 * 60 * 1000;
 export const GODAI_WATCH_JITTER_MS = 30 * 1000;
 const AUTH_PAUSE_MS = 24 * 60 * 60 * 1000;
 const MAX_FAILS = 3;
+const SLOW_AFTER = 3; // 空き状況をこの回数続けて読めなかったら
+const SLOW_MS = 60 * 60 * 1000; // この間隔に広げる
 export type GodaiWatchMode = 'on' | 'dry' | 'off';
 
 export function createGodaiWatch({
@@ -44,6 +48,8 @@ export function createGodaiWatch({
   firstMs = GODAI_WATCH_FIRST_MS,
   jitterMs = GODAI_WATCH_JITTER_MS,
   authPauseMs = AUTH_PAUSE_MS,
+  slowAfter = SLOW_AFTER,
+  slowMs = SLOW_MS,
   now = Date.now,
   random = Math.random,
   timers = { setTimeout, clearTimeout },
@@ -60,6 +66,8 @@ export function createGodaiWatch({
   firstMs?: number;
   jitterMs?: number;
   authPauseMs?: number;
+  slowAfter?: number;
+  slowMs?: number;
   now?: () => number;
   random?: () => number;
   timers?: Timers;
@@ -67,6 +75,7 @@ export function createGodaiWatch({
   let timer: TimerHandle | null = null;
   let pausedUntil = 0;
   let running = false;
+  let fetchFails = 0; // 空き状況を続けて読めなかった回数
   const fails = new Map<string, number>();
   const finished = new Set<string>(); // もう手を出さない枠(済んだ・あきらめた・dry で試した)
 
@@ -88,6 +97,13 @@ export function createGodaiWatch({
     }
     const text = transferResultText(status, slot, source, { paid: cancelPaid(slot, now()) });
     if (text) await Promise.resolve(notify(text)).catch((e: unknown) => log(`[振替] 結果を知らせられませんでした: ${errorMessage(e)}`));
+  }
+
+  // ログインできなかった: 見張りを止めて、LINE に 1 通だけ知らせる(止まっている間は runOnce が何もしないので、重ねては送らない)
+  async function pauseForAuth(): Promise<void> {
+    pausedUntil = now() + authPauseMs;
+    log(`[振替] ログインできませんでした。${Math.round(authPauseMs / 3600000)} 時間は見張りを止めます`);
+    await Promise.resolve(notify(MSG_WATCH_AUTH_PAUSED)).catch((e: unknown) => log(`[振替] 止めたことを知らせられませんでした: ${errorMessage(e)}`));
   }
 
   // 1 回ぶん。戻り値: 'off' | 'paused' | 'busy' | 'idle'(見張る枠なし)| 'none'(空きなし)| 'watch-failed' | 'fetch-failed' | 'auth' | 振替の status
@@ -120,13 +136,19 @@ export function createGodaiWatch({
         }
       } catch (e) {
         if (prop(e, 'name') === 'GodaiAuthError') {
-          pausedUntil = now() + authPauseMs;
-          log(`[振替] ログインできませんでした。${Math.round(authPauseMs / 3600000)} 時間は見張りを止めます`);
+          await pauseForAuth();
           return 'auth';
         }
-        log(`[振替] 空き状況を読めませんでした(次の回にやり直します): ${errorMessage(e)}`);
+        fetchFails += 1;
+        if (fetchFails >= slowAfter) {
+          pausedUntil = now() + slowMs;
+          log(`[振替] 空き状況を ${fetchFails} 回続けて読めませんでした(${Math.round(slowMs / 60000)} 分後にやり直します): ${errorMessage(e)}`);
+        } else {
+          log(`[振替] 空き状況を読めませんでした(次の回にやり直します): ${errorMessage(e)}`);
+        }
         return 'fetch-failed';
       }
+      fetchFails = 0;
       if (!hit) return 'none';
       const { slot, vacancy } = hit;
       const key = watchKey(slot);
@@ -136,8 +158,7 @@ export function createGodaiWatch({
         result = await transfer({ date: slot.date, course: slot.course, getudo: vacancy.getudo }, { dryRun: mode === 'dry', ...(slot.source ? { source: slot.source } : {}) });
       } catch (e) {
         if (prop(e, 'name') === 'GodaiAuthError') {
-          pausedUntil = now() + authPauseMs;
-          log('[振替] ログインできませんでした。見張りを止めます');
+          await pauseForAuth();
           return 'auth';
         }
         log(`[振替] 失敗(登録を送る前): ${errorMessage(e)}`);

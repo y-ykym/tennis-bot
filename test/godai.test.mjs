@@ -90,6 +90,19 @@ test('godai: ログイン後もログイン画面のままなら認証エラー(
   assert.equal(site.calls.length, 2);
 });
 
+test('godai: ログイン画面でもマイページでもない画面(メンテナンスなど)は認証エラーにしない(一時的な失敗。その先の通信はしない)', async () => {
+  const site = fakeSite({ 'POST /kameido/DN10': () => new Response('<title>メンテナンス中</title><p>ただいまメンテナンス中です</p>', { status: 200 }) });
+  const err = await fetchGodaiLessons({ user: 'u', password: 'pw' }, { baseUrl: BASE, now: NOW, fetchFn: site.fetchFn }).catch((e) => e);
+  assert.equal(err instanceof GodaiError, true);
+  assert.equal(err instanceof GodaiAuthError, false);
+  assert.match(err.message, /ログイン後の画面を読めませんでした/);
+  assert.equal(site.calls.length, 2);
+  // エラー番号で返るメンテナンス(503)も一時的な失敗
+  const down = fakeSite({ 'GET /kameido/': () => new Response('Service Unavailable', { status: 503 }) });
+  const err2 = await fetchGodaiLessons({ user: 'u', password: 'pw' }, { baseUrl: BASE, now: NOW, fetchFn: down.fetchFn }).catch((e) => e);
+  assert.equal(err2 instanceof GodaiError && !(err2 instanceof GodaiAuthError), true);
+});
+
 test('godai: 受講カレンダー以外の画面・合言葉なし・HTTP エラー・別サーバーの行き先は例外(空の予定と取り違えない)', async () => {
   const run = (overrides) => fetchGodaiLessons({ user: 'u', password: 'p' }, { baseUrl: BASE, now: NOW, fetchFn: fakeSite(overrides).fetchFn });
   await assert.rejects(run({ 'GET /kameido_furikae/J040': () => new Response('<title>エラー</title>', { status: 200 }) }), /受講カレンダーを開けませんでした/);

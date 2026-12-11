@@ -117,12 +117,35 @@ test('godai-watch: dry は確認画面までを 1 回だけ試し、見張りは
   const auth = setup({ vacFail: Object.assign(new Error('x'), { name: 'GodaiAuthError' }) });
   assert.equal(await auth.w.runOnce(), 'auth');
   assert.equal(await auth.w.runOnce(), 'paused');
+  assert.equal(auth.notes.length, 1, '止めたことを LINE に 1 通だけ知らせる');
+  assert.match(auth.notes[0], /ログインできなかったッポ… 振替の見張りを 24 時間止めるッポ/);
   auth.now += 25 * 3600000;
   auth.vacFail = null;
   assert.equal(await auth.w.runOnce(), 'done');
-  const net = setup({ vacFail: new Error('timeout') });
+});
+
+test('godai-watch: 空き状況を読めない失敗は次の回にやり直す。3 回続いたら 1 時間おきに広げ、読めたら元に戻す(知らせは送らない)', async () => {
+  const net = setup({ vacFail: new Error('GODAI HTTP 503') });
   assert.equal(await net.w.runOnce(), 'fetch-failed');
-  assert.equal(await net.w.runOnce(), 'fetch-failed', '通信の失敗では止めない');
+  assert.equal(await net.w.runOnce(), 'fetch-failed', '1〜2 回の失敗では止めない');
+  assert.equal(await net.w.runOnce(), 'fetch-failed');
+  assert.equal(await net.w.runOnce(), 'paused', '3 回続いたら 1 時間は GODAI に行かない');
+  assert.equal(net.vacCalls.length, 3);
+  net.now += 59 * 60000;
+  assert.equal(await net.w.runOnce(), 'paused');
+  net.now += 2 * 60000;
+  assert.equal(await net.w.runOnce(), 'fetch-failed', '1 時間たったら 1 回試す');
+  assert.equal(await net.w.runOnce(), 'paused', 'まだ読めなければ、また 1 時間');
+  assert.match(net.logs.at(-1), /4 回続けて読めませんでした\(60 分後にやり直します\)/);
+  // 読めたら元の間隔に戻る(次の失敗は 1 回目から数え直す)
+  net.now += 61 * 60000;
+  net.vacFail = null;
+  net.vacancies = [];
+  assert.equal(await net.w.runOnce(), 'none');
+  net.vacFail = new Error('timeout');
+  assert.equal(await net.w.runOnce(), 'fetch-failed');
+  assert.equal(await net.w.runOnce(), 'fetch-failed', '数え直すので、すぐには広げない');
+  assert.equal(net.notes.length, 0);
 });
 
 test('godai-watch: 振替元の回がある枠は、その回を渡して振替する。その回の 1 時間前を過ぎたら外して知らせる', async () => {

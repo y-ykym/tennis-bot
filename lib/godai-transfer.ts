@@ -66,6 +66,9 @@ export function coachRegular(raw: unknown): string {
   return coachParts(raw)[0];
 }
 
+// 見張りが止まったときの知らせ(Pi が LINE に 1 通だけ送る。2026-12-11)
+export const MSG_WATCH_AUTH_PAUSED = 'スクールのサイトにログインできなかったッポ… 振替の見張りを 24 時間止めるッポ。会員番号かパスワードが変わっていないか確かめてほしいクル';
+
 // 外から来た値 → WatchSlot(形が違えば null)
 export function readWatchSlot(v: unknown): WatchSlot | null {
   if (typeof v !== 'object' || v === null) return null;
