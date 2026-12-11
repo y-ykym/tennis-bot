@@ -55,12 +55,6 @@ export interface Env {
   GCAL_CALENDAR_ID_A?: string;
   GCAL_CALENDAR_ID_B?: string;
   CALENDAR_SYNC?: string; // 'on' | 'dry' | 'off'
-  // テニススクール(GODAI)のマイページ(受講予定をカレンダーへ。lib/godai.ts)
-  GODAI_USER_A?: string;
-  GODAI_PASS_A?: string;
-  GODAI_USER_B?: string;
-  GODAI_PASS_B?: string;
-  GODAI_BASE_URL?: string; // 既定は亀戸校
   // 署名鍵・スイッチ
   BOOKING_SIGNING_SECRET?: string;
   CANCEL_ENABLED?: string; // '1' でキャンセルを受け付ける

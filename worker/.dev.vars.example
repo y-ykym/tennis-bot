@@ -33,10 +33,6 @@ GCAL_CLIENT_EMAIL=
 GCAL_PRIVATE_KEY=
 GCAL_CALENDAR_ID_A=
 GCAL_CALENDAR_ID_B=
-# テニススクール(GODAI)のマイページの会員番号とパスワード。登録すると受講予定を A のカレンダーへ載せる(3 時間おき。lib/godai.ts)。
-# 未登録なら何もしない。B も GODAI_USER_B / GODAI_PASS_B で登録できる
-GODAI_USER_A=
-GODAI_PASS_A=
 # 同期のモード("on" / "dry" = ログだけでカレンダーに触らない / "off"。本番は wrangler.toml の [vars])
 CALENDAR_SYNC=on
 

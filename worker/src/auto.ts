@@ -57,6 +57,8 @@
 import { PARK_NAMES, courtByTbCode, courtByFacility } from './courts.ts';
 import { buildAutoSettingsFlex, autoSettingsText, buildPickFlex, pickText } from './auto-flex.ts';
 import { fetchTennisbearEvents } from './tennisbear.ts';
+import { syncGodaiLessons } from './calendar-sync.ts';
+import type { GodaiSource } from './calendar-sync.ts';
 import { errorMessage, errorName, isObject, isRecord, isUnknownArray, kvOf, parseJson, prop, str } from './guard.ts';
 import type { HourRow, ParkRow, PickModel, SettingsModel, SlotRow } from './auto-flex.ts';
 import type { Env, FlexMessage, Person, Reply } from './types.ts';
@@ -165,6 +167,8 @@ export interface CancelLineResult {
   reply: unknown;
   after?: readonly (() => unknown)[] | null | undefined;
 }
+// /auto/godai-lessons で 1 回に受け取るコマ数の上限(2 か月ぶんで多くても 30 件ほど)
+export const MAX_GODAI_LESSONS = 200;
 // /auto/calendar-sync の同期関数に渡す指定
 export interface SyncRequest {
   persons: Person[] | null;
@@ -178,6 +182,7 @@ export interface HandleAutoOptions {
   fetchResults?: (() => Promise<PersonReservations[]>) | undefined;
   fetchTb?: (() => Promise<PersonTennisbear[]>) | undefined;
   runSync?: ((req: SyncRequest) => Promise<unknown>) | undefined;
+  syncGodai?: ((person: Person, lessons: GodaiSource[], opts: { dryRun: boolean; now: number }) => Promise<unknown>) | undefined;
   cancelSite?: ((target: AutoCancelTarget) => Promise<AutoCancelResult>) | undefined;
   cancelLine?: ((data: string) => Promise<CancelLineResult>) | undefined;
   reservationsLine?: (() => Promise<CancelLineResult>) | undefined;
@@ -606,7 +611,7 @@ export async function fetchAllPlans({ fetchResults, fetchTb }: Pick<HandleAutoOp
 //   fetchEvents: /auto/tennisbear のテニスベア取得(テストで差し替え)。fetchResults / fetchTb: /auto/plans の A・B の予定の取得(index.ts が渡す)
 //   runSync: /auto/calendar-sync(フェーズ11。Pi が予約成立の直後に呼ぶ・手動の確認にも使う)の同期関数(index.ts が渡す。{ persons, dryRun, reason } を受ける)
 //   cancelSite: /auto/cancel の取消関数(index.ts が渡す。{ person, date, start, park, id } を受けて site.ts の cancelReservation の結果を返す)
-export async function handleAuto(request: Request, env: Env, ctx: Pick<ExecutionContext, 'waitUntil'> | null | undefined, { now = Date.now(), fetchEvents, fetchResults, fetchTb, runSync, cancelSite, cancelLine, reservationsLine }: HandleAutoOptions = {}): Promise<Response | null> {
+export async function handleAuto(request: Request, env: Env, ctx: Pick<ExecutionContext, 'waitUntil'> | null | undefined, { now = Date.now(), fetchEvents, fetchResults, fetchTb, runSync, syncGodai, cancelSite, cancelLine, reservationsLine }: HandleAutoOptions = {}): Promise<Response | null> {
   const url = new URL(request.url);
   const p = url.pathname;
   if (!p.startsWith('/auto/')) return null;
@@ -724,6 +729,17 @@ export async function handleAuto(request: Request, env: Env, ctx: Pick<Execution
       console.error(`[gcal] /auto/calendar-sync に失敗: ${errorMessage(e)}`);
       return Response.json({ error: 'カレンダーの同期に失敗しました' }, { status: 502 });
     }
+  }
+  // Pi が取った GODAI の受講予定を受け取り、その人のカレンダーの godai: の予定だけを直す(2026-12-11。calendar-sync.ts の syncGodaiLessons)
+  if (p === '/auto/godai-lessons' && request.method === 'POST') {
+    const person = field('person');
+    const raw = field('lessons');
+    if ((person !== 'A' && person !== 'B') || !isUnknownArray(raw) || raw.length > MAX_GODAI_LESSONS) return new Response('bad request', { status: 400 });
+    // 使う項目だけを、形を確かめて写す(余分な項目は捨てる)
+    const optStr = (v: unknown): string | null => (typeof v === 'string' ? v.slice(0, 40) : null);
+    const lessons: GodaiSource[] = raw.map((l) => ({ date: optStr(prop(l, 'date')), start: optStr(prop(l, 'start')), name: optStr(prop(l, 'name')), course: optStr(prop(l, 'course')), attending: prop(l, 'attending') === true }));
+    const sync = syncGodai ?? ((who, ls, opts) => syncGodaiLessons(env, who, ls, opts));
+    return Response.json({ [person]: await sync(person, lessons, { dryRun: field('dryRun') === true, now }) });
   }
   if (p === '/auto/tennisbear' && request.method === 'POST') {
     const person = field('person');

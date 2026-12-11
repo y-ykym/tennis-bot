@@ -73,13 +73,15 @@ import { createEventLog } from '../src/auto-events.ts';
 import { codeHash, configSnapshot } from '../src/boot-info.ts';
 import { createAutoRunner, createScraper } from '../src/auto-runner.ts';
 import { createCalendarSyncRequester } from '../src/calendar-sync-request.ts';
+import { createGodaiSync } from '../src/godai-sync.ts';
+import { fetchGodaiLessons } from '../../lib/godai.ts';
 import { createCancelRelay } from '../src/cancel-relay.ts';
 import { errorMessage, firstLine, isBookingPayload, isLineMessages, parseJson, prop, str } from '../src/guard.ts';
 import type { AutoRunner } from '../src/auto-runner.ts';
 import type { BookingPayload, BrowserBundle, HandoffInfo, JobKind, LabeledCredentials, LaunchOptions, ReserveOptions, ReserveResult } from '../src/types.ts';
 
 import { jstTodayIso } from '../../lib/date.ts';
-import { sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlansOrThrow, triggerCalendarSync, cancelReservationViaWorker, cancelLineViaWorker, reservationsLineViaWorker, verifySignedRequest } from '../../lib/auto-client.ts';
+import { sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlansOrThrow, triggerCalendarSync, sendGodaiLessons, cancelReservationViaWorker, cancelLineViaWorker, reservationsLineViaWorker, verifySignedRequest } from '../../lib/auto-client.ts';
 import { AUTO_BOOKING } from '../../lib/config.ts';
 import { slotKey } from '../../lib/auto-rules.ts';
 // 従来の空き通知カード(予約ボタン付き)。予約直前に対象外になった枠を Pi から通知するのに使う。
@@ -391,6 +393,19 @@ const calendarSyncRequest = createCalendarSyncRequester({ trigger: (person, reas
 function requestCalendarSync(person: unknown, reason: string): void {
   if (!WORKER_URL || !SECRET || (person !== 'A' && person !== 'B')) return;
   void calendarSyncRequest(person, reason);
+}
+// テニススクール(GODAI)の受講予定を 3 時間おきに取り、Worker へ届けて A の Google カレンダーに映す(src/godai-sync.ts。2026-12-11)。
+// 会員番号とパスワード(GODAI_USER_A / GODAI_PASS_A)が .env にあるときだけ動く。GODAI_SYNC=0 で止める
+const GODAI_USER = process.env.GODAI_USER_A || '';
+const GODAI_PASS = process.env.GODAI_PASS_A || '';
+if (GODAI_USER && GODAI_PASS && WORKER_URL && SECRET && process.env.GODAI_SYNC !== '0') {
+  createGodaiSync({
+    fetchLessons: () => fetchGodaiLessons({ user: GODAI_USER, password: GODAI_PASS }, { baseUrl: process.env.GODAI_BASE_URL || undefined, log: (m) => log(`[godai] ${m}`) }),
+    send: (lessons) => sendGodaiLessons(WORKER_URL, SECRET, 'A', lessons),
+    person: 'A',
+    log,
+  }).start();
+  log('GODAI の受講予定の同期: 起動しました(3 時間おき)');
 }
 let autoRunner: AutoRunner | null = null;
 if (AUTO_MODE !== 'off') {

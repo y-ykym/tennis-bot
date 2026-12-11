@@ -142,6 +142,12 @@ function triggerCalendarSync(base: string, secret: string, person: Person, { dry
   return call(base, secret, 'POST', '/auto/calendar-sync', { person, dryRun, reason }, { timeoutMs: SYNC_TIMEOUT_MS });
 }
 
+// Pi が取った GODAI の受講予定を Worker へ届ける(Worker がその人のカレンダーの GODAI の予定だけを直す。2026-12-11)。
+// 応答は { [person]: 同期の結果 }。中身は呼ぶ側が確かめながら読む
+function sendGodaiLessons(base: string, secret: string, person: Person, lessons: readonly unknown[], { dryRun = false }: { dryRun?: boolean } = {}): Promise<unknown> {
+  return call(base, secret, 'POST', '/auto/godai-lessons', { person, lessons, dryRun }, { timeoutMs: SYNC_TIMEOUT_MS });
+}
+
 async function fetchPlans(base: string, secret: string): Promise<PlansResponseWithPlans | null> {
   try {
     const res = await fetchPlansOrThrow(base, secret);
@@ -165,4 +171,4 @@ async function fetchPlansOrThrow(base: string, secret: string): Promise<PlansRes
   return data == null ? null : expectShape(data, isPlansResponse, '/auto/plans');
 }
 
-export { signRequest, verifySignedRequest, cancelLineViaWorker, reservationsLineViaWorker, fetchAutoState, sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlans, fetchPlansOrThrow, triggerCalendarSync, cancelReservationViaWorker };
+export { signRequest, verifySignedRequest, cancelLineViaWorker, reservationsLineViaWorker, fetchAutoState, sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlans, fetchPlansOrThrow, triggerCalendarSync, sendGodaiLessons, cancelReservationViaWorker };
