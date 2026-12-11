@@ -42,6 +42,26 @@ export function cancelPaid(s: { date: string }, now: number): boolean {
   return Number.isFinite(day) && now >= day - 24 * 60 * 60 * 1000;
 }
 
+// GODAI のコーチ欄は、代講のとき「普段のコーチ → 代わりのコーチ」と書く(代わりが未定なら「→ -」)。
+//   coachShown: その日に教えるコーチ(代わりの名前。未定・代講でなければ普段のコーチ)= カードに出す名前(2026-12-11 本人決定)
+//   coachRegular: 普段のコーチ(日付ごとの名前が分からない日の代わりに使う)
+function coachParts(raw: unknown): [string, string] {
+  if (typeof raw !== 'string') return ['', ''];
+  const clean = (t: string | undefined): string => {
+    const x = (t ?? '').trim().slice(0, 20);
+    return x === '-' || x === '－' || x === 'ー' ? '' : x;
+  };
+  const parts = raw.split('→');
+  return [clean(parts[0]), clean(parts[1])];
+}
+export function coachShown(raw: unknown): string {
+  const [regular, sub] = coachParts(raw);
+  return sub || regular;
+}
+export function coachRegular(raw: unknown): string {
+  return coachParts(raw)[0];
+}
+
 // 外から来た値 → WatchSlot(形が違えば null)
 export function readWatchSlot(v: unknown): WatchSlot | null {
   if (typeof v !== 'object' || v === null) return null;
@@ -51,8 +71,7 @@ export function readWatchSlot(v: unknown): WatchSlot | null {
   const course: unknown = Reflect.get(v, 'course');
   if (typeof date !== 'string' || typeof start !== 'string' || typeof name !== 'string' || typeof course !== 'string') return null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(start) || !/^\d{1,8}$/.test(course) || !name) return null;
-  const rawCoach: unknown = Reflect.get(v, 'coach');
-  const coach = typeof rawCoach === 'string' ? rawCoach.trim().slice(0, 20) : '';
+  const coach = coachShown(Reflect.get(v, 'coach'));
   return { date, start, name: name.slice(0, 20), course, ...(coach ? { coach } : {}) };
 }
 

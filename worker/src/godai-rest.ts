@@ -12,6 +12,7 @@
 // ============================================================
 import { REST_PREFIX, REST_COMMAND_TEXT, restBody, parseRestData, restClosed, restSlotText, restResultText } from '../../lib/godai-rest.ts';
 import type { RestData, RestLesson } from '../../lib/godai-rest.ts';
+import { coachShown } from '../../lib/godai-transfer.ts';
 import { signShort, verifyShort } from './cancel-token.ts';
 import { header, tableRow, tableBody } from './flex.ts';
 import { isRecord, isUnknownArray, kvOf, parseJson } from './guard.ts';
@@ -51,7 +52,7 @@ function readStoredLesson(v: unknown): StoredLesson | null {
   const { date, start, name, course, getudo, mark } = v;
   if (typeof date !== 'string' || typeof start !== 'string' || typeof name !== 'string' || typeof course !== 'string' || typeof getudo !== 'string' || typeof mark !== 'string') return null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(start) || !/^\d{1,8}$/.test(course) || !/^\d{6}$/.test(getudo) || !name) return null;
-  const coach = typeof v.coach === 'string' ? v.coach.trim().slice(0, 20) : '';
+  const coach = coachShown(v.coach); // 代講の日は代わりのコーチ(欄は「普段 → 代わり」)
   return { date, start, name: name.slice(0, 20), course, getudo, mark: mark.slice(0, 4), ...(coach ? { coach } : {}) };
 }
 

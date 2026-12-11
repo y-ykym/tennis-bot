@@ -303,7 +303,7 @@ test('godai: 振替の登録を送った後、受講予定に無ければ failed
   assert.deepEqual(await run({ 'POST /kameido_furikae/J040': () => new Response('x', { status: 500 }) }), { status: 'unknown', source: '2026-11-18' });
 });
 
-test('godai: coachCache を渡すと、クラスごとに 1 回だけ空き状況内容を開いてコーチ名を付ける(2 回目は通信しない)', async () => {
+test('godai: coachCache を渡すと、枠(日付 + コース)ごとに 1 回だけ空き状況内容を開いてコーチ欄を付ける(2 回目は通信しない)', async () => {
   const site = fakeSite({
     'POST /kameido_furikae/J060': () => page(J060('202612', panel('18_0', '20261218', '5345', '20:25 - 金N2C(1)') + panel('25_1', '20261225', '5345', '20:25 - 金N2C(3)') + panel('12_0', '20261212', '6225', '13:00 - 土D1C(2)'))),
     'GET /kameido_furikae/J070': (call) => page(`<div class="col-4 bg-warning">コーチ</div><div class="col-8">${call.path.includes('strCourse=5345') ? '山田　太郎' : '-'}</div>`),
@@ -313,7 +313,7 @@ test('godai: coachCache を渡すと、クラスごとに 1 回だけ空き状�
   const got = await fetchGodaiVacancies({ user: 'U', password: 'P' }, opts);
   assert.deepEqual(got.map((v) => v.coach), [undefined, '山田 太郎', '山田 太郎']);
   const lookups = () => site.calls.filter((c) => c.path.includes('J070')).length;
-  assert.equal(lookups(), 2, '金曜の同じクラスは 1 回だけ');
+  assert.equal(lookups(), 3, '日付ごとに 1 回(代講は日によって違う)');
   await fetchGodaiVacancies({ user: 'U', password: 'P' }, opts);
-  assert.equal(lookups(), 2);
+  assert.equal(lookups(), 3);
 });

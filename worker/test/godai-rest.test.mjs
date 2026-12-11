@@ -112,3 +112,11 @@ test('godai-rest: コーチ名が届いていれば、一覧の行と確認カ�
   assert.equal(plain, null);
   assert.doesNotMatch(rows[1].action.data, /山田/);
 });
+
+test('godai-rest: 代講の日は、代わりのコーチの名前を出す(コーチ欄「普段 → 代わり」。未定「→ -」なら普段のコーチ)', async () => {
+  const kv = new Map();
+  const env = { BOOKING_KV: { get: async (k) => kv.get(k) ?? null, put: async (k, v) => void kv.set(k, v) } };
+  const base = { start: '20:25', name: '水N2C', course: '3345', getudo: '202610', mark: '○' };
+  await saveGodaiLessons(env, 'A', [{ ...base, date: '2026-12-16', coach: '山田 太郎 → 鈴木 一郎' }, { ...base, date: '2026-12-23', coach: '山田 太郎 → -' }], 0);
+  assert.deepEqual((await loadGodaiLessons(env, 'A')).lessons.map((l) => l.coach), ['鈴木 一郎', '山田 太郎']);
+});

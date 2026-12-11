@@ -14,7 +14,7 @@
 //   ボタンの data: 'h|<p 日付を選んだ | a 追加 | d 解除>|<YYYYMMDD または ->|<コース番号 または ->|<期限 unix 秒>.<署名>'
 //   対象は A だけ。文面は lib/godai-transfer.ts(Pi と共通)
 // ============================================================
-import { TRANSFER_COMMAND_TEXT, WATCH_PREFIX, WATCH_MAX, watchKey, watchClosed, cancelPaid, readWatchSlot, watchSlotText, CANCEL_FEE_YEN } from '../../lib/godai-transfer.ts';
+import { TRANSFER_COMMAND_TEXT, WATCH_PREFIX, WATCH_MAX, watchKey, watchClosed, cancelPaid, readWatchSlot, watchSlotText, coachRegular, CANCEL_FEE_YEN } from '../../lib/godai-transfer.ts';
 import type { WatchSlot } from '../../lib/godai-transfer.ts';
 import { restSlotText } from '../../lib/godai-rest.ts';
 import { signShort, verifyShort } from './cancel-token.ts';
@@ -107,13 +107,43 @@ export async function saveGodaiClasses(env: Env, person: Person, raw: unknown[])
     const s = readWatchSlot(r);
     if (!s) continue;
     const key = `${dowOf(s.date)}:${s.course}`;
-    // コーチ名は、届いていればそれを、無ければ前に覚えた名前を残す
-    const coach = s.coach || map.get(key)?.coach;
+    // クラスには普段のコーチを覚える(届いていればそれを、無ければ前に覚えた名前を残す)。その日のコーチは saveDateCoaches
+    const coach = coachRegular(prop(r, 'coach')) || map.get(key)?.coach;
     map.set(key, { dow: dowOf(s.date), start: s.start, name: s.name, course: s.course, ...(coach ? { coach } : {}) });
   }
   const next = [...map.values()].toSorted((a, b) => a.dow - b.dow || a.start.localeCompare(b.start) || a.course.localeCompare(b.course));
   if (JSON.stringify(next) === JSON.stringify(before.toSorted((a, b) => a.dow - b.dow || a.start.localeCompare(b.start) || a.course.localeCompare(b.course)))) return;
   await kvOf(env).put(classKvKey(person), JSON.stringify(next));
+}
+
+// ---- その日のコーチ(godai_coach_A: { "YYYY-MM-DD:コース番号": 名前 })。代講の日は代わりのコーチ ----
+const coachKvKey = (person: Person): string => `godai_coach_${person}`;
+export async function loadDateCoaches(env: Env, person: Person): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const text = await kvOf(env).get(coachKvKey(person));
+  if (!text) return out;
+  let v: unknown;
+  try {
+    v = parseJson(text);
+  } catch {
+    return out;
+  }
+  if (!isRecord(v)) return out;
+  for (const [k, name] of Object.entries(v)) if (/^\d{4}-\d{2}-\d{2}:\d{1,8}$/.test(k) && typeof name === 'string' && name) out.set(k, name.slice(0, 20));
+  return out;
+}
+// Pi が届けた空き枠から、その日のコーチを覚える。過ぎた日は捨てる。変わったときだけ書く
+export async function saveDateCoaches(env: Env, person: Person, raw: unknown[], now: number): Promise<void> {
+  const before = await loadDateCoaches(env, person);
+  const today = jstTodayIso(new Date(now));
+  const next = new Map([...before].filter(([k]) => k.slice(0, 10) >= today));
+  for (const r of raw) {
+    const s = readWatchSlot(r);
+    if (s?.coach && s.date >= today) next.set(watchKey(s), s.coach);
+  }
+  const dump = (m: Map<string, string>): string => JSON.stringify(Object.fromEntries([...m].toSorted(([a], [b]) => a.localeCompare(b))));
+  if (dump(next) === dump(before)) return;
+  await kvOf(env).put(coachKvKey(person), dump(next));
 }
 
 // ---- ボタンの data ----
@@ -213,7 +243,9 @@ export async function buildTransferListReply(env: Env, { now = Date.now(), note 
 async function buildPickReply(env: Env, date: string, now: number): Promise<Reply> {
   const day = restSlotText({ date, start: '', name: '' }).trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { text: '日付を読めなかったッポ… 「ふりかえ」からやり直してほしいクル' };
-  const [classes, watching, lessons] = await Promise.all([loadGodaiClasses(env, TRANSFER_PERSON), loadWatch(env, TRANSFER_PERSON, now), loadGodaiLessons(env, TRANSFER_PERSON).catch(() => null)]);
+  const [classes, watching, lessons, coaches] = await Promise.all([loadGodaiClasses(env, TRANSFER_PERSON), loadWatch(env, TRANSFER_PERSON, now), loadGodaiLessons(env, TRANSFER_PERSON).catch(() => null), loadDateCoaches(env, TRANSFER_PERSON)]);
+  // その日のコーチ(代講なら代わりの人)→ 分からなければ普段のコーチ → それも無ければコース名
+  const label = (c: GodaiClass): string => coaches.get(`${date}:${c.course}`) || c.coach || c.name;
   const mine = new Set((lessons?.lessons ?? []).filter((l) => l.date === date && l.mark !== '△' && l.mark !== '特' && l.mark !== '□').map((l) => l.course));
   const dow = dowOf(date);
   const known = classes.filter((c) => c.dow === dow && !mine.has(c.course));
@@ -226,13 +258,13 @@ async function buildPickReply(env: Env, date: string, now: number): Promise<Repl
     if (i > 0) body.push({ type: 'separator', color: COLOR_LINE, margin: 'md' });
     const already = watching.some((s) => watchKey(s) === watchKey({ date, course: c.course }));
     const data = await sign(env, 'a', date, c.course, now);
-    body.push(row(c.start, c.coach || c.name, already ? pill('見張り中', '#F3F4F6', COLOR_MUTED) : pill('見張る', COLOR_PILL_BG, COLOR_PILL_FG), { type: 'postback', label: '見張る', data, displayText: `${day} ${c.start} を見張る` }, i === 0));
+    body.push(row(c.start, label(c), already ? pill('見張り中', '#F3F4F6', COLOR_MUTED) : pill('見張る', COLOR_PILL_BG, COLOR_PILL_FG), { type: 'postback', label: '見張る', data, displayText: `${day} ${c.start} を見張る` }, i === 0));
   }
   if (paid) {
     body.push({ type: 'box', layout: 'vertical', margin: 'lg', backgroundColor: '#FFF7E6', cornerRadius: 'md', paddingAll: '10px', contents: [text(`⚠ 前日・当日の枠だッポ。振替したあとに取り消すと ${CANCEL_FEE_YEN} 円かかるッポ`, { size: 'sm', color: '#8A4B00', wrap: true })] });
   }
   body.push(text('見張るクラスをタップするッポ。いま空いていれば、10 分以内に振替するッポ', { size: 'xs', color: COLOR_MUTED, margin: 'xl', wrap: true }));
-  return { flex: bubble('🔁 見張る枠を選ぶ', body, `${day} のクラス: ${rows.map((c) => `${c.start} ${c.coach || c.name}`).join(' / ')}`), text: rows.map((c) => `${c.start} ${c.coach || c.name}`).join('\n') };
+  return { flex: bubble('🔁 見張る枠を選ぶ', body, `${day} のクラス: ${rows.map((c) => `${c.start} ${label(c)}`).join(' / ')}`), text: rows.map((c) => `${c.start} ${label(c)}`).join('\n') };
 }
 
 // ---- ボタン(postback)への返信 ----
@@ -257,7 +289,8 @@ export async function handleTransferPostback(env: Env, data: string, params: unk
   // 追加: コース名と開始時刻は、手元のクラスの一覧から(data には入れていない)
   const cls = (await loadGodaiClasses(env, TRANSFER_PERSON)).find((c) => c.course === token.course && c.dow === dowOf(token.date));
   if (!cls || watchClosed({ date: token.date, start: cls.start }, now)) return { text: 'その枠は見張れないッポ…(見張るのは開始の 1 時間前までだッポ)「ふりかえ」からやり直してほしいクル' };
-  const slot: WatchSlot = { date: token.date, start: cls.start, name: cls.name, course: cls.course, ...(cls.coach ? { coach: cls.coach } : {}) };
+  const coach = (await loadDateCoaches(env, TRANSFER_PERSON)).get(key) || cls.coach;
+  const slot: WatchSlot = { date: token.date, start: cls.start, name: cls.name, course: cls.course, ...(coach ? { coach } : {}) };
   const result = await addWatch(env, TRANSFER_PERSON, slot, now);
   console.log(`[transfer] 追加: ${key} (${result})`);
   const note = result === 'added' ? `${watchSlotText(slot)} を見張るッポ` : result === 'exists' ? 'その枠はもう見張っているッポ' : `見張れるのは ${WATCH_MAX} 枠までだッポ。どれか解除してほしいクル`;

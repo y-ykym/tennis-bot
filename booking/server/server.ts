@@ -406,13 +406,18 @@ const GODAI_PASS = process.env.GODAI_PASS_A || '';
 const GODAI_CRED = { user: GODAI_USER, password: GODAI_PASS };
 const GODAI_OPTS = { baseUrl: process.env.GODAI_BASE_URL || undefined, log: (m: string) => log(`[godai] ${m}`) };
 const godaiHold: GodaiHold = {}; // 空き状況を読むためのログインの持ち回し
-const godaiCoaches = new Map<string, string>(); // クラス(曜日:コース番号)→ コーチ名。起動のあいだ覚えておく
+const godaiCoaches = new Map<string, string>(); // 枠(日付:コース番号)→ コーチ欄の文字。1 日 1 回取り直す
+let godaiCoachDay = '';
 let godaiSync: ReturnType<typeof createGodaiSync> | null = null;
 if (GODAI_USER && GODAI_PASS && WORKER_URL && SECRET && process.env.GODAI_SYNC !== '0') {
   godaiSync = createGodaiSync({
     fetchLessons: () => fetchGodaiLessons({ user: GODAI_USER, password: GODAI_PASS }, { baseUrl: process.env.GODAI_BASE_URL || undefined, withCoach: true, log: (m) => log(`[godai] ${m}`) }),
     // 受講予定と一緒に空き枠も届ける(LINE の「ふりかえ」で選べるクラスの一覧を Worker が貯める)。空きが取れなくても受講予定は届ける
     send: async (lessons) => {
+      // コーチ名は 1 日 1 回取り直す(代講のコーチが後から決まることがある)
+      const day = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+      if (day !== godaiCoachDay) godaiCoaches.clear();
+      godaiCoachDay = day;
       const vacancies = await fetchGodaiVacancies(GODAI_CRED, { ...GODAI_OPTS, hold: godaiHold, coachCache: godaiCoaches }).catch((e: unknown) => {
         log(`[godai] 空き状況を取れませんでした(受講予定だけ届けます): ${errorMessage(e)}`);
         return undefined;

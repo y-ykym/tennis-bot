@@ -149,6 +149,7 @@ function parseDispTypes(html: string): Map<string, string> {
   return out;
 }
 const MAX_COACH_LOOKUPS = 12;
+const MAX_VACANCY_COACH_LOOKUPS = 20; // 空き枠のコーチ名を 1 回の取得で調べる上限(残りは次の回)
 
 const JST_MS = 9 * 60 * 60 * 1000;
 // 今月から n か月ぶんの "YYYYMM"(JST)
@@ -520,15 +521,15 @@ export async function fetchGodaiVacancies(
     }
   }
   out = out.toSorted((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
-  // コーチ名(LINE の「ふりかえ」のカード用)。クラス(曜日 + コース番号)ごとに 1 回だけ空き状況内容(J070)を開き、coachCache に覚える。
-  // 2 回目からは通信しない(代講でその日だけ違っても、クラスの目印としては普段のコーチで足りる)
+  // コーチ名(LINE の「ふりかえ」のカード用)。枠(日付 + コース番号)ごとに 1 回だけ空き状況内容(J070)を開き、coachCache に覚える。
+  // 日付ごとに見るのは、代講の日に代わりのコーチの名前を出すため(欄は「普段 → 代わり」。そのまま届け、読み分けは受け取る側)
   const cache = opts.coachCache;
   const f = hold.f;
   if (cache && f) {
     let lookups = 0;
     for (const v of out) {
-      const key = `${new Date(`${v.date}T00:00:00Z`).getUTCDay()}:${v.course}`;
-      if (!cache.has(key) && lookups < MAX_COACH_LOOKUPS) {
+      const key = `${v.date}:${v.course}`;
+      if (!cache.has(key) && lookups < MAX_VACANCY_COACH_LOOKUPS) {
         lookups += 1;
         try {
           const query = new URLSearchParams({ intBumon: f.bumon, strGetudo: v.getudo, strDate: v.date.replaceAll('-', ''), strCourse: v.course, checkCD: f.checkCd });

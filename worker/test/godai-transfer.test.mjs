@@ -1,12 +1,12 @@
 // GODAI の「空いたら振替」(LINE の「ふりかえ」)。KV は偽物
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTransferListReply, handleTransferPostback, saveGodaiClasses, loadGodaiClasses, loadWatch, addWatch, dropWatch, MSG_TRANSFER_EXPIRED, MSG_TRANSFER_UNAVAILABLE } from '../src/godai-transfer.ts';
+import { buildTransferListReply, handleTransferPostback, saveDateCoaches, loadDateCoaches, saveGodaiClasses, loadGodaiClasses, loadWatch, addWatch, dropWatch, MSG_TRANSFER_EXPIRED, MSG_TRANSFER_UNAVAILABLE } from '../src/godai-transfer.ts';
 import { saveGodaiLessons } from '../src/godai-rest.ts';
 import { buildPostbackReply } from '../src/index.ts';
 import { handleAuto } from '../src/auto.ts';
 import { signRequest } from '../../lib/auto-client.ts';
-import { watchClosed, cancelPaid, transferResultText } from '../../lib/godai-transfer.ts';
+import { watchClosed, cancelPaid, coachShown, transferResultText } from '../../lib/godai-transfer.ts';
 
 const NOW = Date.parse('2026-12-11T12:00:00+09:00');
 const SECRET = 'test-signing-secret';
@@ -122,18 +122,26 @@ test('godai-transfer: Pi 向けの受け口(見張りの一覧・外す・受講
   assert.deepEqual(await (await call('GET', '/auto/godai-watch')).json(), { watch: [] });
 });
 
-test('godai-transfer: コーチ名が届いているクラスは、コース名の代わりにコーチ名を出す(届かなくなっても覚えた名前は残す)', async () => {
+test('godai-transfer: コーチ名を出す。代講の日は代わりのコーチ、その日の名前が分からなければ普段のコーチ、それも無ければコース名', async () => {
+  assert.deepEqual(['山田 太郎', '山田 太郎 → 鈴木 一郎', '山田 太郎 → -', ' - ', 5].map(coachShown), ['山田 太郎', '鈴木 一郎', '山田 太郎', '', '']);
   const env = makeEnv();
-  await saveGodaiClasses(env, 'A', [{ ...VACANCIES[1], coach: '山田 太郎' }, VACANCIES[0]]);
+  // 12/25 は代講(鈴木)。12/18 の金N1C は代わりが未定
+  const sent = [{ ...VACANCIES[1], coach: '山田 太郎 → 鈴木 一郎' }, { ...VACANCIES[0], coach: '佐藤 花子 → -' }];
+  await saveGodaiClasses(env, 'A', sent);
+  await saveDateCoaches(env, 'A', sent, NOW);
   await saveGodaiClasses(env, 'A', [VACANCIES[1]]);
-  assert.equal((await loadGodaiClasses(env, 'A')).find((c) => c.course === '5345').coach, '山田 太郎');
+  assert.equal((await loadGodaiClasses(env, 'A')).find((c) => c.course === '5345').coach, '山田 太郎', 'クラスには普段のコーチ。届かなくなっても残す');
   const pick = picker((await buildTransferListReply(env, { now: NOW })).flex).data;
-  const classes = await handleTransferPostback(env, pick, { date: '2026-12-25' }, { now: NOW });
-  assert.equal(classes.text, '19:00 金N1C\n20:25 山田 太郎');
-  const rows = boxes(classes.flex);
-  assert.deepEqual(rows[1].contents[0].contents.map((c) => c.text), ['20:25', '山田 太郎']);
+  const at = (date) => handleTransferPostback(env, pick, { date }, { now: NOW });
+  assert.equal((await at('2026-12-25')).text, '19:00 佐藤 花子\n20:25 鈴木 一郎', '12/25 は代わりのコーチ');
+  assert.equal((await at('2026-12-18')).text, '19:00 佐藤 花子\n20:25 山田 太郎', '代わりが未定の日・名前の無い日は普段のコーチ');
+  const rows = boxes((await at('2026-12-25')).flex);
+  assert.deepEqual(rows[1].contents[0].contents.map((c) => c.text), ['20:25', '鈴木 一郎']);
   const added = await handleTransferPostback(env, rows[1].action.data, null, { now: NOW });
-  assert.match(added.text, /^12\/25\(金\) 20:25 山田 太郎 を見張るッポ/);
-  assert.deepEqual(boxes(added.flex)[0].contents[0].contents.map((c) => c.text), ['12/25(金) 20:25', '山田 太郎']);
-  assert.match(transferResultText('done', (await loadWatch(env, 'A', NOW))[0]), /12\/25\(金\) 20:25 山田 太郎/);
+  assert.match(added.text, /^12\/25\(金\) 20:25 鈴木 一郎 を見張るッポ/);
+  assert.deepEqual(boxes(added.flex)[0].contents[0].contents.map((c) => c.text), ['12/25(金) 20:25', '鈴木 一郎']);
+  assert.match(transferResultText('done', (await loadWatch(env, 'A', NOW))[0]), /12\/25\(金\) 20:25 鈴木 一郎/);
+  // 過ぎた日の名前は捨てる
+  await saveDateCoaches(env, 'A', [], Date.parse('2026-12-20T12:00:00+09:00'));
+  assert.deepEqual([...(await loadDateCoaches(env, 'A')).keys()], ['2026-12-25:5345']);
 });
