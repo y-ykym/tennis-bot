@@ -11,7 +11,7 @@
 // Worker も読むので、Node 専用の機能は使わない・何も import しない。
 // ============================================================
 
-// 合言葉。台帳(lib/quick-reply.ts の COMMANDS = へるぷカードの行)には載せない(既存のカード・ボタン列を変えないため)
+// 合言葉。台帳(lib/quick-reply.ts の COMMANDS = へるぷカードの行)には載せない(へるぷカードを変えないため)。ボタン列には 2026-12-11 に足した(lib/quick-reply.ts の SCHOOL_BUTTONS)
 export const REST_COMMAND_TEXT = 'おやすみ';
 export const REST_PREFIX = 'g|';
 // お休みの連絡は開始 30 分前まで(GODAI の決まり)。余裕を見て 35 分前で締める(Pi の登録に数秒かかるため)

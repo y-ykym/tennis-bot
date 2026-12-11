@@ -53,7 +53,16 @@ function commandByKey(key: string): Command {
 
 // クイックリプライのボタン一覧。並びはよく使う順(2026-11-06 本人決定)。へるぷカードの行の順とは別
 const QUICK_REPLY_ORDER = ['reservations', 'card', 'contacts', 'events', 'auto', 'help'];
-const QUICK_REPLY_BUTTONS: QuickReplyButton[] = QUICK_REPLY_ORDER.map((k) => ({ label: commandByKey(k).label, text: commandByKey(k).text }));
+// テニススクール(GODAI)の合言葉のボタン(2026-12-11 本人依頼で追加)。へるぷカードの行(COMMANDS)には載せず、ボタンだけ足す。
+// 合言葉の文字は lib/godai-rest.ts の REST_COMMAND_TEXT・lib/godai-transfer.ts の TRANSFER_COMMAND_TEXT と同じ(このファイルは何も import しないので、
+// 文字をここにも書く。食い違いは worker/test/commands.test.mjs が見る)。絵文字はそれぞれのカードの帯と同じ
+const SCHOOL_BUTTONS: QuickReplyButton[] = [
+  { label: '🛌 スクールお休み', text: 'おやすみ' },
+  { label: '🔁 スクール振替', text: 'ふりかえ' },
+];
+// 並び: コートの合言葉 → スクール → 使い方(へるぷは最後のまま)
+const COURT_BUTTONS: QuickReplyButton[] = QUICK_REPLY_ORDER.map((k) => ({ label: commandByKey(k).label, text: commandByKey(k).text }));
+const QUICK_REPLY_BUTTONS: QuickReplyButton[] = [...COURT_BUTTONS.slice(0, -1), ...SCHOOL_BUTTONS, ...COURT_BUTTONS.slice(-1)];
 
 function buildQuickReply(buttons: QuickReplyButton[] = QUICK_REPLY_BUTTONS): messagingApi.QuickReply {
   return { items: buttons.map((b) => ({ type: 'action', action: { type: 'message', label: b.label, text: b.text } })) };

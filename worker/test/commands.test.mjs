@@ -9,6 +9,8 @@ import { replyMessages, pushMessages } from '../src/line.ts';
 import { helpRows } from '../src/help.ts';
 
 import * as libQuickReply from '../../lib/quick-reply.ts';
+import { REST_COMMAND_TEXT } from '../../lib/godai-rest.ts';
+import { TRANSFER_COMMAND_TEXT } from '../../lib/godai-transfer.ts';
 
 test('台帳: 合言葉・ボタン表示が重複せず、label は 20 文字以内', () => {
   const all = COMMANDS.flatMap((c) => [c.text, c.label]);
@@ -20,14 +22,19 @@ test('台帳: 合言葉・ボタン表示が重複せず、label は 20 文字�
 });
 
 test('ボタンが送る文字はひらがなの合言葉そのもの。並びはよく使う順(2026-11-06 本人決定)', () => {
-  assert.deepEqual(QUICK_REPLY_BUTTONS.map((b) => b.text), ['よやく', 'うけつけ', 'きゃんせる', 'いべんと', 'せってい', 'へるぷ']);
+  assert.deepEqual(QUICK_REPLY_BUTTONS.map((b) => b.text), ['よやく', 'うけつけ', 'きゃんせる', 'いべんと', 'せってい', 'おやすみ', 'ふりかえ', 'へるぷ']);
+  // スクールの 2 つは、Worker が反応する合言葉そのもの(2026-12-11 追加)。ボタンは 13 個まで・label は 20 文字まで・重複なし
+  assert.deepEqual(QUICK_REPLY_BUTTONS.slice(5, 7).map((b) => b.text), [REST_COMMAND_TEXT, TRANSFER_COMMAND_TEXT]);
+  assert.ok(QUICK_REPLY_BUTTONS.length <= 13);
+  for (const b of QUICK_REPLY_BUTTONS) assert.ok([...b.label].length <= 20, b.label);
+  assert.equal(new Set(QUICK_REPLY_BUTTONS.flatMap((b) => [b.label, b.text])).size, QUICK_REPLY_BUTTONS.length * 2);
 });
 
 test('withQuickReply: 最後のメッセージにだけ付け、元を変えない。空配列・付与済みはそのまま', () => {
   const msgs = [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }];
   const out = withQuickReply(msgs);
   assert.equal(out[0].quickReply, undefined);
-  assert.equal(out[1].quickReply.items.length, 6);
+  assert.equal(out[1].quickReply.items.length, 8);
   assert.deepEqual(out[1].quickReply.items[0], { type: 'action', action: { type: 'message', label: '📅 予約の一覧', text: 'よやく' } });
   assert.equal(msgs[1].quickReply, undefined); // 元は変えない
   assert.deepEqual(withQuickReply([]), []);
@@ -58,6 +65,8 @@ test('台帳とボタン一覧の中身は、まとめる前と同じ', () => {
     { label: '📞 電話番号', text: 'きゃんせる' },
     { label: '🔎 イベント', text: 'いべんと' },
     { label: '⚙️ 設定', text: 'せってい' },
+    { label: '🛌 スクールお休み', text: 'おやすみ' },
+    { label: '🔁 スクール振替', text: 'ふりかえ' },
     { label: '📖 使い方', text: 'へるぷ' },
   ]);
   assert.deepEqual(
@@ -76,7 +85,7 @@ test('replyMessages / pushMessages: 送る本文の最後のメッセージに�
   } finally {
     globalThis.fetch = realFetch;
   }
-  assert.equal(bodies[0].messages[0].quickReply.items.length, 6);
+  assert.equal(bodies[0].messages[0].quickReply.items.length, 8);
   assert.equal(bodies[1].messages[0].quickReply, undefined);
-  assert.equal(bodies[1].messages[1].quickReply.items.length, 6);
+  assert.equal(bodies[1].messages[1].quickReply.items.length, 8);
 });

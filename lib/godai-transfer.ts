@@ -13,7 +13,7 @@
 // ============================================================
 import { restSlotText } from './godai-rest.ts';
 
-// 合言葉。台帳(lib/quick-reply.ts の COMMANDS)には載せない(既存のカード・ボタン列を変えないため)
+// 合言葉。台帳(lib/quick-reply.ts の COMMANDS)には載せない(へるぷカードを変えないため)。ボタン列には 2026-12-11 に足した(lib/quick-reply.ts の SCHOOL_BUTTONS)
 export const TRANSFER_COMMAND_TEXT = 'ふりかえ';
 export const WATCH_PREFIX = 'h|';
 export const WATCH_MAX = 10;

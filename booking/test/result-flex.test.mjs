@@ -80,10 +80,10 @@ test('pushResult: 送る本文の最後のメッセージにクイックリプ�
   } finally {
     globalThis.fetch = realFetch;
   }
-  assert.equal(bodies[0].messages[0].quickReply.items.length, 6);
+  assert.equal(bodies[0].messages[0].quickReply.items.length, 8);
   assert.equal(bodies[0].messages[0].quickReply.items[0].action.text, 'よやく');
   assert.equal(bodies[1].messages[0].quickReply, undefined);
-  assert.equal(bodies[1].messages[1].quickReply.items.length, 6);
+  assert.equal(bodies[1].messages[1].quickReply.items.length, 8);
 });
 
 test('結果カード・確認依頼カードの形(2026-11-10): 帯の色・表の太字・失敗の理由は赤', () => {
