@@ -81,6 +81,7 @@ export async function loadGodaiLessons(env: Env, person: Person): Promise<Stored
 const COLOR_HEADER_BG = '#1F2A44';
 const COLOR_CONFIRM_BG = '#9A3412';
 const COLOR_TEXT = '#111827';
+const COLOR_SUB = '#4B5563';
 const COLOR_MUTED = '#6B7280';
 const COLOR_LINE = '#E5E7EB';
 const COLOR_PILL_BG = '#E8EDF5';
@@ -119,8 +120,9 @@ function listRow({ lesson, data, note }: ListRow, first: boolean): FlexBox {
         layout: 'vertical',
         flex: 1,
         contents: [
-          text(date, { size: 'md', weight: 'bold', color: can ? COLOR_TEXT : COLOR_MUTED }),
-          text(`${time} ${name.join(' ')}${lesson.coach ? `・${lesson.coach}コーチ` : ''}`, { size: 'xs', color: COLOR_MUTED, margin: 'xs', wrap: true }),
+          // 1 行目に日時、2 行目にコース名とコーチ名(名前だけ。「コーチ」は付けない = 本人指定。2026-12-11: 時刻も 2 行目に置いたら「コー / チ」と折り返した。入りきらなければ字を縮める)
+          text(`${date} ${time}`, { size: 'md', weight: 'bold', color: can ? COLOR_TEXT : COLOR_MUTED, adjustMode: 'shrink-to-fit' }),
+          text(`${name.join(' ')}${lesson.coach ? `・${lesson.coach}` : ''}`, { size: 'sm', color: can ? COLOR_SUB : COLOR_MUTED, margin: 'xs', adjustMode: 'shrink-to-fit' }),
         ],
       },
       can

@@ -102,8 +102,8 @@ test('godai-rest: コーチ名が届いていれば、一覧の行と確認カ�
   assert.equal((await loadGodaiLessons(env, 'A')).lessons[2].coach, '山田 太郎');
   assert.equal('coach' in (await loadGodaiLessons(env, 'A')).lessons[3], false);
   const rows = rowsOf((await buildRestListReply(env, { now: NOW })).flex);
-  assert.equal(rows[1].contents[0].contents[1].text, '20:25 水N2C・山田 太郎コーチ');
-  assert.equal(rows[2].contents[0].contents[1].text, '20:25 木N2C');
+  assert.deepEqual(rows[1].contents[0].contents.map((c) => c.text), ['12/16(水) 20:25', '水N2C・山田 太郎']);
+  assert.equal(rows[2].contents[0].contents[1].text, '木N2C');
   const confirm = await handleRestPostback(env, rows[1].action.data, { now: NOW, relay: async () => ({ status: 'offline' }) });
   assert.match(JSON.stringify(confirm.flex.contents.body), /"コーチ".*"山田 太郎"/);
   assert.doesNotMatch(rows[1].action.data, /山田/);
