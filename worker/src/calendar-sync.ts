@@ -17,9 +17,12 @@
 //   - 今日(JST)以降だけ。過去の予定は触らない
 //   - タイトル「🎾 公園名」「🐻 イベント名」。場所欄は公園名・会場名。説明欄に予約番号・コート種類 / 主催者・URL
 //   - 色は黄色(colorId '5' = Google の「バナナ」。本人決定 2026-10-08)。色が違う予定は次の同期で直す
-//   - 予定の目印: extendedProperties.private { tennisBot: '1', tennisBotKey: 'site:<予約番号>' | 'tb:<イベントID>' }。
+//   - 予定の目印: extendedProperties.private { tennisBot: '1', tennisBotKey: 'site:<予約番号>' | 'tb:<イベントID>' | 'godai:<YYYYMMDD>:<コース番号>' }。
 //     目印の無い予定(手で作ったもの)には触らない
 //   - 取得に失敗した元(都 / テニスベア)の予定は、その回は削除しない(誤削除よけ)。追加・更新はする
+//   - テニススクール(GODAI)の受講予定(2026-12-11 追加。lib/godai.ts): fetchGodai が渡されたときだけ取りに行く(Cron は 3 時間おき・手動の同期)。
+//     受講する予定のコマだけ載せる(お休みにしたコマは次の同期で消える)。タイトル「🎾 GODAI コース名」・目印 'godai:<日付>:<コース番号>'。
+//     取りに行かなかった回・取れなかった回は godai: の予定に触らない
 //   - 1 回の同期で直すのは合計 MAX_CALENDAR_CHANGES 件まで(外部通信 50 回/リクエストの枠)。残りは次回
 //   - 認証・権限のエラーが ALERT_AFTER_MS 続いたら LINE に ⚠️ を 1 回だけ(KV calendar_sync_state。書き込みは失敗の始まりと終わりだけ)
 //   - CALENDAR_SYNC(wrangler.toml [vars]): "on" = 同期する / "dry" = やることをログに出すだけでカレンダーに触らない(初回の確認用。
@@ -77,10 +80,26 @@ export interface TbFetchResult {
   error?: unknown;
 }
 
-// 元ごとに「消してよいか」(取得に失敗した元は false)
+// テニススクール(GODAI)の受講予定のうち、予定を組むのに使う項目(lib/godai.ts の GodaiLesson をそのまま渡せる)
+export interface GodaiSource {
+  date?: string | null | undefined;
+  start?: string | null | undefined;
+  name?: string | null | undefined;
+  course?: string | null | undefined;
+  attending?: boolean | null | undefined;
+}
+// 1 人ぶんの取得結果(index.ts の fetchAllGodai の戻り値の 1 件)。失敗なら error
+export interface GodaiFetchResult {
+  slot: string;
+  lessons?: (GodaiSource | null | undefined)[] | null | undefined;
+  error?: unknown;
+}
+
+// 元ごとに「消してよいか」(取得に失敗した元は false。godai は取りに行かなかった回も false)
 export interface AllowDelete {
   site: boolean;
   tb: boolean;
+  godai?: boolean | undefined;
 }
 
 // 差分(diffEvents の戻り値)。id・key はカレンダーにある予定から取ったまま(文字列とは限らないので、使うときに文字にする)
@@ -134,6 +153,7 @@ function isSyncState(v: unknown): v is SyncState {
 export interface SyncOptions {
   fetchResults?: ((slots: Person[]) => Promise<SiteFetchResult[]>) | undefined;
   fetchTb?: ((slots: Person[]) => Promise<TbFetchResult[]>) | undefined;
+  fetchGodai?: ((slots: Person[]) => Promise<GodaiFetchResult[]>) | undefined; // 無ければ GODAI には取りに行かない(godai: の予定はそのまま)
   now?: number | undefined;
   push?: PushFn<string> | undefined;
   gcal?: GcalClient | undefined;
@@ -148,6 +168,10 @@ const PEOPLE: Person[] = ['A', 'B'];
 export const MAX_CALENDAR_CHANGES = 20;
 // 終了時刻が取れないときの長さ(都のコートは 2 時間単位)
 export const DEFAULT_DURATION_MIN = 120;
+// GODAI のレッスンの長さ(受講カレンダーには開始時刻しか無い。受講内容の画面は 20:25-21:45 = 80 分)
+export const GODAI_LESSON_MIN = 80;
+export const GODAI_LOCATION = 'GODAI亀戸';
+export const GODAI_DESCRIPTION = 'テニススクール(GODAI亀戸)\n自動登録: テニス予約ボット(GODAI のマイページの受講予定を映しています。お休み・振替にすると次の同期で変わります)';
 // 一覧を取る範囲(今日 0:00 JST からこの日数先まで。都の予約は最長 1 か月強、テニスベアは数か月先もありうる)
 export const LOOKAHEAD_DAYS = 180;
 export const KV_SYNC_STATE = 'calendar_sync_state';
@@ -183,7 +207,11 @@ export function configuredCalendars(env: Env): { slot: Person; calendarId: strin
 
 export const siteKey = (id: string): string => `site:${id}`;
 export const tbKey = (id: string): string => `tb:${id}`;
-const sourceOfKey = (key: unknown): 'tb' | 'site' => (str(key || '').startsWith('tb:') ? 'tb' : 'site');
+export const godaiKey = (dateIso: string, course: string): string => `godai:${dateIso.replaceAll('-', '')}:${course}`;
+const sourceOfKey = (key: unknown): 'tb' | 'site' | 'godai' => {
+  const k = str(key || '');
+  return k.startsWith('tb:') ? 'tb' : k.startsWith('godai:') ? 'godai' : 'site';
+};
 
 function endMsOf(startMs: number, dateIso: string, end: string | null | undefined): number {
   const hhmm = end || '';
@@ -244,6 +272,30 @@ export function wantedFromTennisbear(events: (TbSource | null | undefined)[] | n
   return out;
 }
 
+// GODAI の受講予定 → 望む予定。受講するコマ(attending)だけ。お休みにしたコマ・過去のコマは入れない
+export function wantedFromGodai(lessons: (GodaiSource | null | undefined)[] | null | undefined = [], { now = Date.now() }: { now?: number | undefined } = {}): WantedEvent[] {
+  const today = jstTodayIso(now);
+  const out: WantedEvent[] = [];
+  for (const l of lessons || []) {
+    const date = l?.date || '';
+    const start = l?.start || '';
+    if (!l?.course || !l.attending || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(start)) continue;
+    if (date < today) continue;
+    const startMs = jstMs(date, start);
+    if (!Number.isFinite(startMs)) continue;
+    const name = String(l.name || '').trim();
+    out.push({
+      key: godaiKey(date, l.course),
+      summary: name ? `🎾 GODAI ${name}` : '🎾 GODAI',
+      location: GODAI_LOCATION,
+      description: GODAI_DESCRIPTION,
+      startMs,
+      endMs: startMs + GODAI_LESSON_MIN * 60 * 1000,
+    });
+  }
+  return out;
+}
+
 // Google に渡す予定の本体
 export function eventBody(w: WantedEvent) {
   return {
@@ -269,7 +321,7 @@ const sameEvent = (w: WantedEvent, e: unknown): boolean =>
 
 // 望む予定とカレンダーにある予定の差分。allowDelete: 元ごとに「消してよいか」(取得に失敗した元は false)
 //   戻り値 { inserts: [w], updates: [{ id, w }], deletes: [{ id, key }] }。同じ目印が 2 件以上あれば 1 件を残して他は削除に回す
-export function diffEvents(wanted: WantedEvent[], existing: unknown[] | null | undefined, { allowDelete = { site: true, tb: true } }: { allowDelete?: AllowDelete | undefined } = {}): EventDiff {
+export function diffEvents(wanted: WantedEvent[], existing: unknown[] | null | undefined, { allowDelete = { site: true, tb: true, godai: true } }: { allowDelete?: AllowDelete | undefined } = {}): EventDiff {
   const byKey = new Map<unknown, unknown>();
   const deletes: EventDiff['deletes'] = [];
   for (const e of existing || []) {
@@ -370,7 +422,7 @@ export async function trackAuthFailure(env: Env, failing: boolean, { now = Date.
 // 同期の本体。fetchResults(slots) / fetchTb(slots) は index.ts が渡す(Cron と /auto/calendar-sync で待ち時間が違うため)
 export async function runCalendarSync(
   env: Env,
-  { fetchResults, fetchTb, now = Date.now(), push = pushText, gcal, persons = null, dryRun = false, reason = 'cron', maxChanges = MAX_CALENDAR_CHANGES }: SyncOptions = {}
+  { fetchResults, fetchTb, fetchGodai, now = Date.now(), push = pushText, gcal, persons = null, dryRun = false, reason = 'cron', maxChanges = MAX_CALENDAR_CHANGES }: SyncOptions = {}
 ): Promise<SyncSkipped | SyncOutcome> {
   if (!calendarSyncEnabled(env)) return { skipped: 'disabled' };
   const cals = configuredCalendars(env).filter((c) => !persons || persons.includes(c.slot));
@@ -378,7 +430,7 @@ export async function runCalendarSync(
   if (calendarSyncMode(env) === 'dry') dryRun = true;
   const slots = cals.map((c) => c.slot);
   const started = Date.now();
-  const [results, tb] = await Promise.all([
+  const [results, tb, godai] = await Promise.all([
     typeof fetchResults === 'function'
       ? fetchResults(slots).catch((e: unknown) => {
           console.error(`[gcal] 都の予約の取得に失敗: ${errorMessage(e)}`);
@@ -391,6 +443,13 @@ export async function runCalendarSync(
           return null;
         })
       : Promise.resolve([]),
+    // GODAI は渡されたときだけ。渡されなかった回は undefined(取りに行っていない)、落ちた回は null
+    typeof fetchGodai === 'function'
+      ? fetchGodai(slots).catch((e: unknown) => {
+          console.error(`[gcal] GODAI の受講予定の取得に失敗: ${errorMessage(e)}`);
+          return null;
+        })
+      : Promise.resolve(undefined),
   ]);
   const client = gcal || createGcalClient(env, { log: (m) => console.log(`[gcal] ${m}`) });
   const out: SyncOutcome = { reason, dryRun, authFailed: false };
@@ -401,23 +460,28 @@ export async function runCalendarSync(
     //     テニスベアの登録が無い人(配列にいない)は「予定 0 件」として扱い、残っている tb: の予定は消してよい
     const siteOk = !!site && !site.error;
     const tbOk = Array.isArray(tb) && (!t || !t.error);
+    // GODAI: その人の結果があり error でなければ「取れた」。登録が無い人(配列にいない)・取りに行かなかった回は godai: の予定に触らない
+    const g = Array.isArray(godai) ? godai.find((x) => x.slot === c.slot) : null;
+    const godaiOk = !!g && !g.error;
+    const godaiFailed = godai === null || (!!g && !!g.error);
     const wanted = [
       ...(siteOk ? wantedFromSite(site.reservations, { now }) : []),
       ...(tbOk ? wantedFromTennisbear(t?.events || [], { now }) : []),
+      ...(godaiOk ? wantedFromGodai(g.lessons, { now }) : []),
     ];
     try {
       const stats = await syncPerson(client, {
         slot: c.slot,
         calendarId: c.calendarId,
         wanted,
-        allowDelete: { site: siteOk, tb: tbOk },
+        allowDelete: { site: siteOk, tb: tbOk, godai: godaiOk },
         now,
         maxChanges,
         dryRun,
         log: (m) => console.log(m),
       });
       out[c.slot] = stats;
-      if (!siteOk || !tbOk) stats.noDelete = [!siteOk ? 'site' : '', !tbOk ? 'tb' : ''].filter(Boolean);
+      if (!siteOk || !tbOk || godaiFailed) stats.noDelete = [!siteOk ? 'site' : '', !tbOk ? 'tb' : '', godaiFailed ? 'godai' : ''].filter(Boolean);
     } catch (e) {
       const auth = isGcalAuthError(e);
       if (auth) out.authFailed = true;

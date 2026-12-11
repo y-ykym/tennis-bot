@@ -2,10 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   wantedFromSite, wantedFromTennisbear, eventBody, diffEvents, syncPerson, runCalendarSync, removeCalendarEvent, trackAuthFailure,
+  wantedFromGodai, godaiKey, GODAI_LOCATION,
   calendarSyncEnabled, calendarSyncMode, configuredCalendars, toJstIso, jstMs, siteKey, tbKey, MAX_CALENDAR_CHANGES, KV_SYNC_STATE, ALERT_AFTER_MS, MSG_CALENDAR_ALERT, DESCRIPTION_FOOTER,
 } from '../src/calendar-sync.ts';
 import { GcalError } from '../src/gcal.ts';
 import { handleAuto } from '../src/auto.ts';
+import { fetchAllGodai, configuredGodai, isGodaiSyncHour } from '../src/index.ts';
+import { GodaiAuthError } from '../../lib/godai.ts';
 
 import { signRequest } from '../../lib/auto-client.ts';
 
@@ -299,4 +302,76 @@ test('calendar-sync: POST /auto/calendar-sync は署名付きで、person と dr
   const headers = { ...signRequest(SECRET, { method: 'POST', path: '/auto/calendar-sync', body, ts: NOW }), 'content-type': 'application/json' };
   res = await handleAuto(new Request('https://w.example/auto/calendar-sync', { method: 'POST', headers, body }), env, { waitUntil() {} }, { now: NOW });
   assert.equal(res.status, 501);
+});
+
+// ---- テニススクール(GODAI)の受講予定(2026-12-11) ----
+const GODAI = [
+  { date: '2026-10-14', start: '20:25', name: '水N2C', course: '3345', getudo: '202610', mark: '○', attending: true },
+  { date: '2026-10-15', start: '20:25', name: '木N2C', course: '4345', getudo: '202610', mark: '△', attending: false }, // お休み → 対象外
+  { date: '2026-10-07', start: '20:25', name: '水N2C', course: '3345', getudo: '202610', mark: '○', attending: true }, // 昨日 → 対象外
+  { date: '2026-10-18', start: '09:00', name: '日M2C', course: '7145', getudo: '202610', mark: '●', attending: true }, // 振替で受講
+];
+
+test('calendar-sync: GODAI の受講予定 → 受講するコマだけ(お休み・過去は入れない)。タイトル 🎾 GODAI コース名・80 分・目印 godai:日付:コース番号', () => {
+  const w = wantedFromGodai(GODAI, { now: NOW });
+  assert.deepEqual(w.map((x) => x.key), ['godai:20261014:3345', 'godai:20261018:7145']);
+  assert.equal(godaiKey('2026-10-14', '3345'), 'godai:20261014:3345');
+  assert.equal(w[0].summary, '🎾 GODAI 水N2C');
+  assert.equal(w[0].location, GODAI_LOCATION);
+  assert.equal(w[0].startMs, jstMs('2026-10-14', '20:25'));
+  assert.equal(w[0].endMs, jstMs('2026-10-14', '21:45'));
+  assert.deepEqual(wantedFromGodai(null, { now: NOW }), []);
+  assert.deepEqual(wantedFromGodai([null, { date: 'x', start: '20:25', course: '1', attending: true }, { date: '2026-10-14', start: '20:25', attending: true }], { now: NOW }), [], '形の崩れたコマ・コース番号なしは飛ばす');
+});
+
+test('calendar-sync: GODAI を取りに行かなかった回・取れなかった回は godai: の予定に触らない。取れた回は 追加・削除する(都・テニスベアの予定はそのまま)', async () => {
+  const ev = (key, date = '2026-10-20') => ({ id: `old-${key}`, ...eventBody({ key, summary: '🎾 x', location: '', description: '', startMs: jstMs(date, '09:00'), endMs: jstMs(date, '11:00') }) });
+  const env = { ...ENV, GCAL_CALENDAR_ID_B: '' };
+  const base = { fetchResults: async () => [{ slot: 'A', reservations: [] }], fetchTb: async () => [], now: NOW };
+  const keys = (g) => g.calendars['a@gmail.com'].map((e) => e.extendedProperties.private.tennisBotKey).toSorted();
+
+  // 取りに行かなかった回(fetchGodai なし): godai: は残る。noDelete にも出さない(Pi のやり直しの判定に混ぜない)
+  const g1 = fakeGcal({ 'a@gmail.com': [ev('godai:20261020:3345'), ev('site:gone')] });
+  const o1 = await runCalendarSync(env, { ...base, gcal: g1 });
+  assert.deepEqual(keys(g1), ['godai:20261020:3345']);
+  assert.equal(o1.A.noDelete, undefined);
+
+  // 取れなかった回(その人が error / 全体が落ちた): godai: は残り、noDelete に 'godai'
+  for (const fetchGodai of [async () => [{ slot: 'A', error: new Error('timeout') }], async () => { throw new Error('down'); }]) {
+    const g2 = fakeGcal({ 'a@gmail.com': [ev('godai:20261020:3345')] });
+    const o2 = await runCalendarSync(env, { ...base, gcal: g2, fetchGodai });
+    assert.deepEqual(keys(g2), ['godai:20261020:3345']);
+    assert.deepEqual(o2.A.noDelete, ['godai']);
+  }
+
+  // 取れた回: 受講するコマを追加し、無くなったコマ(お休みにした等)を削除。取りに行く人は同期する人だけ
+  const seen = [];
+  const g3 = fakeGcal({ 'a@gmail.com': [ev('godai:20261020:3345'), ev('godai:20261015:4345')] });
+  const o3 = await runCalendarSync(env, { ...base, gcal: g3, fetchGodai: async (slots) => (seen.push(slots), [{ slot: 'A', lessons: GODAI }]) });
+  assert.deepEqual(seen, [['A']]);
+  assert.deepEqual(keys(g3), ['godai:20261014:3345', 'godai:20261018:7145']);
+  assert.deepEqual([o3.A.inserted, o3.A.deleted, o3.A.noDelete], [2, 2, undefined]);
+
+  // GODAI の登録が無い人(結果の配列にいない)の godai: は触らない
+  const g4 = fakeGcal({ 'a@gmail.com': [ev('godai:20261020:3345')] });
+  await runCalendarSync(env, { ...base, gcal: g4, fetchGodai: async () => [] });
+  assert.deepEqual(keys(g4), ['godai:20261020:3345']);
+});
+
+test('calendar-sync: GODAI の取得 = 登録済みの人だけ。失敗は error に入れて投げない。取りに行くのは JST の 3 時間おき', async () => {
+  assert.deepEqual(configuredGodai({ GODAI_USER_A: '1', GODAI_PASS_A: 'p', GODAI_USER_B: '2' }).map((p) => p.slot), ['A']);
+  assert.deepEqual(await fetchAllGodai({}, { fetchLessons: async () => { throw new Error('呼ばれないはず'); } }), []);
+  const env = { GODAI_USER_A: '1', GODAI_PASS_A: 'p', GODAI_USER_B: '2', GODAI_PASS_B: 'q' };
+  const seen = [];
+  const ok = await fetchAllGodai(env, { slots: ['A'], fetchLessons: async (cred, opts) => (seen.push([cred.user, typeof opts.signal]), GODAI) });
+  assert.deepEqual(ok, [{ slot: 'A', lessons: GODAI }]);
+  assert.deepEqual(seen, [['1', 'object']]);
+  const ng = await fetchAllGodai(env, { fetchLessons: async (cred) => { if (cred.user === '2') throw new GodaiAuthError('ng'); return []; } });
+  assert.deepEqual(ng[0], { slot: 'A', lessons: [] });
+  assert.equal(ng[1].slot, 'B');
+  assert.equal(ng[1].error instanceof GodaiAuthError, true);
+  // 毎時 0 分のうち JST 0・3・6…時だけ(UTC 15:00 = JST 0:00)
+  assert.equal(isGodaiSyncHour(Date.parse('2026-12-11T15:00:00Z')), true);
+  assert.equal(isGodaiSyncHour(Date.parse('2026-12-11T03:00:00Z')), true);
+  assert.equal(isGodaiSyncHour(Date.parse('2026-12-11T04:00:00Z')), false);
 });

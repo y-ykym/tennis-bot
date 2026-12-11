@@ -11,7 +11,8 @@
     "test": "node --test \"test/**/*.test.mjs\"",
     "send-test-event": "node scripts/send-test-event.mjs",
     "probe-tennisbear": "node scripts/probe-tennisbear.mjs",
-    "probe-events": "node scripts/probe-events.mjs"
+    "probe-events": "node scripts/probe-events.mjs",
+    "probe-godai": "node scripts/probe-godai.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.128.0"

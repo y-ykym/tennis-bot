@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html>
+  <head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8" /><title>
+	WEB振替システム(受講カレンダー)
+</title></head>
+<body>
+<!-- 受講カレンダー(J040)の形だけを写した見本(2026-12-11 の実物から。氏名・確認コードは作りもの) -->
+<form action="/kameido_furikae/J040" id="J040Form" method="post">
+  <input type="hidden" name="チェックコード" value="CHECK+CD/x==" />
+  <div class="col-12 col-md-10 d-none">
+    <select class="form-control" id="J040Bumon" name="選択部門">
+      <option value="411" encVal="xxxx.." selected="selected">亀戸ﾃﾆｽ</option>
+    </select>
+  </div>
+  <div class="ns_pager text-primary text-md-left">
+    <div class="ns_pager_text_area">2026年12月</div>
+    <input type="hidden" id="J040DispNengetu" name="表示年月" value="202612" />
+  </div>
+<table class="ns_uc_calendar ">
+  <tbody>
+    <tr>
+      <td class="  ">
+        <div class="ns_uc_calendar_day  ">15</div>
+      </td>
+      <td class="  ">
+        <div class="ns_uc_calendar_day  ">16</div>
+        <div id="calendarPanel__16_0" class="ns_uc_calendar_panel_yotei cu_calendar_click_panel_pc     ns_md_show bg-primary">
+          <div>○</div><div>20:25 - 水N2C</div>
+        </div>
+        <div id="calendarPanelMobile__16_0" class="ns_uc_calendar_panel_yotei cu_calendar_click_panel_mobile d-md-none bg-primary">
+          <div>○</div><div>20:25</div>
+        </div>
+        <input type="hidden" id="calendarPanelDispType__16_0" value="0" />
+        <input type="hidden" id="calendarPanelGetudo__16_0" value="202610" />
+        <input type="hidden" id="calendarPanelDate__16_0" value="20261216" />
+        <input type="hidden" id="calendarPanelCourse__16_0" value="3345" />
+      </td>
+      <td class="  ">
+        <div class="ns_uc_calendar_day  ">17</div>
+        <div id="calendarPanel__17_0" class="ns_uc_calendar_panel_yotei cu_calendar_click_panel_pc     ns_md_show bg-dark">
+          <div>△</div><div>20:25 - 木N2C</div>
+        </div>
+        <input type="hidden" id="calendarPanelDispType__17_0" value="1" />
+        <input type="hidden" id="calendarPanelGetudo__17_0" value="202610" />
+        <input type="hidden" id="calendarPanelDate__17_0" value="20261217" />
+        <input type="hidden" id="calendarPanelCourse__17_0" value="4345" />
+        <div id="calendarPanel__17_1" class="ns_uc_calendar_panel_yotei cu_calendar_click_panel_pc     ns_md_show bg-light">
+          <div>●</div><div>9:00 - 日M2C</div>
+        </div>
+        <input type="hidden" id="calendarPanelDispType__17_1" value="2" />
+        <input type="hidden" id="calendarPanelGetudo__17_1" value="202610" />
+        <input type="hidden" id="calendarPanelDate__17_1" value="20261220" />
+        <input type="hidden" id="calendarPanelCourse__17_1" value="7145" />
+      </td>
+      <td class="  ns_uc_calendar_bg_holiday">
+        <div class="ns_uc_calendar_day  ">28</div>
+        <div class="ns_uc_calendar_panel_yotei">休講日</div>
+      </td>
+    </tr>
+  </tbody>
+</table>
+<table>
+  <tbody>
+    <tr id="calendarDetailRow__0" class="uc_calendar_row">
+      <td>
+        <input type="button" id="calendarDetailSelectBtn__0" class="btn btn-primary uc_calendar_btn" value="選択" />
+        <input type="hidden" id="calendarDetailLinkId__0" class="uc_calendar_table_link_id" value="16_0" />
+        <input type="hidden" id="calendarDetailDate__0" value="20261216" />
+        <input type="hidden" id="calendarDetailCourse__0" value="3345" />
+      </td>
+      <td>12月16日(水)</td>
+      <td class="ns_w_4"><div class="px-1 text-center w-100 ns_uc_calendar_dtl_icon_zyuko bg-primary">○</div></td>
+      <td><div class="d-inline-block">20:25 - 水N2C</div></td>
+    </tr>
+  </tbody>
+</table>
+  <div class="ns_uc_icon_table">
+    <div class="ns_uc_icon_icon text-center ns_w_4 px-1 bg-primary">○</div>
+    <div class="ns_uc_icon_help">受講していただく予定の日です</div>
+    <div class="ns_uc_icon_icon text-center ns_w_4 px-1 bg-dark">△</div>
+    <div class="ns_uc_icon_help">私用振替でお休みをされる予定の日です</div>
+  </div>
+</form>
+<input type="hidden" id="kaiinCheckCd" value="CHECK%2bCD%2fx%3d%3d" />
+</body>
+</html>

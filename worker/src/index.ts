@@ -43,6 +43,7 @@
 //   BOOKING_SIGNING_SECRET     「予約」ボタン(フェーズ2)・「キャンセル」ボタン(フェーズ1.6)・利用者カードの画像URL(フェーズ7)の署名鍵。KV BOOKING_KV も必要(wrangler.toml)
 //   GCAL_CLIENT_EMAIL / GCAL_PRIVATE_KEY   Google サービスアカウントのメールと秘密鍵(フェーズ11。未登録なら同期しない)
 //   GCAL_CALENDAR_ID_A / GCAL_CALENDAR_ID_B 書き先のカレンダー ID(= 各自の Gmail アドレス。B が未登録なら A だけ)
+//   GODAI_USER_A / GODAI_PASS_A            テニススクール(GODAI)のマイページの会員番号とパスワード(未登録なら受講予定は載せない。B も同じ形で登録できる)
 // 設定(wrangler.toml [vars]):
 //   CANCEL_ENABLED             "1" のときキャンセルボタンを出し、postback を受け付ける
 //   CALENDAR_SYNC              "off" のときフェーズ11 の同期を止める(既定 on)
@@ -78,6 +79,8 @@ import { CONTACT_COMMAND_TEXT, buildContactReply, MSG_CONTACT_FAILED } from './c
 import { HELP_COMMAND_TEXT, buildHelpReply, MSG_HELP_FAILED } from './help.ts';
 import { EVENT_COMMAND_TEXT, EVENT_NOTIFY_CRON, buildEventReply, runEventNotify, MSG_EVENT_FAILED } from './event-notify.ts';
 import { runCalendarSync, removeCalendarEvent, siteKey } from './calendar-sync.ts';
+import type { GodaiFetchResult } from './calendar-sync.ts';
+import { fetchGodaiLessons, GodaiAuthError } from '../../lib/godai.ts';
 import { errorMessage, errorStatus, str, toError } from './guard.ts';
 import type { CancelTokenPayload } from './cancel-token.ts';
 import type { CancelResult, CancelTarget, DeferLogout, Logout } from './site.ts';
@@ -98,6 +101,8 @@ const CRON_RETRY_UNTIL_MS = 60000;
 const CRON_REQUEST_TIMEOUT_MS = 40000;
 // テニスベアの取得全体の上限(都より短く。遅れても都の予約は返す)
 const TB_BUDGET_MS = 12000;
+// GODAI の受講予定の取得の上限(ログイン〜2 か月ぶんで通信 7 回前後。Cron・手動の同期だけなので長め)
+const GODAI_BUDGET_MS = 40000;
 // GET /auto/plans(Actions が空き通知を送る直前に A・B の予定を取る。2026-09-27)の都の予約の待ち。LINE の返信期限に縛られないが、
 // Actions 側(lib/auto-client.ts の PLANS_TIMEOUT_MS = 60 秒)が待ちきれる範囲に収める(1 通信 30 秒・全体 50 秒・再試行は 20 秒まで)
 const PLANS_FETCH_BUDGET_MS = 50000;
@@ -183,6 +188,8 @@ export default {
           ...opts,
           fetchResults: (slots) => fetchAllReservations(env, { budgetMs: PLANS_FETCH_BUDGET_MS, retryUntilMs: PLANS_RETRY_UNTIL_MS, requestTimeoutMs: PLANS_REQUEST_TIMEOUT_MS, slots }),
           fetchTb: (slots) => fetchAllTennisbear(env, { budgetMs: 30000, slots }),
+          // GODAI の受講予定は、手で頼んだ同期(reason 'manual'。booking/pc/calendar-sync.sh)のときだけ取りに行く。予約成立の直後の同期では取らない
+          ...(opts.reason === 'manual' ? { fetchGodai: (slots: Person[]) => fetchAllGodai(env, { slots }) } : {}),
         }),
     });
     if (auto) return auto;
@@ -228,6 +235,8 @@ export default {
         reason: 'cron',
         fetchResults: (slots) => fetchAllReservations(env, { budgetMs: CRON_FETCH_BUDGET_MS, retryUntilMs: CRON_RETRY_UNTIL_MS, requestTimeoutMs: CRON_REQUEST_TIMEOUT_MS, slots }),
         fetchTb: (slots) => fetchAllTennisbear(env, { budgetMs: 30000, slots }),
+        // GODAI の受講予定は 3 時間おき(JST 0・3・6…時)だけ取りに行く。それ以外の回は GODAI の予定に触らない
+        ...(isGodaiSyncHour(event.scheduledTime) ? { fetchGodai: (slots: Person[]) => fetchAllGodai(env, { slots }) } : {}),
       }).catch((e: unknown) => console.error(`[gcal] 失敗: ${errorMessage(e)}`))
     );
   },
@@ -534,6 +543,49 @@ export async function fetchAllTennisbear(
       const reason: unknown = r.reason;
       const kind = reason instanceof TennisbearAuthError ? '認証エラー' : controller.signal.aborted ? 'タイムアウト' : 'エラー';
       console.error(`[tb:${p.slot}] 取得失敗(${kind}): ${errorMessage(reason)}`);
+      return [{ slot: p.slot, error: toError(reason) }];
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// テニススクール(GODAI)のログイン情報が登録されている人(GODAI_USER_A / GODAI_PASS_A。B も同じ形)
+export function configuredGodai(env: Env): { slot: Person; user: string; password: string }[] {
+  const people: { slot: Person; user: string | undefined; password: string | undefined }[] = [
+    { slot: 'A', user: env.GODAI_USER_A, password: env.GODAI_PASS_A },
+    { slot: 'B', user: env.GODAI_USER_B, password: env.GODAI_PASS_B },
+  ];
+  return people.flatMap((p) => (p.user && p.password ? [{ slot: p.slot, user: p.user, password: p.password }] : []));
+}
+
+// GODAI の受講予定を取りに行く時刻か(Cron は毎時 0 分。そのうち JST の GODAI_SYNC_EVERY_HOURS 時間おきだけ)
+export const GODAI_SYNC_EVERY_HOURS = 3;
+export function isGodaiSyncHour(scheduledTime: number): boolean {
+  return new Date(scheduledTime + 9 * 60 * 60 * 1000).getUTCHours() % GODAI_SYNC_EVERY_HOURS === 0;
+}
+
+// GODAI の受講予定を登録済みの人ぶん取る(フェーズ11 のカレンダー同期用。lib/godai.ts)。全体で budgetMs を超えたら打ち切る。
+// 戻り値: [{ slot, lessons } | { slot, error }](未登録の人は含めない)。例外は投げず、失敗はその人の error に入れる。再試行はしない
+export async function fetchAllGodai(
+  env: Env,
+  { budgetMs = GODAI_BUDGET_MS, fetchLessons = fetchGodaiLessons, slots }: { budgetMs?: number | undefined; fetchLessons?: typeof fetchGodaiLessons | undefined; slots?: Person[] | undefined } = {}
+): Promise<GodaiFetchResult[]> {
+  const people = configuredGodai(env).filter((p) => !Array.isArray(slots) || slots.includes(p.slot));
+  if (people.length === 0) return [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), budgetMs);
+  try {
+    const settled = await Promise.allSettled(
+      people.map((p) => fetchLessons({ user: p.user, password: p.password }, { baseUrl: env.GODAI_BASE_URL || undefined, signal: controller.signal, log: (msg) => console.log(`[godai:${p.slot}] ${msg}`) }))
+    );
+    return people.flatMap((p, i): GodaiFetchResult[] => {
+      const r = settled[i];
+      if (!r) return [];
+      if (r.status === 'fulfilled') return [{ slot: p.slot, lessons: r.value }];
+      const reason: unknown = r.reason;
+      const kind = reason instanceof GodaiAuthError ? '認証エラー' : controller.signal.aborted ? 'タイムアウト' : 'エラー';
+      console.error(`[godai:${p.slot}] 取得失敗(${kind}): ${errorMessage(reason)}`);
       return [{ slot: p.slot, error: toError(reason) }];
     });
   } finally {
