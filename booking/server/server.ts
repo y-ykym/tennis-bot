@@ -434,7 +434,7 @@ if (GODAI_USER && GODAI_PASS && WORKER_URL && SECRET && process.env.GODAI_SYNC !
 // LINE の「おやすみ」→「はい」で GODAI にお休みを登録する(src/godai-rest.ts。2026-12-11)。
 // GODAI_REST=dry で確認画面まで(登録しない)、GODAI_REST=0 で止める
 const GODAI_REST_MODE: GodaiRestMode = process.env.GODAI_REST === '0' || !GODAI_USER || !GODAI_PASS ? 'off' : process.env.GODAI_REST === 'dry' ? 'dry' : 'on';
-// LINE の「ふりかえ」で入れた枠を 10 分おきに見張り、空いたら振替する(src/godai-watch.ts。2026-12-11)。
+// LINE の「ふりかえ」で入れた枠を 9 分おきに見張り、空いたら振替する(src/godai-watch.ts。2026-12-11)。
 // GODAI_TRANSFER=dry で確認画面まで(登録しない)、GODAI_TRANSFER=0 で止める
 const GODAI_TRANSFER_MODE: GodaiWatchMode = process.env.GODAI_TRANSFER === '0' || !GODAI_USER || !GODAI_PASS || !WORKER_URL || !SECRET ? 'off' : process.env.GODAI_TRANSFER === 'dry' ? 'dry' : 'on';
 if (GODAI_TRANSFER_MODE !== 'off') {
@@ -448,7 +448,7 @@ if (GODAI_TRANSFER_MODE !== 'off') {
     mode: GODAI_TRANSFER_MODE,
     log,
   }).start();
-  log(`GODAI の振替の見張り: 起動しました(10 分おき・${GODAI_TRANSFER_MODE})`);
+  log(`GODAI の振替の見張り: 起動しました(9 分おき・${GODAI_TRANSFER_MODE})`);
 }
 const godaiRest = createGodaiRest({
   rest: (target, { dryRun }) => requestGodaiRest({ user: GODAI_USER, password: GODAI_PASS }, target, { baseUrl: process.env.GODAI_BASE_URL || undefined, dryRun, log: (m) => log(`[godai] ${m}`) }),

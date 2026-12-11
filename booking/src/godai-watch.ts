@@ -1,7 +1,7 @@
 // ============================================================
 // テニススクール(GODAI)の「空いたら振替」の見張り(2026-12-11)。
 //
-// LINE の「ふりかえ」で入れた枠(Worker の KV)を 10 分おきに読み、枠があるときだけ GODAI の空き状況を見る。
+// LINE の「ふりかえ」で入れた枠(Worker の KV)を 9 分おきに読み、枠があるときだけ GODAI の空き状況を見る。
 // 空いていたら、お休み済みの回(振替残)の一番古い分を使って振替し、結果を LINE に知らせて見張りから外す。
 //
 //   const watch = createGodaiWatch({ fetchWatch, fetchVacancies, transfer, drop, notify, resync, mode, log });
@@ -26,7 +26,9 @@ import type { GodaiTransferResult, GodaiRestTarget, GodaiVacancy } from '../../l
 import { errorMessage, prop } from './guard.ts';
 import type { Log, TimerHandle, Timers } from './types.ts';
 
-export const GODAI_WATCH_EVERY_MS = 10 * 60 * 1000;
+// 9 分おき(2026-12-11)。GODAI のログインは約 10 分で切れる(Pi の記録: 10 分未満の回は使い回せ、10 分を超えた回は全部入り直し)。
+// ぶれ(±30 秒)を足しても 10 分未満に収まる間隔にして、ログインを毎回使い回す
+export const GODAI_WATCH_EVERY_MS = 9 * 60 * 1000;
 export const GODAI_WATCH_FIRST_MS = 3 * 60 * 1000;
 export const GODAI_WATCH_JITTER_MS = 30 * 1000;
 const AUTH_PAUSE_MS = 24 * 60 * 60 * 1000;
@@ -173,7 +175,7 @@ export function createGodaiWatch({
         return 'failed';
       }
       if (result.status === 'dry') {
-        // お試し: 見張りは残す(本番に切り替えたら取りに行く)。同じ枠を 10 分おきに知らせないよう、この起動では 1 回だけ
+        // お試し: 見張りは残す(本番に切り替えたら取りに行く)。同じ枠を見回りのたびに知らせないよう、この起動では 1 回だけ
         finished.add(key);
         await Promise.resolve(notify(transferResultText('dry', slot))).catch((e: unknown) => log(`[振替] 結果を知らせられませんでした: ${errorMessage(e)}`));
         return 'dry';

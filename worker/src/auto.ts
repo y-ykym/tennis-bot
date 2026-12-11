@@ -753,7 +753,7 @@ export async function handleAuto(request: Request, env: Env, ctx: Pick<Execution
     if (!dryRun && env.BOOKING_KV && isUnknownArray(vacancies)) await saveDateCoaches(env, person, vacancies.slice(0, MAX_GODAI_LESSONS), now).catch((e: unknown) => console.error(`[godai] コーチ名を KV に控えられませんでした: ${errorMessage(e)}`));
     return Response.json({ [person]: await sync(person, lessons, { dryRun, now }) });
   }
-  // GODAI の「空いたら振替」の見張り(2026-12-11。godai-transfer.ts)。Pi が 10 分おきに一覧を読み、振替できたら(またはあきらめたら)外す
+  // GODAI の「空いたら振替」の見張り(2026-12-11。godai-transfer.ts)。Pi が 9 分おきに一覧を読み、振替できたら(またはあきらめたら)外す
   if (p === '/auto/godai-watch' && request.method === 'GET') {
     return Response.json({ watch: await loadWatch(env, TRANSFER_PERSON, now) });
   }

@@ -434,7 +434,7 @@ export async function requestGodaiRest(cred: GodaiCredentials, target: GodaiRest
 //
 //   fetchGodaiVacancies(cred, { months, level, hold }) → GodaiVacancy[]
 //     空き状況検索(J060)を月ごとに 1 通信で読む。**空きのある枠だけ**が人数つきで出る(満員の枠は画面に無い)。
-//     hold({ f?: … })を渡すと、ログイン済みの通信係を持ち回して次回もそのまま使う(10 分おきの見張りで毎回ログインしないため)。
+//     hold({ f?: … })を渡すと、ログイン済みの通信係を持ち回して次回もそのまま使う(見張りで毎回ログインしないため。ログインは約 10 分で切れるので、見張りは 9 分おき)。
 //     ログインが切れていたら 1 回だけ入り直す
 //
 //   requestGodaiTransfer(cred, { date, course, getudo }, { dryRun }) → { status, source? }
