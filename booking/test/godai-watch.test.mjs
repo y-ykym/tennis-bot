@@ -59,7 +59,7 @@ test('godai-watch: 空いたら振替 → 見張りから外す → 知らせる
   assert.equal(await s.w.runOnce(), 'done');
   assert.deepEqual(s.transfers, [[{ date: '2026-12-25', course: '5345', getudo: '202610' }, { dryRun: false }]]);
   assert.deepEqual(s.drops, [SLOT]);
-  assert.match(s.notes[0], /振替したッポ\n12\/25\(金\) 20:25 金N2C\n11\/18\(水\) のお休みの分/);
+  assert.match(s.notes[0], /振り替えたッポ\n12\/25\(金\) 20:25 金N2C\n振替元は 11\/18\(水\) のお休みの分/);
   await tick();
   assert.equal(s.resyncs, 1);
   assert.deepEqual(s.vacCalls, [1], '12 月の枠だけなら 1 か月ぶん');
@@ -103,7 +103,7 @@ test('godai-watch: 先に取られたら黙って続ける。失敗は 3 回で�
   const none = setup({ results: [{ status: 'no_source' }] });
   assert.equal(await none.w.runOnce(), 'no_source');
   assert.equal(none.drops.length, 1);
-  assert.match(none.notes[0], /使えるお休み\(振替残\)が無くて/);
+  assert.match(none.notes[0], /お休みの分\(振替残\)が無くて/);
   await tick();
   assert.equal(none.resyncs, 0);
 });
@@ -130,7 +130,7 @@ test('godai-watch: 振替元の回がある枠は、その回を渡して振替�
   const s = setup({ watch: [slot], results: [{ status: 'done', source: '2026-12-16' }] });
   assert.equal(await s.w.runOnce(), 'done');
   assert.deepEqual(s.transfers[0][1], { dryRun: false, source: '2026-12-16' });
-  assert.match(s.notes[0], /12\/16\(水\) 20:25 の回から移したッポ/);
+  assert.match(s.notes[0], /振替元は 12\/16\(水\) 20:25 の回だッポ/);
   const late = setup({ watch: [slot] });
   late.now = Date.parse('2026-12-16T19:30:00+09:00');
   assert.equal(await late.w.runOnce(), 'idle');

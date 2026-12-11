@@ -83,17 +83,17 @@ export function restResultText(status: string, l: RestLesson): string {
     case 'dry':
       return `(お試し)確認画面まで進めたッポ。登録はしていないッポ\n${slot}`;
     case 'not_open':
-      return `このレッスンは、もうお休みか振替になっているッポ\n${slot}`;
+      return `この回は、もうお休みか振替になっているッポ\n${slot}`;
     case 'not_found':
-      return `このレッスンは受講カレンダーに見つからなかったッポ…\n${slot}\n「おやすみ」からやり直してほしいクル`;
+      return `この回は受講予定に見つからなかったッポ…\n${slot}\n「おやすみ」からやり直してほしいクル`;
     case 'no_button':
-      return `このレッスンはお休みにできなかったッポ…(締切を過ぎたかもしれないッポ)\n${slot}\nスクールに電話で連絡してほしいクル`;
+      return `この回はお休みにできなかったッポ…(締切を過ぎたかもしれないッポ)\n${slot}\nスクールに電話で連絡してほしいクル`;
     case 'unknown':
       return `お休みを送ったけど、結果を確かめられなかったッポ…\n${slot}\nスクールのマイページで確かめてほしいクル`;
     case 'auth':
       return 'スクールのサイトにログインできなかったッポ… お休みにはしていないッポ。マイページから操作してほしいクル';
     case 'closed':
-      return `このレッスンはお休みの締切(開始 30 分前)を過ぎているッポ\n${slot}\nスクールに電話で連絡してほしいクル`;
+      return `この回はお休みの締切(開始の 30 分前)を過ぎているッポ\n${slot}\nスクールに電話で連絡してほしいクル`;
     case 'off':
       return 'お休みの機能はいま止まっているッポ。スクールのマイページから操作してほしいクル';
     default:

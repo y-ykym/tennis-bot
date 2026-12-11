@@ -14,10 +14,12 @@ import { REST_PREFIX, REST_COMMAND_TEXT, restBody, parseRestData, restClosed, re
 import type { RestData, RestLesson } from '../../lib/godai-rest.ts';
 import { coachShown } from '../../lib/godai-transfer.ts';
 import { signShort, verifyShort } from './cancel-token.ts';
-import { header, tableRow, tableBody } from './flex.ts';
+import { groupByDate, header, tableRow, tableBody } from './flex.ts';
+import { COLOR_TEXT, bubble, dayTile, hint, pill, separator, text as txt, tileRows } from './godai-ui.ts';
+import type { Entry } from './godai-ui.ts';
 import { isRecord, isUnknownArray, kvOf, parseJson } from './guard.ts';
 import type { CancelRelayResult } from './booking.ts';
-import type { Env, FlexBox, FlexComponent, FlexMessage, FlexText, Person, Reply, TextExtra } from './types.ts';
+import type { Env, FlexComponent, FlexMessage, Person, Reply } from './types.ts';
 
 export { REST_PREFIX, REST_COMMAND_TEXT };
 export const REST_PERSON: Person = 'A';
@@ -26,9 +28,9 @@ const REST_PICK_TTL_SEC = 24 * 60 * 60; // 一覧カードの行(確認カード
 const REST_CONFIRM_TTL_SEC = 10 * 60; // 確認カードの「はい」
 const MAX_ROWS = 12;
 
-export const MSG_REST_NO_DATA = 'スクールの予定をまだ取れていないッポ… 自宅のサーバーが 3 時間おきに取りに行くから、少し待ってからもう一度送ってほしいクル';
+export const MSG_REST_NO_DATA = '受講予定をまだ取れていないッポ… 自宅のサーバーが 3 時間おきに取りに行くから、少し待ってからもう一度送ってほしいクル';
 export const MSG_REST_EMPTY = 'これからの受講予定は無いッポ';
-export const MSG_REST_FAILED = 'スクールの予定を表示できなかったッポ…';
+export const MSG_REST_FAILED = '受講予定を表示できなかったッポ…';
 export const MSG_REST_UNAVAILABLE = 'お休みの機能はいま使えないッポ…(署名鍵または KV が未設定)';
 export const MSG_REST_EXPIRED = '時間切れだッポ… 「おやすみ」からやり直してほしいクル';
 export const MSG_REST_DECLINED = 'お休みにしなかったッポ';
@@ -78,20 +80,11 @@ export async function loadGodaiLessons(env: Env, person: Person): Promise<Stored
   return { at: v.at, lessons: v.lessons.map(readStoredLesson).filter((l): l is StoredLesson => l !== null) };
 }
 
-// ---- カード ----
-const COLOR_HEADER_BG = '#1F2A44';
+// ---- カード ----(共通の部品は godai-ui.ts)
 const COLOR_CONFIRM_BG = '#9A3412';
-const COLOR_TEXT = '#111827';
-const COLOR_SUB = '#4B5563';
-const COLOR_MUTED = '#6B7280';
-const COLOR_LINE = '#E5E7EB';
-const COLOR_PILL_BG = '#E8EDF5';
-const COLOR_PILL_FG = '#1F2A44';
 const COLOR_YES = '#B91C1C';
 
-const text = (str: unknown, extra: TextExtra = {}): FlexText => ({ type: 'text', text: String(str), ...extra });
-
-// 受講しない印(△ など)・振替で入れたコマ(● など)の言い方。○ はお休みにできる
+// 受講しない印(△ など)・振替で入れた回(● など)の言い方。○ はお休みにできる
 function markLabel(mark: string): string {
   if (mark === '△' || mark === '特' || mark === '□') return 'お休み';
   if (mark === '●' || mark === '特◎' || mark === '■') return '振替';
@@ -100,70 +93,34 @@ function markLabel(mark: string): string {
 
 interface ListRow {
   lesson: StoredLesson;
-  data: string | null; // タップで送る data(お休みにできるコマだけ)
-  note: string; // 右に出す言葉
+  data: string | null; // タップで送る data(お休みにできる回だけ)
+  note: string; // 押せない理由(お休み・振替・締切)
 }
 
-function listRow({ lesson, data, note }: ListRow, first: boolean): FlexBox {
-  const can = data !== null;
+// 「よやく」と同じ形: [日付タイル] 時刻 / コーチの名前だけ(コース名「水N2C」は出さない・「コーチ」は付けない = 本人指定。
+// 名前が届いていないときだけコース名で代える)[お休みにする]。
+// お休みにできない回は薄い字にして、時刻の右に灰色の札で理由(お休み・振替・締切)を出す
+function listEntry({ lesson, data, note }: ListRow): Entry {
   const [date = '', time = '', ...name] = restSlotText(lesson).split(' ');
+  const can = data !== null;
   return {
-    type: 'box',
-    layout: 'horizontal',
-    margin: first ? 'lg' : 'md',
-    paddingTop: '4px',
-    paddingBottom: '4px',
-    spacing: 'md',
-    ...(can ? { action: { type: 'postback', label: 'お休みにする', data, displayText: `${date} をお休みにする` } } : {}),
-    contents: [
-      {
-        type: 'box',
-        layout: 'vertical',
-        flex: 1,
-        contents: [
-          // 1 行目に日時、2 行目にコース名とコーチ名(名前だけ。「コーチ」は付けない = 本人指定。2026-12-11: 時刻も 2 行目に置いたら「コー / チ」と折り返した。入りきらなければ字を縮める)
-          text(`${date} ${time}`, { size: 'md', weight: 'bold', color: can ? COLOR_TEXT : COLOR_MUTED, adjustMode: 'shrink-to-fit' }),
-          // コーチの名前だけ(コース名「水N2C」は出さない = 本人指定。名前が届いていないときだけコース名で代える)
-          text(lesson.coach || name.join(' '), { size: 'sm', color: can ? COLOR_SUB : COLOR_MUTED, margin: 'xs', adjustMode: 'shrink-to-fit' }),
-        ],
-      },
-      can
-        ? {
-            type: 'box',
-            layout: 'vertical',
-            flex: 0,
-            justifyContent: 'center',
-            contents: [
-              {
-                type: 'box',
-                layout: 'vertical',
-                backgroundColor: COLOR_PILL_BG,
-                cornerRadius: 'md',
-                paddingTop: '4px',
-                paddingBottom: '4px',
-                paddingStart: '10px',
-                paddingEnd: '10px',
-                contents: [text('お休みにする', { size: 'xs', weight: 'bold', color: COLOR_PILL_FG, align: 'center' })],
-              },
-            ],
-          }
-        : text(note, { size: 'xs', color: COLOR_MUTED, flex: 0, gravity: 'center', align: 'end' }),
-    ],
+    title: time,
+    sub: lesson.coach || name.join(' '),
+    badge: !can && note ? { label: note, tone: 'off' } : null,
+    right: can ? pill('お休みにする', 'go') : null,
+    action: can ? { type: 'postback', label: 'お休みにする', data, displayText: `${date} ${time} をお休みにする` } : null,
+    dim: !can,
   };
 }
 
 export function buildRestListFlex(rows: ListRow[]): FlexMessage {
   const body: FlexComponent[] = [];
-  rows.forEach((r, i) => {
-    if (i > 0) body.push({ type: 'separator', color: COLOR_LINE, margin: 'md' });
-    body.push(listRow(r, i === 0));
+  groupByDate(rows.map((r) => ({ ...r, date: r.lesson.date }))).forEach((group, i) => {
+    if (i > 0) body.push(separator());
+    body.push(tileRows(dayTile(group[0]?.lesson.date ?? '', group.every((r) => r.data === null)), group.map(listEntry)));
   });
-  body.push(text('休む回をタップするッポ(次に確認が出るッポ)。お休みは開始 30 分前までだッポ', { size: 'xs', color: COLOR_MUTED, margin: 'xl', wrap: true }));
-  return {
-    type: 'flex',
-    altText: `スクールの予定: ${rows.map((r) => restSlotText(r.lesson)).join(' / ')}`.slice(0, 400),
-    contents: { type: 'bubble', size: 'mega', header: header('🛌 スクールのお休み', null, COLOR_HEADER_BG), body: { type: 'box', layout: 'vertical', paddingAll: '16px', paddingTop: '4px', backgroundColor: '#FFFFFF', contents: body } },
-  };
+  body.push(hint('お休みにできるのは開始の 30 分前までだッポ'));
+  return bubble('🛌 スクールのお休み', null, body, `受講予定: ${rows.map((r) => restSlotText(r.lesson)).join(' / ')}`);
 }
 
 export function buildRestConfirmFlex(l: RestLesson, yesData: string, coach = ''): FlexMessage {
@@ -176,7 +133,7 @@ export function buildRestConfirmFlex(l: RestLesson, yesData: string, coach = '')
       size: 'mega',
       header: header('⚠️ お休みの確認', '10分以内', COLOR_CONFIRM_BG, { deadline: true }),
       body: tableBody([
-        text('このレッスンをお休みにするッポ？', { size: 'md', weight: 'bold', color: COLOR_TEXT, wrap: true }),
+        txt('この回をお休みにするッポ？', { size: 'md', weight: 'bold', color: COLOR_TEXT, wrap: true }),
         tableRow('日時', `${date} ${time}`, { strong: true }),
         // コーチの名前だけ(コース名は出さない = 本人指定。名前が届いていないときだけコース名で代える)
         coach ? tableRow('コーチ', coach, { strong: true }) : tableRow('コース', l.name, { strong: true }),
@@ -203,7 +160,7 @@ export async function buildRestListReply(env: Env, { now = Date.now() }: { now?:
   if (!stored) return { text: MSG_REST_NO_DATA };
   const exp = Math.floor(now / 1000) + REST_PICK_TTL_SEC;
   const rows: ListRow[] = [];
-  // これから始まるコマだけ(始まったコマは出さない)
+  // これから始まる回だけ(始まった回は出さない)
   for (const lesson of stored.lessons.filter((l) => Date.parse(`${l.date}T${l.start}:00+09:00`) > now).slice(0, MAX_ROWS)) {
     const open = lesson.mark === '○';
     const closed = restClosed(lesson, now);
@@ -212,7 +169,7 @@ export async function buildRestListReply(env: Env, { now = Date.now() }: { now?:
       try {
         data = await signShort(env.BOOKING_SIGNING_SECRET, restBody('c', lesson, exp));
       } catch (e) {
-        console.warn(`[rest] ボタンを作れないコマを飛ばしました: ${e instanceof Error ? e.message : 'error'}`);
+        console.warn(`[rest] ボタンを作れない回を飛ばしました: ${e instanceof Error ? e.message : 'error'}`);
       }
     }
     rows.push({ lesson, data, note: open ? (closed ? '締切' : '') : markLabel(lesson.mark) });

@@ -102,22 +102,22 @@ const shortDate = (iso: string): string => restSlotText({ date: iso, start: '', 
 export function transferResultText(status: string, s: WatchSlot, source = '', { paid = false }: { paid?: boolean } = {}): string {
   const slot = watchSlotText(s);
   const lesson = sourceText(s);
-  const from = lesson ? `\n${lesson} の回から移したッポ(その回はもう受けないッポ)` : source ? `\n${shortDate(source)} のお休みの分を使ったッポ` : '';
+  const from = lesson ? `\n振替元は ${lesson} の回だッポ(その回はもう受けないッポ)` : source ? `\n振替元は ${shortDate(source)} のお休みの分だッポ` : '';
   switch (status) {
     case 'done':
-      return `🔁 空きが出たから振替したッポ\n${slot}${from}\nカレンダーにも載せておくッポ。見張りは外したッポ${paid ? `\n⚠ この振替を取り消すと ${CANCEL_FEE_YEN} 円かかるッポ(前日・当日のため)` : ''}`;
+      return `🔁 空きが出たから振り替えたッポ\n${slot}${from}\nカレンダーにも載せておくッポ。見張りは解除したッポ${paid ? `\n⚠ この振替を取り消すと ${CANCEL_FEE_YEN} 円かかるッポ(前日・当日のため)` : ''}`;
     case 'source_closed':
-      return `振替元の回(${lesson})の 1 時間前を過ぎたから、見張りを外したッポ\n${slot}`;
+      return `振替元の回(${lesson})の 1 時間前を過ぎたから、見張りを解除したッポ\n${slot}`;
     case 'dry':
       return `(お試し)空きが出たから、振替の確認画面まで進めたッポ。登録はしていないッポ\n${slot}`;
     case 'already':
-      return `この枠はもう受講予定に入っているッポ。見張りは外したッポ\n${slot}`;
+      return `この枠はもう受講予定に入っているッポ。見張りは解除したッポ\n${slot}`;
     case 'no_source':
-      return lesson ? `空きが出たけど、${lesson} の回を振替元に選べなくて振替できなかったッポ… 見張りは外したッポ\n${slot}` : `空きが出たけど、使えるお休み(振替残)が無くて振替できなかったッポ… 見張りは外したッポ\n${slot}`;
+      return lesson ? `空きが出たけど、${lesson} の回を振替元に選べなくて、振り替えられなかったッポ… 見張りは解除したッポ\n${slot}` : `空きが出たけど、お休みの分(振替残)が無くて、振り替えられなかったッポ… 見張りは解除したッポ\n${slot}`;
     case 'unknown':
-      return `空きが出たから振替を送ったけど、結果を確かめられなかったッポ… 見張りは外したッポ\n${slot}\nスクールのマイページで確かめてほしいクル`;
+      return `空きが出たから振替を送ったけど、結果を確かめられなかったッポ… 見張りは解除したッポ\n${slot}\nスクールのマイページで確かめてほしいクル`;
     case 'failed':
-      return `空きが出たけど、振替に 3 回失敗したッポ… 見張りは外したッポ\n${slot}\nスクールのマイページから操作してほしいクル`;
+      return `空きが出たけど、振替に 3 回失敗したッポ… 見張りは解除したッポ\n${slot}\nスクールのマイページから操作してほしいクル`;
     default:
       return '';
   }

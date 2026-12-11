@@ -22,7 +22,9 @@ const VACANCIES = [
   { date: '2026-12-12', start: '13:00', name: '土D1C', course: '6225', getudo: '202610', vacancy: 2 },
 ];
 const LESSONS = [{ date: '2026-12-16', start: '20:25', name: '水N2C', course: '3345', getudo: '202610', mark: '○' }];
-const boxes = (flex) => flex.contents.body.contents.filter((c) => c.type === 'box');
+// 行(日付タイルの右の 1 件ぶんの箱)を、出てくる順にすべて
+const walk = (c) => (c.type !== 'box' ? [] : [...(c.layout === 'horizontal' && c.alignItems === 'center' && c.flex === 1 ? [c] : []), ...(c.contents ?? []).flatMap(walk)]);
+const boxes = (flex) => walk(flex.contents.body);
 // 箱の中の文字を、出てくる順にすべて
 const texts = (c) => (c.type === 'text' ? [c.text] : (c.contents ?? []).flatMap(texts));
 const picker = (flex) => flex.contents.body.contents.find((c) => c.type === 'button').action;
@@ -35,7 +37,7 @@ test('godai-transfer: 見張りの締切は開始の 1 時間前。前日の 0 �
   assert.equal(cancelPaid(s, Date.parse('2026-12-23T23:59:00+09:00')), false);
   assert.equal(cancelPaid(s, Date.parse('2026-12-24T00:00:00+09:00')), true);
   const slot = { date: '2026-12-25', start: '20:25', name: '金N2C', course: '5345' };
-  assert.equal(transferResultText('done', slot, '2026-11-18'), '🔁 空きが出たから振替したッポ\n12/25(金) 20:25 金N2C\n11/18(水) のお休みの分を使ったッポ\nカレンダーにも載せておくッポ。見張りは外したッポ');
+  assert.equal(transferResultText('done', slot, '2026-11-18'), '🔁 空きが出たから振り替えたッポ\n12/25(金) 20:25 金N2C\n振替元は 11/18(水) のお休みの分だッポ\nカレンダーにも載せておくッポ。見張りは解除したッポ');
   assert.match(transferResultText('done', slot, '', { paid: true }), /⚠ この振替を取り消すと 330 円かかるッポ/);
   assert.equal(transferResultText('full', slot), '');
   for (const st of ['dry', 'already', 'no_source', 'unknown', 'failed']) assert.match(transferResultText(st, slot), /12\/25\(金\) 20:25 金N2C/, st);
@@ -60,27 +62,27 @@ test('godai-transfer: 「ふりかえ」→ 日付を選ぶ → クラスを選�
   await saveGodaiClasses(env, 'A', [...LESSONS, ...VACANCIES]);
   await saveGodaiLessons(env, 'A', LESSONS, NOW);
   const list = await buildTransferListReply(env, { now: NOW });
-  assert.match(list.text, /空きを待っている枠:\nなし/);
+  assert.match(list.text, /見張り中の枠:\nなし/);
   const pick = picker(list.flex);
   assert.deepEqual([pick.type, pick.mode, pick.min, pick.max], ['datetimepicker', 'date', '2026-12-11', '2027-02-09']);
   // 日付を選ぶ(金曜)→ 金曜のクラス 2 つ
   const classes = await buildPostbackReply(env, pick.data, { now: NOW, params: { date: '2026-12-25' } });
   assert.equal(classes.text, '19:00 金N1C\n20:25 金N2C');
   const rows = boxes(classes.flex);
-  // クラスを選ぶ →「どの回を振り替える?」(お休みの分 + これから受ける回)
+  // クラスを選ぶ →「振替元を選ぶ」(お休みの分 + これから受ける回)
   const sources = await handleTransferPostback(env, rows[1].action.data, null, { now: NOW });
   assert.equal(sources.text, 'お休みの分(振替残)\n12/16(水) 20:25 の回');
   const use = boxes(sources.flex);
   assert.equal(use[0].action.displayText, 'お休みの分を振り替える');
   // お休みの分で追加
   const added = await handleTransferPostback(env, use[0].action.data, null, { now: NOW });
-  assert.match(added.text, /^12\/25\(金\) 20:25 金N2C を見張るッポ\n空きを待っている枠:\n12\/25\(金\) 20:25 金N2C$/);
+  assert.match(added.text, /^見張りに追加したッポ\n12\/25\(金\) 20:25 金N2C\n見張り中の枠:\n12\/25\(金\) 20:25 金N2C$/);
   assert.deepEqual(await loadWatch(env, 'A', NOW), [{ date: '2026-12-25', start: '20:25', name: '金N2C', course: '5345' }]);
   assert.match((await handleTransferPostback(env, use[0].action.data, null, { now: NOW })).text, /もう見張っている/);
   // 解除
   const drop = boxes(added.flex)[0].action;
   assert.match(drop.displayText, /12\/25\(金\) 20:25 の見張りを解除/);
-  assert.match((await handleTransferPostback(env, drop.data, null, { now: NOW })).text, /^見張りを解除したッポ\n空きを待っている枠:\nなし$/);
+  assert.match((await handleTransferPostback(env, drop.data, null, { now: NOW })).text, /^見張りを解除したッポ\n見張り中の枠:\nなし$/);
   assert.match((await handleTransferPostback(env, drop.data, null, { now: NOW })).text, /もう見張っていない/);
 });
 
@@ -93,7 +95,7 @@ test('godai-transfer: 見張れない日・自分の受講日・署名違い・�
   // 明日(土)も選べる。前日・当日なので有料の注意が付く
   const tomorrow = await at('2026-12-12');
   assert.equal(tomorrow.text, '13:00 土D1C');
-  assert.match(JSON.stringify(tomorrow.flex), /⚠ 前日・当日の枠だッポ。振替したあとに取り消すと 330 円かかるッポ/);
+  assert.match(JSON.stringify(tomorrow.flex), /⚠ 前日・当日の枠だッポ。振り替えたあとに取り消すと 330 円かかるッポ/);
   assert.doesNotMatch(JSON.stringify(await at('2026-12-25').then((r) => r.flex)), /330 円/);
   // 当日: 開始の 1 時間前を過ぎたクラスは出さない(12:00 の時点で 金N1C 19:00 は出る)
   assert.equal((await at('2026-12-11')).text, '19:00 金N1C\n20:25 金N2C');
@@ -143,18 +145,18 @@ test('godai-transfer: コーチ名を出す。代講の日は代わりのコー�
   assert.equal((await at('2026-12-25')).text, '19:00 佐藤 花子\n20:25 鈴木 一郎', '12/25 は代わりのコーチ');
   assert.equal((await at('2026-12-18')).text, '19:00 佐藤 花子\n20:25 山田 太郎', '代わりが未定の日・名前の無い日は普段のコーチ');
   const rows = boxes((await at('2026-12-25')).flex);
-  assert.deepEqual(rows[1].contents[0].contents.map((c) => c.text), ['20:25', '鈴木 一郎']);
+  assert.deepEqual(texts(rows[1]), ['20:25', '鈴木 一郎', '見張る']);
   const use = boxes((await handleTransferPostback(env, rows[1].action.data, null, { now: NOW })).flex);
   const added = await handleTransferPostback(env, use[0].action.data, null, { now: NOW });
-  assert.match(added.text, /^12\/25\(金\) 20:25 鈴木 一郎 を見張るッポ/);
-  assert.deepEqual(texts(boxes(added.flex)[0]), ['振替先', '12/25(金) 20:25', '鈴木 一郎', '振替元', 'お休みの分', '古い回から使う', '解除']);
+  assert.match(added.text, /^見張りに追加したッポ\n12\/25\(金\) 20:25 鈴木 一郎\n/);
+  assert.deepEqual(texts(boxes(added.flex)[0]), ['20:25', '鈴木 一郎', '振替元 お休みの分', '解除']);
   assert.match(transferResultText('done', (await loadWatch(env, 'A', NOW))[0]), /12\/25\(金\) 20:25 鈴木 一郎/);
   // 過ぎた日の名前は捨てる
   await saveDateCoaches(env, 'A', [], Date.parse('2026-12-20T12:00:00+09:00'));
   assert.deepEqual([...(await loadDateCoaches(env, 'A')).keys()], ['2026-12-25:5345']);
 });
 
-test('godai-transfer: 「どの回を振り替える?」で受ける回を選ぶと、その回を振替元にして見張る。使えなくなった回は断る', async () => {
+test('godai-transfer: 「振替元を選ぶ」で受ける回を選ぶと、その回を振替元にして見張る。使えなくなった回は断る', async () => {
   const env = makeEnv();
   await saveGodaiClasses(env, 'A', [...LESSONS, ...VACANCIES]);
   const base = { start: '20:25', name: '水N2C', course: '3345', getudo: '202610' };
@@ -164,19 +166,20 @@ test('godai-transfer: 「どの回を振り替える?」で受ける回を選ぶ
   const sources = await handleTransferPostback(env, cls, null, { now: NOW });
   assert.equal(sources.text, 'お休みの分(振替残)\n12/16(水) 20:25 の回', '締切を過ぎた回・お休み済みの回は出さない');
   const use = boxes(sources.flex)[1];
-  assert.deepEqual(use.contents[0].contents.map((c) => c.text), ['12/16(水) 20:25 の回', '山田 太郎']);
+  assert.deepEqual(use.contents[0].contents.map((c) => c.text), ['20:25', '山田 太郎']);
   assert.equal(use.action.displayText, '12/16(水) 20:25 の回を振り替える');
   const added = await handleTransferPostback(env, use.action.data, null, { now: NOW });
-  assert.match(added.text, /^12\/25\(金\) 20:25 金N2C を見張るッポ\n空いたら 12\/16\(水\) 20:25 の回から移すッポ\n/);
+  assert.match(added.text, /^見張りに追加したッポ\n12\/25\(金\) 20:25 金N2C\n/);
   assert.deepEqual(await loadWatch(env, 'A', NOW), [{ date: '2026-12-25', start: '20:25', name: '金N2C', course: '5345', source: '2026-12-16', sourceStart: '20:25' }]);
-  assert.deepEqual(texts(boxes(added.flex)[0]), ['振替先', '12/25(金) 20:25', '金N2C', '振替元', '12/16(水) 20:25', '山田 太郎', '解除']);
-  assert.match(added.text, /空きを待っている枠:\n12\/25\(金\) 20:25 金N2C ← 12\/16\(水\) 20:25 の回$/);
+  assert.deepEqual(texts(boxes(added.flex)[0]), ['20:25', '金N2C', '振替元 12/16(水) 20:25', '解除']);
+  assert.match(added.text, /見張り中の枠:\n12\/25\(金\) 20:25 金N2C ← 12\/16\(水\) 20:25 の回$/);
   // 前日・当日は有料の札。振替残の数が届いていれば出す
   await saveTransferLeft(env, 'A', 2);
   await addWatch(env, 'A', { date: '2026-12-12', start: '13:00', name: '土D1C', course: '6225' }, NOW);
   const two = await buildTransferListReply(env, { now: NOW });
-  assert.deepEqual(texts(boxes(two.flex)[0]), ['振替先', '12/12(土) 13:00', '土D1C', '振替元', 'お休みの分', '残り 2 回', '⚠ 取り消すと 330 円', '解除']);
-  assert.equal(two.flex.contents.body.contents[0].text, '空きを待っている枠(2)');
+  assert.deepEqual(texts(boxes(two.flex)[0]), ['13:00', '取消 330 円', '土D1C', '振替元 お休み・残り2回', '解除']);
+  assert.equal(two.flex.contents.header.contents[1].text, '見張り中 2件');
+  assert.deepEqual(texts(two.flex.contents.body).slice(0, 2), ['12/12', '土'], '左は振替先の日付タイル');
   await dropWatch(env, 'A', '2026-12-12:6225', NOW);
   // Pi 向けの一覧にも振替元が載る
   const body = '';
@@ -188,9 +191,9 @@ test('godai-transfer: 「どの回を振り替える?」で受ける回を選ぶ
   assert.match((await handleTransferPostback(env, use.action.data, null, { now: NOW })).text, /その回はもう使えない/);
   // 文面
   const slot = { date: '2026-12-25', start: '20:25', name: '金N2C', course: '5345', source: '2026-12-16', sourceStart: '20:25' };
-  assert.match(transferResultText('done', slot, '2026-12-16'), /\n12\/16\(水\) 20:25 の回から移したッポ\(その回はもう受けないッポ\)\n/);
+  assert.match(transferResultText('done', slot, '2026-12-16'), /\n振替元は 12\/16\(水\) 20:25 の回だッポ\(その回はもう受けないッポ\)\n/);
   assert.match(transferResultText('no_source', slot), /12\/16\(水\) 20:25 の回を振替元に選べなくて/);
-  assert.match(transferResultText('source_closed', slot), /^振替元の回\(12\/16\(水\) 20:25\)の 1 時間前を過ぎたから、見張りを外したッポ\n12\/25/);
+  assert.match(transferResultText('source_closed', slot), /^振替元の回\(12\/16\(水\) 20:25\)の 1 時間前を過ぎたから、見張りを解除したッポ\n12\/25/);
 });
 
 test('godai-transfer: 振替残が 0 回なら「お休みの分」は選べない(古いカードから押しても断る)。数があれば行に出す', async () => {
@@ -201,20 +204,21 @@ test('godai-transfer: 振替残が 0 回なら「お休みの分」は選べな�
   const cls = boxes((await handleTransferPostback(env, pick, { date: '2026-12-25' }, { now: NOW })).flex)[1].action.data;
   const open = (await handleTransferPostback(env, cls, null, { now: NOW }));
   assert.equal(await loadTransferLeft(env, 'A'), null);
-  assert.equal(boxes(open.flex)[0].contents[0].contents[1].text, '古い回から自動で使うッポ', '数がまだ届いていなければ数を出さない');
+  assert.deepEqual(texts(open.flex.contents.body).slice(0, 7), ['振替先', '12/25(金) 20:25 金N2C', '−', '残り', 'お休みの分', '古い回から使うッポ', '選ぶ'], '数がまだ届いていなければ数を出さない');
   // Pi から届く(受講予定と一緒に)
   const body = JSON.stringify({ person: 'A', lessons: LESSONS, vacancies: VACANCIES, transferLeft: 2 });
   const post = (b) => handleAuto(new Request('https://w.example/auto/godai-lessons', { method: 'POST', headers: { ...signRequest(SECRET, { method: 'POST', path: '/auto/godai-lessons', body: b, ts: NOW }), 'content-type': 'application/json' }, body: b }), env, { waitUntil() {} }, { now: NOW, syncGodai: async () => ({ inserted: 0 }) });
   assert.equal((await post(body)).status, 200);
   const two = await handleTransferPostback(env, cls, null, { now: NOW });
-  assert.equal(boxes(two.flex)[0].contents[0].contents[1].text, '残り 2 回。古い回から自動で使うッポ');
+  assert.deepEqual(texts(two.flex.contents.body).slice(2, 4), ['2回', '残り']);
   assert.match(two.text, /^お休みの分\(振替残 2 回\)/);
   // 0 回
   assert.equal((await post(body.replace('"transferLeft":2', '"transferLeft":0'))).status, 200);
   const zero = await handleTransferPostback(env, cls, null, { now: NOW });
   const first = boxes(zero.flex)[0];
   assert.equal(first.action, undefined);
-  assert.deepEqual(first.contents[0].contents.map((c) => c.text), ['お休みの分(振替残)', 'いまは 0 回だッポ(選べないッポ)']);
+  assert.deepEqual(texts(first), ['お休みの分', 'いまは選べないッポ']);
+  assert.deepEqual(texts(zero.flex.contents.body).slice(2, 4), ['0回', '残り']);
   assert.equal(boxes(zero.flex)[1].action.displayText, '12/16(水) 20:25 の回を振り替える', '受ける回は選べる');
   assert.match((await handleTransferPostback(env, boxes(two.flex)[0].action.data, null, { now: NOW })).text, /いまは 0 回だッポ/);
   assert.equal((await loadWatch(env, 'A', NOW)).length, 0);

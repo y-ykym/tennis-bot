@@ -20,7 +20,10 @@ function fakeKv() {
   return { get: async (k) => map.get(k) ?? null, put: async (k, v) => (puts++, map.set(k, v), undefined), puts: () => puts };
 }
 const makeEnv = () => ({ BOOKING_SIGNING_SECRET: SECRET, BOOKING_KV: fakeKv() });
-const rowsOf = (flex) => flex.contents.body.contents.filter((c) => c.type === 'box');
+// 行(日付タイルの右の 1 件ぶんの箱)を、出てくる順にすべて
+const walk = (c) => (c.type !== 'box' ? [] : [...(c.layout === 'horizontal' && c.alignItems === 'center' && c.flex === 1 ? [c] : []), ...(c.contents ?? []).flatMap(walk)]);
+const rowsOf = (flex) => walk(flex.contents.body);
+const texts = (c) => (c.type === 'text' ? [c.text] : (c.contents ?? []).flatMap(texts));
 
 test('godai-rest: 受講予定を KV に控える(使う項目だけ・形の違うものは捨てる・同じ中身なら書かない)', async () => {
   const env = makeEnv();
@@ -92,7 +95,7 @@ test('godai-rest: 署名が違う・期限切れ・締切後は Pi に頼まな�
   // 一覧カードが古くても(24 時間有効)、締切を過ぎたコマは確認カードを出さない
   const late = Date.parse('2026-12-16T19:55:00+09:00');
   const old = rowsOf((await buildRestListReply(env, { now: late - 3600000 })).flex).find((r) => r.action).action.data;
-  assert.match((await handleRestPostback(env, old, { now: late, relay })).text, /締切\(開始 30 分前\)を過ぎている/);
+  assert.match((await handleRestPostback(env, old, { now: late, relay })).text, /締切\(開始の 30 分前\)を過ぎている/);
   assert.equal(n, 0);
 });
 
@@ -102,8 +105,9 @@ test('godai-rest: コーチ名が届いていれば、一覧の行と確認カ�
   assert.equal((await loadGodaiLessons(env, 'A')).lessons[2].coach, '山田 太郎');
   assert.equal('coach' in (await loadGodaiLessons(env, 'A')).lessons[3], false);
   const rows = rowsOf((await buildRestListReply(env, { now: NOW })).flex);
-  assert.deepEqual(rows[1].contents[0].contents.map((c) => c.text), ['12/16(水) 20:25', '山田 太郎']);
-  assert.equal(rows[2].contents[0].contents[1].text, '木N2C');
+  assert.deepEqual(texts(rows[1]), ['20:25', '山田 太郎', 'お休みにする']);
+  assert.deepEqual(texts(rows[2]), ['20:25', 'お休み', '木N2C'], 'お休みにできない回は、時刻の右に理由の札(ピルは無い)');
+  assert.deepEqual(texts((await buildRestListReply(env, { now: NOW })).flex.contents.body).slice(0, 2), ['12/11', '金'], '左は日付タイル');
   const confirm = await handleRestPostback(env, rows[1].action.data, { now: NOW, relay: async () => ({ status: 'offline' }) });
   assert.match(JSON.stringify(confirm.flex.contents.body), /"コーチ".*"山田 太郎"/);
   assert.doesNotMatch(JSON.stringify(confirm.flex.contents.body), /水N2C/);

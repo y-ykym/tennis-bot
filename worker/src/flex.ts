@@ -158,12 +158,12 @@ export function bubbleBytes(bubble: unknown): number {
   return new TextEncoder().encode(JSON.stringify(bubble)).length;
 }
 
-const TILE_WIDTH = '58px';
+export const TILE_WIDTH = '58px';
 
 // 左の日付タイル: 「9/6」を大きく、その下に曜日。
 // span 1テキスト + 改行で軽くする案は、実機(文字サイズ大)で「9/1」「8」に折れたため 2 テキストに戻した。
 // 日付は shrink-to-fit で幅に収める(折り返しも省略記号も出さない)
-function dateTile(iso: string | null | undefined, past: boolean): FlexBox {
+export function dateTile(iso: string | null | undefined, past: boolean): FlexBox {
   const colors = !iso ? TILE_COLORS.weekday : past ? TILE_COLORS.past : TILE_COLORS[dayKind(iso)];
   return {
     type: 'box',
