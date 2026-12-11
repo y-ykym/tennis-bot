@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { fetchGodaiLessons, fetchGodaiVacancies, requestGodaiRest, requestGodaiTransfer, parseCoach, parseVacancies, parseLessons, parseDispMonth, monthsFrom, GodaiAuthError, GodaiError } from '../lib/godai.ts';
+import { fetchGodaiLessons, fetchGodaiVacancies, requestGodaiRest, requestGodaiTransfer, parseCoach, parseVacancies, parseTransferLeft, parseLessons, parseDispMonth, monthsFrom, GodaiAuthError, GodaiError } from '../lib/godai.ts';
 
 const J040 = readFileSync(new URL('./fixtures/godai-j040.html', import.meta.url), 'utf8');
 const NOW = Date.parse('2026-12-11T03:00:00Z'); // JST 12/11 12:00
@@ -316,4 +316,31 @@ test('godai: coachCache を渡すと、枠(日付 + コース)ごとに 1 回だ
   assert.equal(lookups(), 3, '日付ごとに 1 回(代講は日によって違う)');
   await fetchGodaiVacancies({ user: 'U', password: 'P' }, opts);
   assert.equal(lookups(), 3);
+});
+
+test('godai: 振替元に受ける回を指定すると、振替元一覧でその日の受講予定(○)の行を選ぶ。無ければ no_source', async () => {
+  const confirm = J090T.replace('11月 18日(水)', '12月 16日(水)');
+  const site = moveSite({ 'GET /kameido_furikae/J090': () => page(confirm) });
+  const opts = { baseUrl: BASE, now: NOW, fetchFn: site.fetchFn };
+  assert.deepEqual(await requestGodaiTransfer({ user: 'U', password: 'P' }, MOVE, { ...opts, source: '2026-12-16' }), { status: 'done', source: '2026-12-16' });
+  assert.deepEqual(posts(site, '/kameido_furikae/J080/Redirect')[0].body, { 振替元部門: '411', 振替元予定年月日: '20261216', 振替元振替種類: '0', 振替元コース: '3345', チェックコード: 'CHECK+CD/x==' });
+  assert.equal(posts(site, '/kameido_furikae/J090').length, 1);
+  // お休み済みの日(11/18)を「受ける回」として指定しても選ばない
+  const none = moveSite();
+  assert.deepEqual(await requestGodaiTransfer({ user: 'U', password: 'P' }, MOVE, { baseUrl: BASE, now: NOW, fetchFn: none.fetchFn, source: '2026-11-18' }), { status: 'no_source' });
+  assert.equal(posts(none, '/kameido_furikae/J090').length, 0);
+  await assert.rejects(requestGodaiTransfer({ user: 'U', password: 'P' }, MOVE, { ...opts, source: '12/16' }), GodaiError);
+});
+
+test('godai: 画面の「振替残回数」を読む(期の名前や期間の数字は数えない)。空き状況を読むと hold.left に入る', async () => {
+  const box = (n) => `<fieldset><legend>\t振替残回数</legend><div>テニス第４３期</div><div>(2026/10/01－2026/12/31)</div><div>${n}</div></fieldset>`;
+  assert.equal(parseTransferLeft(box('2回')), 2);
+  assert.equal(parseTransferLeft(box('0回')), 0);
+  assert.equal(parseTransferLeft(box('1回') + '<div>3回</div>'), 1, '枠の外は数えない');
+  assert.equal(parseTransferLeft(box('')), undefined);
+  assert.equal(parseTransferLeft('<title>x</title>'), undefined);
+  const site = fakeSite({ 'POST /kameido_furikae/J060': (call) => page(J060(call.body.表示年月, '') + box('2回')) });
+  const hold = { left: 9 };
+  await fetchGodaiVacancies({ user: 'U', password: 'P' }, { baseUrl: BASE, now: NOW, fetchFn: site.fetchFn, months: 1, hold });
+  assert.equal(hold.left, 2);
 });

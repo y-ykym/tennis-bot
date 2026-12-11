@@ -59,7 +59,7 @@ import { buildAutoSettingsFlex, autoSettingsText, buildPickFlex, pickText } from
 import { fetchTennisbearEvents } from './tennisbear.ts';
 import { syncGodaiLessons } from './calendar-sync.ts';
 import { saveGodaiLessons } from './godai-rest.ts';
-import { saveGodaiClasses, saveDateCoaches, loadWatch, dropWatch, TRANSFER_PERSON } from './godai-transfer.ts';
+import { saveGodaiClasses, saveDateCoaches, saveTransferLeft, loadWatch, dropWatch, TRANSFER_PERSON } from './godai-transfer.ts';
 import { watchKey } from '../../lib/godai-transfer.ts';
 import type { GodaiSource } from './calendar-sync.ts';
 import { errorMessage, errorName, isObject, isRecord, isUnknownArray, kvOf, parseJson, prop, str } from './guard.ts';
@@ -748,6 +748,8 @@ export async function handleAuto(request: Request, env: Env, ctx: Pick<Execution
     // 「ふりかえ」で選べるクラスの一覧も貯める(godai-transfer.ts。空き枠 vacancies は Pi が一緒に届ける。無くてもよい)
     const vacancies = field('vacancies');
     if (!dryRun && env.BOOKING_KV) await saveGodaiClasses(env, person, [...raw, ...(isUnknownArray(vacancies) ? vacancies.slice(0, MAX_GODAI_LESSONS) : [])]).catch((e: unknown) => console.error(`[godai] クラスの一覧を KV に控えられませんでした: ${errorMessage(e)}`));
+    const left = field('transferLeft');
+    if (!dryRun && env.BOOKING_KV && typeof left === 'number') await saveTransferLeft(env, person, left).catch((e: unknown) => console.error(`[godai] 振替残回数を KV に控えられませんでした: ${errorMessage(e)}`));
     if (!dryRun && env.BOOKING_KV && isUnknownArray(vacancies)) await saveDateCoaches(env, person, vacancies.slice(0, MAX_GODAI_LESSONS), now).catch((e: unknown) => console.error(`[godai] コーチ名を KV に控えられませんでした: ${errorMessage(e)}`));
     return Response.json({ [person]: await sync(person, lessons, { dryRun, now }) });
   }

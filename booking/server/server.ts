@@ -422,7 +422,8 @@ if (GODAI_USER && GODAI_PASS && WORKER_URL && SECRET && process.env.GODAI_SYNC !
         log(`[godai] 空き状況を取れませんでした(受講予定だけ届けます): ${errorMessage(e)}`);
         return undefined;
       });
-      return sendGodaiLessons(WORKER_URL, SECRET, 'A', lessons, { vacancies });
+      // 振替残回数も届ける(空き状況の画面から。取れなかった回は届けない = Worker は前の数のまま)
+      return sendGodaiLessons(WORKER_URL, SECRET, 'A', lessons, { vacancies, transferLeft: vacancies ? godaiHold.left : undefined });
     },
     person: 'A',
     log,
@@ -440,7 +441,7 @@ if (GODAI_TRANSFER_MODE !== 'off') {
   createGodaiWatch({
     fetchWatch: () => fetchGodaiWatch(WORKER_URL, SECRET),
     fetchVacancies: (months) => fetchGodaiVacancies(GODAI_CRED, { ...GODAI_OPTS, months, hold: godaiHold }),
-    transfer: (target, { dryRun }) => requestGodaiTransfer(GODAI_CRED, target, { ...GODAI_OPTS, dryRun }),
+    transfer: (target, { dryRun, source }) => requestGodaiTransfer(GODAI_CRED, target, { ...GODAI_OPTS, dryRun, source }),
     drop: (slot) => dropGodaiWatch(WORKER_URL, SECRET, slot),
     notify: (text) => lineQueue.send([{ type: 'text', text }], '振替の結果'),
     resync: () => godaiSync?.runOnce(),

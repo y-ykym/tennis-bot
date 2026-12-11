@@ -1,6 +1,7 @@
 // ============================================================
 // テニススクール(GODAI)の「空いたら振替」を LINE から頼む(2026-12-11)。
 //
+//   枠を足す流れ: 日付 → クラス →「どの回を振り替える?」(お休みの分 = 振替残 / これから受ける回)→ 見張りに入る
 //   「ふりかえ」→ 見張り中の枠のカード。各行に「解除」、下に「＋ 枠を追加」(日付ピッカー。当日から)
 //   見張るのは開始の 1 時間前まで。前日・当日の枠は、振替すると取消が有料なので注意を出す(2026-12-11 本人決定)
 //   日付を選ぶ → その曜日のクラスのカード(行をタップ = 見張りに追加)
@@ -14,7 +15,7 @@
 //   ボタンの data: 'h|<p 日付を選んだ | a 追加 | d 解除>|<YYYYMMDD または ->|<コース番号 または ->|<期限 unix 秒>.<署名>'
 //   対象は A だけ。文面は lib/godai-transfer.ts(Pi と共通)
 // ============================================================
-import { TRANSFER_COMMAND_TEXT, WATCH_PREFIX, WATCH_MAX, watchKey, watchClosed, cancelPaid, readWatchSlot, watchSlotText, coachRegular, CANCEL_FEE_YEN } from '../../lib/godai-transfer.ts';
+import { TRANSFER_COMMAND_TEXT, WATCH_PREFIX, WATCH_MAX, watchKey, watchClosed, cancelPaid, readWatchSlot, watchSlotText, sourceText, coachRegular, CANCEL_FEE_YEN } from '../../lib/godai-transfer.ts';
 import type { WatchSlot } from '../../lib/godai-transfer.ts';
 import { restSlotText } from '../../lib/godai-rest.ts';
 import { signShort, verifyShort } from './cancel-token.ts';
@@ -146,25 +147,43 @@ export async function saveDateCoaches(env: Env, person: Person, raw: unknown[], 
   await kvOf(env).put(coachKvKey(person), dump(next));
 }
 
+// ---- 振替残回数(godai_left_A)。Pi が 3 時間おき・お休みや振替の直後に届ける。まだ届いていなければ null ----
+const leftKvKey = (person: Person): string => `godai_left_${person}`;
+export async function loadTransferLeft(env: Env, person: Person): Promise<number | null> {
+  const text = await kvOf(env).get(leftKvKey(person));
+  return text !== null && /^\d{1,2}$/.test(text) ? Number(text) : null;
+}
+export async function saveTransferLeft(env: Env, person: Person, left: number): Promise<void> {
+  if (!Number.isInteger(left) || left < 0 || left > 99) return;
+  if ((await loadTransferLeft(env, person)) === left) return;
+  await kvOf(env).put(leftKvKey(person), String(left));
+}
+const MSG_NO_LEFT = 'お休みの分(振替残)が、いまは 0 回だッポ… 受ける回を選ぶか、先に「おやすみ」でお休みを入れてほしいクル\n(数は最大 3 時間遅れだッポ)';
+
 // ---- ボタンの data ----
-type Kind = 'p' | 'a' | 'd';
+// p = 日付を選ぶ / a = クラスを選んだ(→「どの回を振り替える?」)/ u = 使う回を選んだ(→ 見張りに入れる)/ d = 解除
+type Kind = 'p' | 'a' | 'u' | 'd';
 interface Data {
   kind: Kind;
   date: string; // "YYYY-MM-DD" または ''
   course: string; // コース番号 または ''
+  source: string; // 振替元にする受講予定の回 "YYYY-MM-DD"。お休みの分を振り替える・関係ないときは ''
   exp: number;
 }
-async function sign(env: Env, kind: Kind, date: string, course: string, now: number): Promise<string> {
-  return signShort(env.BOOKING_SIGNING_SECRET, `${WATCH_PREFIX}${kind}|${date ? date.replaceAll('-', '') : '-'}|${course || '-'}|${Math.floor(now / 1000) + DATA_TTL_SEC}`);
+const ymdOf = (iso: string): string => (iso ? iso.replaceAll('-', '') : '-');
+const isoOf = (ymd: string): string => (ymd === '-' ? '' : `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}`);
+async function sign(env: Env, kind: Kind, date: string, course: string, now: number, source = ''): Promise<string> {
+  return signShort(env.BOOKING_SIGNING_SECRET, `${WATCH_PREFIX}${kind}|${ymdOf(date)}|${course || '-'}|${ymdOf(source)}|${Math.floor(now / 1000) + DATA_TTL_SEC}`);
 }
 async function verify(env: Env, data: string): Promise<Data | null> {
   const body = await verifyShort(env.BOOKING_SIGNING_SECRET, data);
   if (!body?.startsWith(WATCH_PREFIX)) return null;
   const f = body.split('|');
-  const [, kind, ymd, course, exp] = f;
-  if (f.length !== 5 || (kind !== 'p' && kind !== 'a' && kind !== 'd') || ymd === undefined || course === undefined || exp === undefined) return null;
-  if (!/^(\d{8}|-)$/.test(ymd) || !/^(\d{1,8}|-)$/.test(course) || !/^\d+$/.test(exp)) return null;
-  return { kind, date: ymd === '-' ? '' : `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}`, course: course === '-' ? '' : course, exp: Number(exp) };
+  // 振替元の欄が無い形(5 つ。2026-12-11 の最初の版のカード)も読む
+  const [, kind, ymd, course, src, exp] = f.length === 5 ? [f[0], f[1], f[2], f[3], '-', f[4]] : f;
+  if ((f.length !== 5 && f.length !== 6) || (kind !== 'p' && kind !== 'a' && kind !== 'u' && kind !== 'd') || ymd === undefined || course === undefined || src === undefined || exp === undefined) return null;
+  if (!/^(\d{8}|-)$/.test(ymd) || !/^(\d{1,8}|-)$/.test(course) || !/^(\d{8}|-)$/.test(src) || !/^\d+$/.test(exp)) return null;
+  return { kind, date: isoOf(ymd), course: course === '-' ? '' : course, source: isoOf(src), exp: Number(exp) };
 }
 
 // ---- カード ----
@@ -187,7 +206,47 @@ const pill = (label: string, bg: string, fg: string): FlexBox => ({
   contents: [{ type: 'box', layout: 'vertical', backgroundColor: bg, cornerRadius: 'md', paddingTop: '4px', paddingBottom: '4px', paddingStart: '10px', paddingEnd: '10px', contents: [text(label, { size: 'xs', weight: 'bold', color: fg, align: 'center' })] }],
 });
 // 1 行: 左に 2 段(太字 + 小さい字)、右にピル。行のどこを押しても action
-function row(title: string, sub: string, right: FlexBox, action: Action, first: boolean): FlexBox {
+function row(title: string, sub: string, right: FlexBox, action: Action | null, first: boolean): FlexBox {
+  return {
+    type: 'box',
+    layout: 'horizontal',
+    margin: first ? 'lg' : 'md',
+    paddingTop: '4px',
+    paddingBottom: '4px',
+    spacing: 'md',
+    ...(action ? { action } : {}),
+    contents: [
+      { type: 'box', layout: 'vertical', flex: 1, contents: [text(title, { size: 'md', weight: 'bold', color: COLOR_TEXT, adjustMode: 'shrink-to-fit' }), text(sub, { size: 'sm', color: COLOR_SUB, margin: 'xs', adjustMode: 'shrink-to-fit' })] },
+      right,
+    ],
+  };
+}
+// 見張り中の 1 枠(2026-12-11 本人指定の形): 左に「振替先」「振替元」の見出しを縦にそろえ、どちらも 日時 + コーチ名。振替先だけ大きく太く。
+// 前日・当日の枠には有料の札。右に「解除」(行のどこを押しても解除)
+interface Pair {
+  title: string;
+  sub: string;
+}
+function watchRow(to: Pair, from: Pair, paid: boolean, action: Action, first: boolean): FlexBox {
+  const pair = (label: string, p: Pair, main: boolean): FlexBox => ({
+    type: 'box',
+    layout: 'horizontal',
+    spacing: 'md',
+    margin: main ? 'none' : 'md',
+    contents: [
+      { type: 'box', layout: 'vertical', width: '44px', flex: 0, paddingTop: main ? '3px' : '1px', contents: [text(label, { size: 'xs', color: COLOR_MUTED })] },
+      { type: 'box', layout: 'vertical', flex: 1, contents: [text(p.title, main ? { size: 'md', weight: 'bold', color: COLOR_TEXT, adjustMode: 'shrink-to-fit' } : { size: 'sm', color: COLOR_TEXT, adjustMode: 'shrink-to-fit' }), ...(p.sub ? [text(p.sub, { size: 'sm', color: COLOR_SUB, margin: 'xs', adjustMode: 'shrink-to-fit' })] : [])] },
+    ],
+  });
+  const badge: FlexBox = {
+    type: 'box',
+    layout: 'horizontal',
+    margin: 'md',
+    contents: [
+      { type: 'box', layout: 'vertical', width: '44px', flex: 0, contents: [] },
+      { type: 'box', layout: 'vertical', flex: 0, backgroundColor: '#FFF7E6', cornerRadius: 'sm', paddingTop: '2px', paddingBottom: '2px', paddingStart: '8px', paddingEnd: '8px', margin: 'md', contents: [text(`⚠ 取り消すと ${CANCEL_FEE_YEN} 円`, { size: 'xs', color: '#8A4B00' })] },
+    ],
+  };
   return {
     type: 'box',
     layout: 'horizontal',
@@ -196,10 +255,7 @@ function row(title: string, sub: string, right: FlexBox, action: Action, first: 
     paddingBottom: '4px',
     spacing: 'md',
     action,
-    contents: [
-      { type: 'box', layout: 'vertical', flex: 1, contents: [text(title, { size: 'md', weight: 'bold', color: COLOR_TEXT, adjustMode: 'shrink-to-fit' }), text(sub, { size: 'sm', color: COLOR_SUB, margin: 'xs', adjustMode: 'shrink-to-fit' })] },
-      right,
-    ],
+    contents: [{ type: 'box', layout: 'vertical', flex: 1, contents: [pair('振替先', to, true), pair('振替元', from, false), ...(paid ? [badge] : [])] }, pill('解除', COLOR_DROP_BG, COLOR_DROP_FG)],
   };
 }
 const bubble = (title: string, body: FlexComponent[], altText: string): FlexMessage => ({
@@ -213,15 +269,18 @@ const addDays = (iso: string, n: number): string => new Date(Date.parse(`${iso}T
 // 見張り中の枠のカード(note = 直前の操作の結果を 1 行)
 export async function buildTransferListReply(env: Env, { now = Date.now(), note = '' }: { now?: number | undefined; note?: string | undefined } = {}): Promise<Reply> {
   if (!env.BOOKING_SIGNING_SECRET || !env.BOOKING_KV) return { text: MSG_TRANSFER_UNAVAILABLE };
-  const list = await loadWatch(env, TRANSFER_PERSON, now);
+  const [list, stored, left] = await Promise.all([loadWatch(env, TRANSFER_PERSON, now), loadGodaiLessons(env, TRANSFER_PERSON).catch(() => null), loadTransferLeft(env, TRANSFER_PERSON)]);
   const body: FlexComponent[] = [];
   if (note) body.push(text(note, { size: 'sm', weight: 'bold', color: COLOR_TEXT, margin: 'lg', wrap: true }));
-  body.push(text('見張り中の枠', { size: 'sm', weight: 'bold', color: COLOR_MUTED, margin: 'lg' }));
+  body.push(text(`空きを待っている枠${list.length > 0 ? `(${list.length})` : ''}`, { size: 'sm', weight: 'bold', color: COLOR_MUTED, margin: 'lg' }));
   if (list.length === 0) body.push(text('なし', { size: 'md', color: COLOR_MUTED, margin: 'sm' }));
   for (const [i, s] of list.entries()) {
     if (i > 0) body.push({ type: 'separator', color: COLOR_LINE, margin: 'md' });
     const data = await sign(env, 'd', s.date, s.course, now);
-    body.push(row(dateTime(s), `${s.coach || s.name}${cancelPaid(s, now) ? ' ⚠ 取消は有料' : ''}`, pill('解除', COLOR_DROP_BG, COLOR_DROP_FG), { type: 'postback', label: '解除', data, displayText: `${dateTime(s)} の見張りを解除` }, i === 0));
+    // 振替元: 受ける回なら日時とコーチ(手元の受講予定から)、無ければお休みの分と残りの回数
+    const lesson = s.source ? stored?.lessons.find((l) => l.date === s.source && l.start === s.sourceStart) : undefined;
+    const from = sourceText(s) ? { title: sourceText(s), sub: lesson?.coach || lesson?.name || '' } : { title: 'お休みの分', sub: left === null ? '古い回から使う' : `残り ${left} 回` };
+    body.push(watchRow({ title: dateTime(s), sub: s.coach || s.name }, from, cancelPaid(s, now), { type: 'postback', label: '解除', data, displayText: `${dateTime(s)} の見張りを解除` }, i === 0));
   }
   // 当日の枠も選べる(開始の 1 時間前まで)
   const today = jstTodayIso(new Date(now));
@@ -234,9 +293,10 @@ export async function buildTransferListReply(env: Env, { now = Date.now(), note 
     margin: 'lg',
     action: { type: 'datetimepicker', label: '＋ 枠を追加', data: await sign(env, 'p', '', '', now), mode: 'date', initial: min, min, max: addDays(today, PICK_MAX_DAYS) },
   });
-  body.push(text(`空きが出たら、お休みの分(振替残)を使って自動で振替するッポ。見張るのは開始の 1 時間前までだッポ。前日・当日に振替した枠は、取消に ${CANCEL_FEE_YEN} 円かかるッポ`, { size: 'xs', color: COLOR_MUTED, margin: 'lg', wrap: true }));
-  const lines = list.map((s) => watchSlotText(s));
-  return { flex: bubble('🔁 スクールの振替', body, `振替の見張り: ${lines.join(' / ') || 'なし'}`), text: `${note ? `${note}\n` : ''}見張り中の枠:\n${lines.join('\n') || 'なし'}` };
+  body.push(text('・空きが出たら自動で振り替えるッポ', { size: 'xs', color: COLOR_MUTED, margin: 'lg', wrap: true }));
+  body.push(text('・待つのは開始の 1 時間前までだッポ', { size: 'xs', color: COLOR_MUTED, margin: 'xs', wrap: true }));
+  const lines = list.map((s) => `${watchSlotText(s)}${sourceText(s) ? ` ← ${sourceText(s)} の回` : ''}`);
+  return { flex: bubble('🔁 スクールの振替', body, `振替の見張り: ${lines.join(' / ') || 'なし'}`), text: `${note ? `${note}\n` : ''}空きを待っている枠:\n${lines.join('\n') || 'なし'}` };
 }
 
 // 日付を選んだ後の、その曜日のクラスのカード
@@ -263,8 +323,27 @@ async function buildPickReply(env: Env, date: string, now: number): Promise<Repl
   if (paid) {
     body.push({ type: 'box', layout: 'vertical', margin: 'lg', backgroundColor: '#FFF7E6', cornerRadius: 'md', paddingAll: '10px', contents: [text(`⚠ 前日・当日の枠だッポ。振替したあとに取り消すと ${CANCEL_FEE_YEN} 円かかるッポ`, { size: 'sm', color: '#8A4B00', wrap: true })] });
   }
-  body.push(text('見張るクラスをタップするッポ。いま空いていれば、10 分以内に振替するッポ', { size: 'xs', color: COLOR_MUTED, margin: 'xl', wrap: true }));
+  body.push(text('見張るクラスをタップするッポ。次に、どの回を振り替えるか選ぶッポ', { size: 'xs', color: COLOR_MUTED, margin: 'xl', wrap: true }));
   return { flex: bubble('🔁 見張る枠を選ぶ', body, `${day} のクラス: ${rows.map((c) => `${c.start} ${label(c)}`).join(' / ')}`), text: rows.map((c) => `${c.start} ${label(c)}`).join('\n') };
+}
+
+// クラスを選んだ後の「どの回を振り替える?」のカード。お休みの分(振替残)か、これから受ける回のどれか
+async function buildSourceReply(env: Env, target: WatchSlot, now: number): Promise<Reply> {
+  const [stored, left] = await Promise.all([loadGodaiLessons(env, TRANSFER_PERSON).catch(() => null), loadTransferLeft(env, TRANSFER_PERSON)]);
+  // これから受ける回(○)。開始の 1 時間前を過ぎた回と、振替先と同じ枠は出さない
+  const lessons = (stored?.lessons ?? []).filter((l) => l.mark === '○' && !watchClosed(l, now) && watchKey(l) !== watchKey(target)).slice(0, 8);
+  const body: FlexComponent[] = [text(watchSlotText(target), { size: 'sm', weight: 'bold', color: COLOR_MUTED, margin: 'lg' })];
+  const use = pill('選ぶ', COLOR_PILL_BG, COLOR_PILL_FG);
+  // 振替残が 0 回なら、お休みの分は選べない(押しても何も起きない行にする)。数がまだ届いていなければ、数を出さずに選べる
+  if (left === 0) body.push(row('お休みの分(振替残)', 'いまは 0 回だッポ(選べないッポ)', pill('0 回', '#F3F4F6', COLOR_MUTED), null, true));
+  else body.push(row('お休みの分(振替残)', `${left === null ? '' : `残り ${left} 回。`}古い回から自動で使うッポ`, use, { type: 'postback', label: '選ぶ', data: await sign(env, 'u', target.date, target.course, now), displayText: 'お休みの分を振り替える' }, true));
+  for (const l of lessons) {
+    body.push({ type: 'separator', color: COLOR_LINE, margin: 'md' });
+    body.push(row(`${dateTime(l)} の回`, l.coach || l.name, use, { type: 'postback', label: '選ぶ', data: await sign(env, 'u', target.date, target.course, now, l.date), displayText: `${dateTime(l)} の回を振り替える` }, false));
+  }
+  body.push(text('空きが出たら、選んだ回を自動で振り替えるッポ。受ける回を選ぶと、その回はもう受けないことになるッポ', { size: 'xs', color: COLOR_MUTED, margin: 'xl', wrap: true }));
+  const lines = [`お休みの分(振替残${left === null ? '' : ` ${left} 回`})`, ...lessons.map((l) => `${dateTime(l)} の回`)];
+  return { flex: bubble('🔁 どの回を振り替える?', body, `どの回を振り替える?: ${lines.join(' / ')}`), text: lines.join('\n') };
 }
 
 // ---- ボタン(postback)への返信 ----
@@ -290,9 +369,19 @@ export async function handleTransferPostback(env: Env, data: string, params: unk
   const cls = (await loadGodaiClasses(env, TRANSFER_PERSON)).find((c) => c.course === token.course && c.dow === dowOf(token.date));
   if (!cls || watchClosed({ date: token.date, start: cls.start }, now)) return { text: 'その枠は見張れないッポ…(見張るのは開始の 1 時間前までだッポ)「ふりかえ」からやり直してほしいクル' };
   const coach = (await loadDateCoaches(env, TRANSFER_PERSON)).get(key) || cls.coach;
-  const slot: WatchSlot = { date: token.date, start: cls.start, name: cls.name, course: cls.course, ...(coach ? { coach } : {}) };
+  const target: WatchSlot = { date: token.date, start: cls.start, name: cls.name, course: cls.course, ...(coach ? { coach } : {}) };
+  if (token.kind === 'a') return buildSourceReply(env, target, now);
+  // 使う回を選んだ: 受ける回なら、いまも受講予定(○)にあって締切前かを確かめる
+  let slot = target;
+  if (!token.source && (await loadTransferLeft(env, TRANSFER_PERSON)) === 0) return { text: MSG_NO_LEFT };
+  if (token.source) {
+    const stored = await loadGodaiLessons(env, TRANSFER_PERSON).catch(() => null);
+    const lesson = stored?.lessons.find((l) => l.date === token.source && l.mark === '○' && watchKey(l) !== key);
+    if (!lesson || watchClosed(lesson, now)) return { text: 'その回はもう使えないッポ…(お休み済み・開始の 1 時間前を過ぎた、など)「ふりかえ」からやり直してほしいクル' };
+    slot = { ...target, source: lesson.date, sourceStart: lesson.start };
+  }
   const result = await addWatch(env, TRANSFER_PERSON, slot, now);
   console.log(`[transfer] 追加: ${key} (${result})`);
-  const note = result === 'added' ? `${watchSlotText(slot)} を見張るッポ` : result === 'exists' ? 'その枠はもう見張っているッポ' : `見張れるのは ${WATCH_MAX} 枠までだッポ。どれか解除してほしいクル`;
+  const note = result === 'added' ? `${watchSlotText(slot)} を見張るッポ${sourceText(slot) ? `\n空いたら ${sourceText(slot)} の回から移すッポ` : ''}` : result === 'exists' ? 'その枠はもう見張っているッポ' : `見張れるのは ${WATCH_MAX} 枠までだッポ。どれか解除してほしいクル`;
   return buildTransferListReply(env, { now, note });
 }

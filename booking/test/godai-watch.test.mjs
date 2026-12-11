@@ -124,3 +124,18 @@ test('godai-watch: dry は確認画面までを 1 回だけ試し、見張りは
   assert.equal(await net.w.runOnce(), 'fetch-failed');
   assert.equal(await net.w.runOnce(), 'fetch-failed', '通信の失敗では止めない');
 });
+
+test('godai-watch: 振替元の回がある枠は、その回を渡して振替する。その回の 1 時間前を過ぎたら外して知らせる', async () => {
+  const slot = { ...SLOT, source: '2026-12-16', sourceStart: '20:25' };
+  const s = setup({ watch: [slot], results: [{ status: 'done', source: '2026-12-16' }] });
+  assert.equal(await s.w.runOnce(), 'done');
+  assert.deepEqual(s.transfers[0][1], { dryRun: false, source: '2026-12-16' });
+  assert.match(s.notes[0], /12\/16\(水\) 20:25 の回から移したッポ/);
+  const late = setup({ watch: [slot] });
+  late.now = Date.parse('2026-12-16T19:30:00+09:00');
+  assert.equal(await late.w.runOnce(), 'idle');
+  assert.deepEqual([late.vacCalls.length, late.transfers.length, late.drops.length], [0, 0, 1], 'GODAI には行かない');
+  assert.match(late.notes[0], /^振替元の回\(12\/16\(水\) 20:25\)の 1 時間前を過ぎたから/);
+  assert.equal(await late.w.runOnce(), 'idle');
+  assert.equal(late.notes.length, 1);
+});

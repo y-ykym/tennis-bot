@@ -147,8 +147,8 @@ function triggerCalendarSync(base: string, secret: string, person: Person, { dry
 // Pi が取った GODAI の受講予定を Worker へ届ける(Worker がその人のカレンダーの GODAI の予定だけを直す。2026-12-11)。
 // 応答は { [person]: 同期の結果 }。中身は呼ぶ側が確かめながら読む
 // vacancies(空き枠。あれば)は、LINE の「ふりかえ」で選べるクラスの一覧を Worker が貯めるのに使う
-function sendGodaiLessons(base: string, secret: string, person: Person, lessons: readonly unknown[], { dryRun = false, vacancies }: { dryRun?: boolean; vacancies?: readonly unknown[] | undefined } = {}): Promise<unknown> {
-  return call(base, secret, 'POST', '/auto/godai-lessons', { person, lessons, dryRun, ...(vacancies ? { vacancies } : {}) }, { timeoutMs: SYNC_TIMEOUT_MS });
+function sendGodaiLessons(base: string, secret: string, person: Person, lessons: readonly unknown[], { dryRun = false, vacancies, transferLeft }: { dryRun?: boolean; vacancies?: readonly unknown[] | undefined; transferLeft?: number | undefined } = {}): Promise<unknown> {
+  return call(base, secret, 'POST', '/auto/godai-lessons', { person, lessons, dryRun, ...(vacancies ? { vacancies } : {}), ...(transferLeft === undefined ? {} : { transferLeft }) }, { timeoutMs: SYNC_TIMEOUT_MS });
 }
 
 // GODAI の「空いたら振替」の見張りの一覧(Worker の KV)を読む / 1 枠外す(2026-12-11)。通信の失敗・形の違いは throw

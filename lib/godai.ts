@@ -481,8 +481,19 @@ export function parseVacancies(html: string): GodaiVacancy[] {
 }
 
 // ログイン済みの通信係の置き場(呼ぶ側が持ち、次の呼び出しにそのまま渡す)
+// 画面の「振替残回数」→ 回数(期が複数並んでいれば合計)。見つからなければ undefined
+export function parseTransferLeft(html: string): number | undefined {
+  const at = html.indexOf('振替残回数');
+  if (at < 0) return undefined;
+  const end = html.indexOf('</fieldset>', at);
+  const text = html.slice(at, end > at ? end : at + 1500).replace(/<[^>]*>/g, ' ');
+  const counts = [...text.matchAll(/(\d{1,2})\s*回(?!数)/g)].map((m) => Number(m[1]));
+  return counts.length > 0 ? counts.reduce((x, y) => x + y, 0) : undefined;
+}
+
 export interface GodaiHold {
   f?: Furikae;
+  left?: number; // 振替残回数(最後に読んだ空き状況の画面から。読めなければ入れない)
 }
 
 export async function fetchGodaiVacancies(
@@ -497,6 +508,10 @@ export async function fetchGodaiVacancies(
       const page = await f.session.request(`${f.furikae}J060?`, { method: 'POST', form });
       if (parseVacancyMonth(page.text) !== ym) throw new GodaiError(`GODAI: ${ym} の空き状況を開けませんでした(「${titleOf(page.text).slice(0, 30)}」)`);
       out.push(...parseVacancies(page.text));
+      // 振替残回数(同じ画面に載っている。読めなければ古い数を残さない)
+      const left = parseTransferLeft(page.text);
+      if (left === undefined) delete hold.left;
+      else hold.left = left;
     }
     return out;
   };
@@ -552,10 +567,14 @@ export interface GodaiTransferResult {
   source?: string; // 使ったお休みの回 "YYYY-MM-DD"
 }
 const SOURCE_RESTED = '1'; // 振替元一覧(J080)の「振替元振替種類」: 1 = お休み済みでまだ振り替えていない回 / 0 = これからの受講予定
+const SOURCE_LESSON = '0'; // 振替元一覧の「これからの受講予定」(○)の行
 const jpDate = (ymd: string): string => `${Number(ymd.slice(0, 4))}年 ${Number(ymd.slice(4, 6))}月 ${Number(ymd.slice(6, 8))}日`;
 
-export async function requestGodaiTransfer(cred: GodaiCredentials, target: GodaiRestTarget, opts: GodaiOptions & { dryRun?: boolean | undefined } = {}): Promise<GodaiTransferResult> {
+// opts.source("YYYY-MM-DD")を渡すと、お休み済みの回ではなく、その日の受講予定の回(○)を振替元にする(2026-12-11。LINE で本人が選んだ回)
+export async function requestGodaiTransfer(cred: GodaiCredentials, target: GodaiRestTarget, opts: GodaiOptions & { dryRun?: boolean | undefined; source?: string | undefined } = {}): Promise<GodaiTransferResult> {
   const { dryRun = false, log = () => {} } = opts;
+  const wantYmd = (opts.source ?? '').replaceAll('-', '');
+  if (opts.source !== undefined && !/^\d{8}$/.test(wantYmd)) throw new GodaiError('GODAI: 振替元の回の指定が不正です');
   const ymd = target.date.replaceAll('-', '');
   if (!/^\d{8}$/.test(ymd) || !/^\d+$/.test(target.course) || !/^\d{6}$/.test(target.getudo)) throw new GodaiError('GODAI: 振替先のコマの指定が不正です');
   const ym = ymd.slice(0, 6);
@@ -579,7 +598,7 @@ export async function requestGodaiTransfer(cred: GodaiCredentials, target: Godai
     return { status: 'failed' };
   }
 
-  // 7: 振替 → 振替元一覧。お休み済みの回のうち一番古い回
+  // 7: 振替 → 振替元一覧。お休み済みの回のうち一番古い回(source の指定があれば、その日の受講予定の回)
   const list = await session.request(`${furikae}J070?`, { method: 'POST', form: fields });
   if (!titleOf(list.text).includes('振替元一覧')) {
     log(`振替: 振替元一覧が出ませんでした(「${titleOf(list.text).slice(0, 30)}」)`);
@@ -588,12 +607,13 @@ export async function requestGodaiTransfer(cred: GodaiCredentials, target: Godai
   const sources: Record<string, string>[] = [];
   for (const m of list.text.matchAll(/\bid="(J080Form__\d+)"/g)) {
     const row = formFields(list.text, m[1] ?? '');
-    if (row && row['振替元振替種類'] === SOURCE_RESTED && /^\d{8}$/.test(row['振替元予定年月日'] ?? '')) sources.push(row);
+    if (!row || !/^\d{8}$/.test(row['振替元予定年月日'] ?? '')) continue;
+    if (wantYmd ? row['振替元振替種類'] === SOURCE_LESSON && row['振替元予定年月日'] === wantYmd : row['振替元振替種類'] === SOURCE_RESTED) sources.push(row);
   }
   const source = sources.toSorted((a, b) => (a['振替元予定年月日'] ?? '').localeCompare(b['振替元予定年月日'] ?? ''))[0];
   const sourceYmd = source?.['振替元予定年月日'] ?? '';
   if (!source) {
-    log('振替: 使えるお休み(振替残)がありません');
+    log(wantYmd ? '振替: 指定の回が振替元一覧にありません' : '振替: 使えるお休み(振替残)がありません');
     return { status: 'no_source' };
   }
   const sourceIso = `${sourceYmd.slice(0, 4)}-${sourceYmd.slice(4, 6)}-${sourceYmd.slice(6, 8)}`;
@@ -607,7 +627,7 @@ export async function requestGodaiTransfer(cred: GodaiCredentials, target: Godai
     return { status: 'failed' };
   }
   if (dryRun) {
-    log(`振替: 確認画面まで進めました(dry-run。登録していません。使う予定のお休み ${sourceIso})`);
+    log(`振替: 確認画面まで進めました(dry-run。登録していません。振替元 ${sourceIso})`);
     return { status: 'dry', source: sourceIso };
   }
 

@@ -4,6 +4,7 @@
 //   LINE「ふりかえ」→ 見張り中の枠のカード(「＋ 追加」= 日付ピッカー → その曜日のクラスを選ぶ / 「解除」)。見張りの一覧は Worker の KV
 //   Pi が 10 分おきに Worker から一覧をもらい、枠があるときだけ GODAI の空き状況を見る。空いていたら、お休み済みの回(振替残)の
 //   一番古い分を使って振替し、結果を LINE に知らせる(booking/src/godai-watch.ts)
+//   枠を入れるときに「どの回を振り替える?」で、これから受ける回を選ぶこともできる(その回を振替元にして移す。WatchSlot.source)
 //
 //   見張るのは開始の 1 時間前まで(それ以降は振替しない・一覧からも落とす)。振替の取消が無料なのは開講前日の 0 時までなので、
 //   前日・当日に振替した枠は取消が有料(330 円)。カードと知らせで注意を出す
@@ -24,6 +25,9 @@ export interface WatchSlot {
   name: string; // コース名
   course: string;
   coach?: string; // コーチ名(分かっていれば。カードと知らせにはコース名の代わりにこちらを出す = 本人指定)
+  // 振替元にする受講予定の回(2026-12-11。無ければ、お休み済みの回 = 振替残の古い分を使う)
+  source?: string; // "YYYY-MM-DD"
+  sourceStart?: string; // "HH:MM"
 }
 
 export const watchKey = (s: { date: string; course: string }): string => `${s.date}:${s.course}`;
@@ -72,7 +76,19 @@ export function readWatchSlot(v: unknown): WatchSlot | null {
   if (typeof date !== 'string' || typeof start !== 'string' || typeof name !== 'string' || typeof course !== 'string') return null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(start) || !/^\d{1,8}$/.test(course) || !name) return null;
   const coach = coachShown(Reflect.get(v, 'coach'));
-  return { date, start, name: name.slice(0, 20), course, ...(coach ? { coach } : {}) };
+  const source: unknown = Reflect.get(v, 'source');
+  const sourceStart: unknown = Reflect.get(v, 'sourceStart');
+  const from = typeof source === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(source) && typeof sourceStart === 'string' && /^\d{2}:\d{2}$/.test(sourceStart) ? { source, sourceStart } : {};
+  return { date, start, name: name.slice(0, 20), course, ...(coach ? { coach } : {}), ...from };
+}
+
+// 振替元の回の締切(開始の 1 時間前)を過ぎたか。振替元の指定が無い枠は false
+export function sourceClosed(s: WatchSlot, now: number): boolean {
+  return s.source !== undefined && s.sourceStart !== undefined && watchClosed({ date: s.source, start: s.sourceStart }, now);
+}
+// "12/16(水) 20:25"(振替元の回。指定が無ければ '')
+export function sourceText(s: WatchSlot): string {
+  return s.source && s.sourceStart ? restSlotText({ date: s.source, start: s.sourceStart, name: '' }).trim() : '';
 }
 
 // "12/25(金) 20:25 山田 太郎"(コーチ名が無ければコース名)
@@ -85,16 +101,19 @@ const shortDate = (iso: string): string => restSlotText({ date: iso, start: '', 
 // Pi が振替を試みた結果(requestGodaiTransfer の status)→ LINE に知らせる文面。知らせない結果は ''
 export function transferResultText(status: string, s: WatchSlot, source = '', { paid = false }: { paid?: boolean } = {}): string {
   const slot = watchSlotText(s);
-  const from = source ? `\n${shortDate(source)} のお休みの分を使ったッポ` : '';
+  const lesson = sourceText(s);
+  const from = lesson ? `\n${lesson} の回から移したッポ(その回はもう受けないッポ)` : source ? `\n${shortDate(source)} のお休みの分を使ったッポ` : '';
   switch (status) {
     case 'done':
       return `🔁 空きが出たから振替したッポ\n${slot}${from}\nカレンダーにも載せておくッポ。見張りは外したッポ${paid ? `\n⚠ この振替を取り消すと ${CANCEL_FEE_YEN} 円かかるッポ(前日・当日のため)` : ''}`;
+    case 'source_closed':
+      return `振替元の回(${lesson})の 1 時間前を過ぎたから、見張りを外したッポ\n${slot}`;
     case 'dry':
       return `(お試し)空きが出たから、振替の確認画面まで進めたッポ。登録はしていないッポ\n${slot}`;
     case 'already':
       return `この枠はもう受講予定に入っているッポ。見張りは外したッポ\n${slot}`;
     case 'no_source':
-      return `空きが出たけど、使えるお休み(振替残)が無くて振替できなかったッポ… 見張りは外したッポ\n${slot}`;
+      return lesson ? `空きが出たけど、${lesson} の回を振替元に選べなくて振替できなかったッポ… 見張りは外したッポ\n${slot}` : `空きが出たけど、使えるお休み(振替残)が無くて振替できなかったッポ… 見張りは外したッポ\n${slot}`;
     case 'unknown':
       return `空きが出たから振替を送ったけど、結果を確かめられなかったッポ… 見張りは外したッポ\n${slot}\nスクールのマイページで確かめてほしいクル`;
     case 'failed':
