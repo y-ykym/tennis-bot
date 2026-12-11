@@ -424,3 +424,207 @@ export async function requestGodaiRest(cred: GodaiCredentials, target: GodaiRest
     return { status: 'unknown' };
   }
 }
+
+// ============================================================
+// 空き状況の取得と、振替の登録(2026-12-11。LINE の「ふりかえ」で見張りに入れた枠を Pi が取る)
+//
+//   fetchGodaiVacancies(cred, { months, level, hold }) → GodaiVacancy[]
+//     空き状況検索(J060)を月ごとに 1 通信で読む。**空きのある枠だけ**が人数つきで出る(満員の枠は画面に無い)。
+//     hold({ f?: … })を渡すと、ログイン済みの通信係を持ち回して次回もそのまま使う(10 分おきの見張りで毎回ログインしないため)。
+//     ログインが切れていたら 1 回だけ入り直す
+//
+//   requestGodaiTransfer(cred, { date, course, getudo }, { dryRun }) → { status, source? }
+//     1〜4. ログイン → 受講カレンダー
+//     5. その月の受講カレンダーに、もうそのコマがあれば何もしない(already)
+//     6. GET  <振替>/J070?…      空き状況内容。「振替」ボタンが無ければ送らない(full)
+//     7. POST <振替>/J070?       → 振替元一覧(J080)。お休み済みの回(振替元振替種類=1)のうち一番古い回を選ぶ。無ければ no_source
+//     8. POST <振替>/J080/Redirect その行の隠し項目 → 振替確認(J090)
+//     9. POST <振替>/J090        チェックコードと 1 回きりの token = 「登録」(dryRun ならここで止める)。1 回だけ送る
+//    10. 受講カレンダーを取り直し、そのコマが受講予定に入ったかで成否を決める
+//   (2026-12-11 に本人のブラウザで確認画面まで確認。「登録」の先は初回の本番で確かめる)
+//
+// status: done / dry / already / full / no_source / failed / unknown(登録を送ったが確かめられなかった)
+// ============================================================
+export interface GodaiVacancy {
+  date: string; // "YYYY-MM-DD"
+  start: string; // "HH:MM"
+  name: string; // コース名
+  course: string;
+  getudo: string;
+  vacancy: number; // 空き人数(1 以上)
+  coach?: string; // コーチ名(coachCache を渡したときだけ。空き状況内容の画面から)
+}
+export const GODAI_LEVEL = '16'; // コースレベル条件(空き状況検索)。16 = 平日N土日C(初中)
+
+// 空き状況検索(J060)が表示している年月。空き状況検索でなければ ''
+function parseVacancyMonth(html: string): string {
+  const v = inputValue(html, 'id', 'J060DispNengetu');
+  return /^\d{6}$/.test(v) ? v : '';
+}
+// 空き状況検索(J060)の HTML → 空きのある枠。<div id="calendarPanel__12_0" …> <div>13:00 - 土D1C(2)</div> </div>
+export function parseVacancies(html: string): GodaiVacancy[] {
+  const out: GodaiVacancy[] = [];
+  const re = /<div\b[^>]*\bid="calendarPanel__(\d+_\d+)"[^>]*>\s*<div[^>]*>([^<]*)<\/div>/g;
+  for (const m of html.matchAll(re)) {
+    const row = m[1] ?? '';
+    const label = /^(\d{1,2}):(\d{2})\s*-\s*(.+?)\((\d+)\)$/.exec(decodeHtml(m[2] ?? '').trim());
+    const date = /^(\d{4})(\d{2})(\d{2})$/.exec(inputValue(html, 'id', `calendarPanelDate__${row}`));
+    const course = inputValue(html, 'id', `calendarPanelCourse__${row}`);
+    const getudo = inputValue(html, 'id', `calendarPanelGetudo__${row}`);
+    if (!label || !date || !course || !/^\d{6}$/.test(getudo)) continue;
+    const vacancy = Number(label[4]);
+    if (!(vacancy > 0)) continue;
+    out.push({ date: `${date[1]}-${date[2]}-${date[3]}`, start: `${(label[1] ?? '').padStart(2, '0')}:${label[2]}`, name: (label[3] ?? '').trim(), course, getudo, vacancy });
+  }
+  return out;
+}
+
+// ログイン済みの通信係の置き場(呼ぶ側が持ち、次の呼び出しにそのまま渡す)
+export interface GodaiHold {
+  f?: Furikae;
+}
+
+export async function fetchGodaiVacancies(
+  cred: GodaiCredentials,
+  opts: GodaiOptions & { level?: string | undefined; hold?: GodaiHold | undefined; coachCache?: Map<string, string> | undefined } = {}
+): Promise<GodaiVacancy[]> {
+  const { months = GODAI_MONTHS, now = Date.now(), level = GODAI_LEVEL, hold = {}, log = () => {} } = opts;
+  const read = async (f: Furikae): Promise<GodaiVacancy[]> => {
+    const out: GodaiVacancy[] = [];
+    for (const ym of monthsFrom(now, Math.max(1, months))) {
+      const form = { チェックコード: f.checkCd, 選択部門: f.bumon, コースレベル条件: level, コーチ条件: '0', コーチ条件変更フラグ: 'false', 開始時刻条件: '', 開始時刻条件変更フラグ: 'false', 表示年月: ym };
+      const page = await f.session.request(`${f.furikae}J060?`, { method: 'POST', form });
+      if (parseVacancyMonth(page.text) !== ym) throw new GodaiError(`GODAI: ${ym} の空き状況を開けませんでした(「${titleOf(page.text).slice(0, 30)}」)`);
+      out.push(...parseVacancies(page.text));
+    }
+    return out;
+  };
+  let out: GodaiVacancy[] | null = null;
+  if (hold.f) {
+    try {
+      out = await read(hold.f);
+    } catch (e) {
+      // ログイン切れ・一時エラー。入り直して 1 回だけやり直す(認証エラーはここでは起きない。入り直しの中で起きたら上へ)
+      log(`空き状況: 前回のログインでは読めませんでした(${e instanceof Error ? e.name : 'error'})。入り直します`);
+      delete hold.f;
+    }
+  }
+  if (!out) {
+    const f = await openFurikae(cred, opts);
+    hold.f = f;
+    try {
+      out = await read(f);
+    } catch (e) {
+      delete hold.f;
+      throw e;
+    }
+  }
+  out = out.toSorted((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
+  // コーチ名(LINE の「ふりかえ」のカード用)。クラス(曜日 + コース番号)ごとに 1 回だけ空き状況内容(J070)を開き、coachCache に覚える。
+  // 2 回目からは通信しない(代講でその日だけ違っても、クラスの目印としては普段のコーチで足りる)
+  const cache = opts.coachCache;
+  const f = hold.f;
+  if (cache && f) {
+    let lookups = 0;
+    for (const v of out) {
+      const key = `${new Date(`${v.date}T00:00:00Z`).getUTCDay()}:${v.course}`;
+      if (!cache.has(key) && lookups < MAX_COACH_LOOKUPS) {
+        lookups += 1;
+        try {
+          const query = new URLSearchParams({ intBumon: f.bumon, strGetudo: v.getudo, strDate: v.date.replaceAll('-', ''), strCourse: v.course, checkCD: f.checkCd });
+          cache.set(key, parseCoach((await f.session.request(`${f.furikae}J070?${query.toString()}`)).text));
+        } catch (e) {
+          log(`コーチ名を取れませんでした(${e instanceof Error ? e.name : 'error'})`);
+        }
+      }
+      const coach = cache.get(key);
+      if (coach) v.coach = coach;
+    }
+  }
+  log(`空き ${out.length} 枠`);
+  return out;
+}
+
+export type GodaiTransferStatus = 'done' | 'dry' | 'already' | 'full' | 'no_source' | 'failed' | 'unknown';
+export interface GodaiTransferResult {
+  status: GodaiTransferStatus;
+  source?: string; // 使ったお休みの回 "YYYY-MM-DD"
+}
+const SOURCE_RESTED = '1'; // 振替元一覧(J080)の「振替元振替種類」: 1 = お休み済みでまだ振り替えていない回 / 0 = これからの受講予定
+const jpDate = (ymd: string): string => `${Number(ymd.slice(0, 4))}年 ${Number(ymd.slice(4, 6))}月 ${Number(ymd.slice(6, 8))}日`;
+
+export async function requestGodaiTransfer(cred: GodaiCredentials, target: GodaiRestTarget, opts: GodaiOptions & { dryRun?: boolean | undefined } = {}): Promise<GodaiTransferResult> {
+  const { dryRun = false, log = () => {} } = opts;
+  const ymd = target.date.replaceAll('-', '');
+  if (!/^\d{8}$/.test(ymd) || !/^\d+$/.test(target.course) || !/^\d{6}$/.test(target.getudo)) throw new GodaiError('GODAI: 振替先のコマの指定が不正です');
+  const ym = ymd.slice(0, 6);
+  const f = await openFurikae(cred, opts);
+  const { session, furikae } = f;
+  const mine = (html: string): GodaiLesson | undefined => parseLessons(html).find((l) => l.date === target.date && l.course === target.course && l.attending);
+
+  // 5: もう受講予定に入っていないか
+  if (mine((await openMonth(f, ym)).text)) return { status: 'already' };
+
+  // 6: 空き状況内容
+  const query = new URLSearchParams({ intBumon: f.bumon, strGetudo: target.getudo, strDate: ymd, strCourse: target.course, checkCD: f.checkCd });
+  const detail = await session.request(`${furikae}J070?${query.toString()}`);
+  const fields = formFields(detail.text, 'J070Form');
+  if (!fields || !/\bid="J070BtnFurikae"/.test(detail.text)) {
+    log(`振替: 空き状況内容に「振替」ボタンがありません(「${titleOf(detail.text).slice(0, 30)}」)`);
+    return { status: 'full' };
+  }
+  if (fields['振替先日付'] !== ymd || fields['振替先コース'] !== target.course) {
+    log('振替: 空き状況内容のコマが頼んだものと違います');
+    return { status: 'failed' };
+  }
+
+  // 7: 振替 → 振替元一覧。お休み済みの回のうち一番古い回
+  const list = await session.request(`${furikae}J070?`, { method: 'POST', form: fields });
+  if (!titleOf(list.text).includes('振替元一覧')) {
+    log(`振替: 振替元一覧が出ませんでした(「${titleOf(list.text).slice(0, 30)}」)`);
+    return { status: 'full' };
+  }
+  const sources: Record<string, string>[] = [];
+  for (const m of list.text.matchAll(/\bid="(J080Form__\d+)"/g)) {
+    const row = formFields(list.text, m[1] ?? '');
+    if (row && row['振替元振替種類'] === SOURCE_RESTED && /^\d{8}$/.test(row['振替元予定年月日'] ?? '')) sources.push(row);
+  }
+  const source = sources.toSorted((a, b) => (a['振替元予定年月日'] ?? '').localeCompare(b['振替元予定年月日'] ?? ''))[0];
+  const sourceYmd = source?.['振替元予定年月日'] ?? '';
+  if (!source) {
+    log('振替: 使えるお休み(振替残)がありません');
+    return { status: 'no_source' };
+  }
+  const sourceIso = `${sourceYmd.slice(0, 4)}-${sourceYmd.slice(4, 6)}-${sourceYmd.slice(6, 8)}`;
+
+  // 8: その回を選ぶ → 振替確認
+  const confirm = await session.request(`${furikae}J080/Redirect`, { method: 'POST', form: source });
+  const confirmFields = formFields(confirm.text, 'J090Form');
+  const flat = confirm.text.replace(/\s+/g, ' ');
+  if (!confirmFields || !titleOf(confirm.text).includes('振替確認') || !flat.includes(jpDate(ymd)) || !flat.includes(jpDate(sourceYmd)) || !confirmFields.token) {
+    log(`振替: 確認画面が出ませんでした(「${titleOf(confirm.text).slice(0, 30)}」)`);
+    return { status: 'failed' };
+  }
+  if (dryRun) {
+    log(`振替: 確認画面まで進めました(dry-run。登録していません。使う予定のお休み ${sourceIso})`);
+    return { status: 'dry', source: sourceIso };
+  }
+
+  // 9: 登録(1 回だけ)
+  let sent: Page | null = null;
+  try {
+    sent = await session.request(`${furikae}J090`, { method: 'POST', form: confirmFields });
+  } catch (e) {
+    log(`振替: 登録の応答を受け取れませんでした(${e instanceof Error ? e.name : 'error'})`);
+  }
+  if (sent) log(`振替: 登録を送りました(「${titleOf(sent.text).slice(0, 30)}」)`);
+
+  // 10: 受講予定に入ったかで確かめる
+  try {
+    const page = await session.request(`${furikae}J040?`, { method: 'POST', form: { チェックコード: f.checkCd, 選択部門: f.bumon, 表示年月: ym } });
+    if (parseDispMonth(page.text) !== ym) return { status: 'unknown', source: sourceIso };
+    return mine(page.text) ? { status: 'done', source: sourceIso } : { status: 'failed', source: sourceIso };
+  } catch {
+    return { status: 'unknown', source: sourceIso };
+  }
+}

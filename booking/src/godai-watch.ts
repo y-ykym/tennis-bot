@@ -1,0 +1,189 @@
+// ============================================================
+// テニススクール(GODAI)の「空いたら振替」の見張り(2026-12-11)。
+//
+// LINE の「ふりかえ」で入れた枠(Worker の KV)を 10 分おきに読み、枠があるときだけ GODAI の空き状況を見る。
+// 空いていたら、お休み済みの回(振替残)の一番古い分を使って振替し、結果を LINE に知らせて見張りから外す。
+//
+//   const watch = createGodaiWatch({ fetchWatch, fetchVacancies, transfer, drop, notify, resync, mode, log });
+//   watch.start();           // firstMs 後に 1 回、その後は everyMs おき(±jitterMs のぶれ)
+//   await watch.runOnce();   // 今すぐ 1 回
+//
+// 方針:
+//   - 見張る枠が無い回は GODAI に行かない(通信しない)
+//   - 空き状況は 1 か月 1 通信。ログインは持ち回す(呼ぶ側の fetchVacancies が lib/godai.ts の hold を使う)
+//   - 振替は 1 回の見回りで 1 枠だけ(続けて何枠も動かさない)。登録は lib/godai.ts が 1 回だけ送る
+//   - 結果ごと: done / already / no_source / unknown は見張りから外して知らせる。full(先に取られた)は黙って見張りを続ける。
+//     failed は 3 回続いたら外して知らせる。外せなかった枠は、この起動のあいだ二度と振替しない(二重の振替を防ぐ)
+//   - 認証エラーは authPauseMs の間は何もしない(繰り返すとロックの恐れ)
+//   - mode: 'on' / 'dry'(確認画面まで。1 枠につき 1 回だけ試して知らせる)/ 'off'。.env の GODAI_TRANSFER
+// ============================================================
+import { watchKey, watchClosed, cancelPaid, transferResultText } from '../../lib/godai-transfer.ts';
+import type { WatchSlot } from '../../lib/godai-transfer.ts';
+import type { GodaiTransferResult, GodaiRestTarget, GodaiVacancy } from '../../lib/godai.ts';
+import { errorMessage, prop } from './guard.ts';
+import type { Log, TimerHandle, Timers } from './types.ts';
+
+export const GODAI_WATCH_EVERY_MS = 10 * 60 * 1000;
+export const GODAI_WATCH_FIRST_MS = 3 * 60 * 1000;
+export const GODAI_WATCH_JITTER_MS = 30 * 1000;
+const AUTH_PAUSE_MS = 24 * 60 * 60 * 1000;
+const MAX_FAILS = 3;
+export type GodaiWatchMode = 'on' | 'dry' | 'off';
+
+export function createGodaiWatch({
+  fetchWatch,
+  fetchVacancies,
+  transfer,
+  drop,
+  notify,
+  resync = () => {},
+  mode = 'on',
+  log = () => {},
+  everyMs = GODAI_WATCH_EVERY_MS,
+  firstMs = GODAI_WATCH_FIRST_MS,
+  jitterMs = GODAI_WATCH_JITTER_MS,
+  authPauseMs = AUTH_PAUSE_MS,
+  now = Date.now,
+  random = Math.random,
+  timers = { setTimeout, clearTimeout },
+}: {
+  fetchWatch: () => Promise<WatchSlot[]>;
+  fetchVacancies: (months: number) => Promise<GodaiVacancy[]>;
+  transfer: (target: GodaiRestTarget, opts: { dryRun: boolean }) => Promise<GodaiTransferResult>;
+  drop: (slot: WatchSlot) => Promise<unknown>;
+  notify: (text: string) => unknown;
+  resync?: () => unknown;
+  mode?: GodaiWatchMode;
+  log?: Log;
+  everyMs?: number;
+  firstMs?: number;
+  jitterMs?: number;
+  authPauseMs?: number;
+  now?: () => number;
+  random?: () => number;
+  timers?: Timers;
+}) {
+  let timer: TimerHandle | null = null;
+  let pausedUntil = 0;
+  let running = false;
+  const fails = new Map<string, number>();
+  const finished = new Set<string>(); // もう手を出さない枠(済んだ・あきらめた・dry で試した)
+
+  // 今月から何か月ぶん見ればよいか(一番先の枠の月まで。最大 3)
+  const monthsFor = (slots: WatchSlot[]): number => {
+    const d = new Date(now() + 9 * 3600000);
+    const cur = d.getUTCFullYear() * 12 + d.getUTCMonth();
+    const far = Math.max(...slots.map((s) => Number(s.date.slice(0, 4)) * 12 + Number(s.date.slice(5, 7)) - 1));
+    return Math.min(3, Math.max(1, far - cur + 1));
+  };
+
+  // 見張りから外して知らせる
+  async function finish(slot: WatchSlot, status: string, source = ''): Promise<void> {
+    finished.add(watchKey(slot));
+    try {
+      await drop(slot);
+    } catch (e) {
+      log(`[振替] 見張りから外せませんでした(この起動のあいだは手を出しません): ${errorMessage(e)}`);
+    }
+    const text = transferResultText(status, slot, source, { paid: cancelPaid(slot, now()) });
+    if (text) await Promise.resolve(notify(text)).catch((e: unknown) => log(`[振替] 結果を知らせられませんでした: ${errorMessage(e)}`));
+  }
+
+  // 1 回ぶん。戻り値: 'off' | 'paused' | 'busy' | 'idle'(見張る枠なし)| 'none'(空きなし)| 'watch-failed' | 'fetch-failed' | 'auth' | 振替の status
+  async function runOnce(): Promise<string> {
+    if (mode === 'off') return 'off';
+    if (now() < pausedUntil) return 'paused';
+    if (running) return 'busy';
+    running = true;
+    try {
+      let slots: WatchSlot[];
+      try {
+        slots = (await fetchWatch()).filter((s) => !watchClosed(s, now()) && !finished.has(watchKey(s)));
+      } catch (e) {
+        log(`[振替] 見張りの一覧を読めませんでした: ${errorMessage(e)}`);
+        return 'watch-failed';
+      }
+      if (slots.length === 0) return 'idle';
+      let hit: { slot: WatchSlot; vacancy: GodaiVacancy } | undefined;
+      try {
+        const vacancies = await fetchVacancies(monthsFor(slots));
+        for (const slot of slots) {
+          const vacancy = vacancies.find((v) => watchKey(v) === watchKey(slot));
+          if (vacancy) {
+            hit = { slot, vacancy };
+            break;
+          }
+        }
+      } catch (e) {
+        if (prop(e, 'name') === 'GodaiAuthError') {
+          pausedUntil = now() + authPauseMs;
+          log(`[振替] ログインできませんでした。${Math.round(authPauseMs / 3600000)} 時間は見張りを止めます`);
+          return 'auth';
+        }
+        log(`[振替] 空き状況を読めませんでした(次の回にやり直します): ${errorMessage(e)}`);
+        return 'fetch-failed';
+      }
+      if (!hit) return 'none';
+      const { slot, vacancy } = hit;
+      const key = watchKey(slot);
+      log(`[振替] 空きが出ました: ${slot.date} ${slot.start} ${slot.name}(空き ${vacancy.vacancy})`);
+      let result: GodaiTransferResult;
+      try {
+        result = await transfer({ date: slot.date, course: slot.course, getudo: vacancy.getudo }, { dryRun: mode === 'dry' });
+      } catch (e) {
+        if (prop(e, 'name') === 'GodaiAuthError') {
+          pausedUntil = now() + authPauseMs;
+          log('[振替] ログインできませんでした。見張りを止めます');
+          return 'auth';
+        }
+        log(`[振替] 失敗(登録を送る前): ${errorMessage(e)}`);
+        result = { status: 'failed' };
+      }
+      log(`[振替] ${result.status}: ${slot.date} ${slot.start} ${slot.name}`);
+      if (result.status === 'full') return 'full'; // 先に取られた。見張りを続ける
+      if (result.status === 'failed') {
+        const n = (fails.get(key) ?? 0) + 1;
+        fails.set(key, n);
+        if (n >= MAX_FAILS) await finish(slot, 'failed');
+        return 'failed';
+      }
+      if (result.status === 'dry') {
+        // お試し: 見張りは残す(本番に切り替えたら取りに行く)。同じ枠を 10 分おきに知らせないよう、この起動では 1 回だけ
+        finished.add(key);
+        await Promise.resolve(notify(transferResultText('dry', slot))).catch((e: unknown) => log(`[振替] 結果を知らせられませんでした: ${errorMessage(e)}`));
+        return 'dry';
+      }
+      await finish(slot, result.status, result.source);
+      if (result.status === 'done' || result.status === 'unknown') {
+        void Promise.resolve()
+          .then(resync)
+          .catch((e: unknown) => log(`[振替] 受講予定の取り直しに失敗: ${errorMessage(e)}`));
+      }
+      return result.status;
+    } finally {
+      running = false;
+    }
+  }
+
+  function schedule(ms: number): void {
+    timer = timers.setTimeout(() => {
+      void runOnce()
+        .catch((e: unknown) => log(`[振替] 見回りで例外: ${errorMessage(e)}`))
+        .finally(() => {
+          if (timer !== null) schedule(everyMs + Math.round((random() * 2 - 1) * jitterMs));
+        });
+    }, ms);
+  }
+
+  return {
+    runOnce,
+    start(): void {
+      if (timer !== null || mode === 'off') return;
+      schedule(firstMs);
+    },
+    stop(): void {
+      if (timer !== null) timers.clearTimeout(timer);
+      timer = null;
+    },
+  };
+}

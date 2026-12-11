@@ -59,6 +59,8 @@ import { buildAutoSettingsFlex, autoSettingsText, buildPickFlex, pickText } from
 import { fetchTennisbearEvents } from './tennisbear.ts';
 import { syncGodaiLessons } from './calendar-sync.ts';
 import { saveGodaiLessons } from './godai-rest.ts';
+import { saveGodaiClasses, loadWatch, dropWatch, TRANSFER_PERSON } from './godai-transfer.ts';
+import { watchKey } from '../../lib/godai-transfer.ts';
 import type { GodaiSource } from './calendar-sync.ts';
 import { errorMessage, errorName, isObject, isRecord, isUnknownArray, kvOf, parseJson, prop, str } from './guard.ts';
 import type { HourRow, ParkRow, PickModel, SettingsModel, SlotRow } from './auto-flex.ts';
@@ -743,7 +745,20 @@ export async function handleAuto(request: Request, env: Env, ctx: Pick<Execution
     const dryRun = field('dryRun') === true;
     // LINE の「おやすみ」の一覧に使うので、KV にも控える(godai-rest.ts。失敗してもカレンダーの同期は続ける)
     if (!dryRun && env.BOOKING_KV) await saveGodaiLessons(env, person, raw, now).catch((e: unknown) => console.error(`[godai] 受講予定を KV に控えられませんでした: ${errorMessage(e)}`));
+    // 「ふりかえ」で選べるクラスの一覧も貯める(godai-transfer.ts。空き枠 vacancies は Pi が一緒に届ける。無くてもよい)
+    const vacancies = field('vacancies');
+    if (!dryRun && env.BOOKING_KV) await saveGodaiClasses(env, person, [...raw, ...(isUnknownArray(vacancies) ? vacancies.slice(0, MAX_GODAI_LESSONS) : [])]).catch((e: unknown) => console.error(`[godai] クラスの一覧を KV に控えられませんでした: ${errorMessage(e)}`));
     return Response.json({ [person]: await sync(person, lessons, { dryRun, now }) });
+  }
+  // GODAI の「空いたら振替」の見張り(2026-12-11。godai-transfer.ts)。Pi が 10 分おきに一覧を読み、振替できたら(またはあきらめたら)外す
+  if (p === '/auto/godai-watch' && request.method === 'GET') {
+    return Response.json({ watch: await loadWatch(env, TRANSFER_PERSON, now) });
+  }
+  if (p === '/auto/godai-watch-done' && request.method === 'POST') {
+    const date = field('date');
+    const course = field('course');
+    if (typeof date !== 'string' || typeof course !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{1,8}$/.test(course)) return new Response('bad request', { status: 400 });
+    return Response.json({ dropped: await dropWatch(env, TRANSFER_PERSON, watchKey({ date, course }), now) });
   }
   if (p === '/auto/tennisbear' && request.method === 'POST') {
     const person = field('person');

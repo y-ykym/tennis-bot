@@ -1,0 +1,126 @@
+// GODAI の「空いたら振替」の見張り(src/godai-watch.ts)。GODAI・Worker への通信は偽物
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createGodaiWatch } from '../src/godai-watch.ts';
+
+const NOW = Date.parse('2026-12-11T12:00:00+09:00');
+const SLOT = { date: '2026-12-25', start: '20:25', name: '金N2C', course: '5345' };
+const VAC = { ...SLOT, getudo: '202610', vacancy: 1 };
+const tick = () => new Promise((r) => setImmediate(r));
+
+function setup({ watch = [SLOT], vacancies = [VAC], results = [{ status: 'done', source: '2026-11-18' }], mode = 'on', vacFail = null, dropFail = false } = {}) {
+  const s = { transfers: [], drops: [], notes: [], logs: [], resyncs: 0, vacCalls: [], now: NOW, watch, vacancies, vacFail };
+  s.w = createGodaiWatch({
+    fetchWatch: async () => s.watch,
+    fetchVacancies: async (months) => {
+      s.vacCalls.push(months);
+      if (s.vacFail) throw s.vacFail;
+      return s.vacancies;
+    },
+    transfer: async (target, opts) => {
+      s.transfers.push([target, opts]);
+      const r = results[Math.min(s.transfers.length, results.length) - 1];
+      if (r instanceof Error) throw r;
+      return r;
+    },
+    drop: async (slot) => {
+      if (dropFail) throw new Error('HTTP 502');
+      s.drops.push(slot);
+    },
+    notify: (text) => s.notes.push(text),
+    resync: () => {
+      s.resyncs += 1;
+    },
+    mode,
+    log: (m) => s.logs.push(m),
+    now: () => s.now,
+  });
+  return s;
+}
+
+test('godai-watch: 見張る枠が無ければ GODAI に行かない。空いていなければ振替しない', async () => {
+  const idle = setup({ watch: [] });
+  assert.equal(await idle.w.runOnce(), 'idle');
+  assert.equal(idle.vacCalls.length, 0);
+  const none = setup({ vacancies: [{ ...VAC, course: '5325' }] });
+  assert.equal(await none.w.runOnce(), 'none');
+  assert.equal(none.transfers.length, 0);
+  // 締切(開始の 1 時間前)を過ぎた枠は見ない
+  const late = setup();
+  late.now = Date.parse('2026-12-25T19:30:00+09:00');
+  assert.equal(await late.w.runOnce(), 'idle');
+  // 止めてあれば何もしない
+  const off = setup({ mode: 'off' });
+  assert.equal(await off.w.runOnce(), 'off');
+});
+
+test('godai-watch: 空いたら振替 → 見張りから外す → 知らせる → 受講予定を取り直す(空きを見つけた時の年月度を使う)', async () => {
+  const s = setup();
+  assert.equal(await s.w.runOnce(), 'done');
+  assert.deepEqual(s.transfers, [[{ date: '2026-12-25', course: '5345', getudo: '202610' }, { dryRun: false }]]);
+  assert.deepEqual(s.drops, [SLOT]);
+  assert.match(s.notes[0], /振替したッポ\n12\/25\(金\) 20:25 金N2C\n11\/18\(水\) のお休みの分/);
+  await tick();
+  assert.equal(s.resyncs, 1);
+  assert.deepEqual(s.vacCalls, [1], '12 月の枠だけなら 1 か月ぶん');
+  // 来月の枠があれば 2 か月ぶん見る
+  const jan = setup({ watch: [{ ...SLOT, date: '2027-01-08' }], vacancies: [] });
+  await jan.w.runOnce();
+  assert.deepEqual(jan.vacCalls, [2]);
+});
+
+test('godai-watch: 前日・当日に振替できたら、取消が有料だと添える(それより前は添えない)', async () => {
+  const early = setup();
+  await early.w.runOnce();
+  assert.doesNotMatch(early.notes[0], /330 円/);
+  const paid = setup();
+  paid.now = Date.parse('2026-12-25T15:00:00+09:00');
+  assert.equal(await paid.w.runOnce(), 'done');
+  assert.match(paid.notes[0], /⚠ この振替を取り消すと 330 円かかるッポ/);
+});
+
+test('godai-watch: 見張りから外せなくても、同じ枠を二度は振替しない', async () => {
+  const s = setup({ dropFail: true });
+  assert.equal(await s.w.runOnce(), 'done');
+  assert.equal(await s.w.runOnce(), 'idle');
+  assert.equal(s.transfers.length, 1);
+  assert.equal(s.notes.length, 1);
+});
+
+test('godai-watch: 先に取られたら黙って続ける。失敗は 3 回で外す。使えるお休みが無ければ外す', async () => {
+  const full = setup({ results: [{ status: 'full' }] });
+  assert.equal(await full.w.runOnce(), 'full');
+  assert.equal(await full.w.runOnce(), 'full');
+  assert.deepEqual([full.drops.length, full.notes.length], [0, 0]);
+  const failed = setup({ results: [{ status: 'failed' }, new Error('HTTP 500'), { status: 'failed' }] });
+  assert.equal(await failed.w.runOnce(), 'failed');
+  assert.equal(await failed.w.runOnce(), 'failed');
+  assert.equal(failed.drops.length, 0);
+  assert.equal(await failed.w.runOnce(), 'failed');
+  assert.equal(failed.drops.length, 1);
+  assert.match(failed.notes[0], /3 回失敗/);
+  assert.equal(await failed.w.runOnce(), 'idle');
+  const none = setup({ results: [{ status: 'no_source' }] });
+  assert.equal(await none.w.runOnce(), 'no_source');
+  assert.equal(none.drops.length, 1);
+  assert.match(none.notes[0], /使えるお休み\(振替残\)が無くて/);
+  await tick();
+  assert.equal(none.resyncs, 0);
+});
+
+test('godai-watch: dry は確認画面までを 1 回だけ試し、見張りは残す。認証エラーは 24 時間止める', async () => {
+  const dry = setup({ mode: 'dry', results: [{ status: 'dry', source: '2026-11-18' }] });
+  assert.equal(await dry.w.runOnce(), 'dry');
+  assert.deepEqual(dry.transfers[0][1], { dryRun: true });
+  assert.equal(await dry.w.runOnce(), 'idle');
+  assert.deepEqual([dry.drops.length, dry.notes.length, dry.transfers.length], [0, 1, 1]);
+  const auth = setup({ vacFail: Object.assign(new Error('x'), { name: 'GodaiAuthError' }) });
+  assert.equal(await auth.w.runOnce(), 'auth');
+  assert.equal(await auth.w.runOnce(), 'paused');
+  auth.now += 25 * 3600000;
+  auth.vacFail = null;
+  assert.equal(await auth.w.runOnce(), 'done');
+  const net = setup({ vacFail: new Error('timeout') });
+  assert.equal(await net.w.runOnce(), 'fetch-failed');
+  assert.equal(await net.w.runOnce(), 'fetch-failed', '通信の失敗では止めない');
+});

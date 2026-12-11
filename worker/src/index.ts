@@ -71,6 +71,7 @@ import { buildReservationFlex, buildCancelConfirmFlex, buildCancelResultFlex, ca
 import { signCancelToken, verifyCancelToken, penaltyApplies } from './cancel-token.ts';
 import { attachWeather } from './weather.ts';
 import { handleBooking, startBooking, BOOK_POSTBACK_PREFIX, MSG_BOOK, bookSlotText, relayCancelToPi, relayReservationsToPi, relayRestToPi } from './booking.ts';
+import { WATCH_PREFIX, TRANSFER_COMMAND_TEXT, MSG_TRANSFER_FAILED, buildTransferListReply, handleTransferPostback } from './godai-transfer.ts';
 import { REST_PREFIX, REST_COMMAND_TEXT, MSG_REST_FAILED, buildRestListReply, handleRestPostback } from './godai-rest.ts';
 import { runMonitor } from './monitor.ts';
 import { handleAuto, parkCodeOf, addExcludedSlots, buildAutoSettingsReply, handleAutoPostback, handleAutoSwitchCommand, handleNotifySwitchCommand, AUTO_COMMAND_TEXT, AUTO_ON_TEXT, AUTO_OFF_TEXT, NOTIFY_ON_TEXT, NOTIFY_OFF_TEXT, AUTO_POSTBACK_PREFIX } from './auto.ts';
@@ -258,6 +259,7 @@ async function handleWebhook(request: Request, env: Env, ctx: ExecutionContext):
   const helpCommands = pickTextCommandEvents(rawBody, env.LINE_GROUP_ID, [HELP_COMMAND_TEXT]);
   const eventCommands = pickTextCommandEvents(rawBody, env.LINE_GROUP_ID, [EVENT_COMMAND_TEXT]);
   const restCommands = pickTextCommandEvents(rawBody, env.LINE_GROUP_ID, [REST_COMMAND_TEXT]);
+  const transferCommands = pickTextCommandEvents(rawBody, env.LINE_GROUP_ID, [TRANSFER_COMMAND_TEXT]);
   const postbacks = pickPostbackEvents(rawBody, env.LINE_GROUP_ID);
   console.log(`webhook受信: 対象イベント ${targets.length}件, せってい ${autoCommands.length}件, うけつけ ${cardCommands.length}件, きゃんせる ${contactCommands.length}件, へるぷ ${helpCommands.length}件, いべんと ${eventCommands.length}件, postback ${postbacks.length}件`);
 
@@ -287,6 +289,10 @@ async function handleWebhook(request: Request, env: Env, ctx: ExecutionContext):
   // GODAI のお休み(2026-12-11): KV に控えた受講予定をカードで返すだけ(GODAI には行かない)
   for (const ev of restCommands) {
     ctx.waitUntil(replyRestList(env, ev.replyToken));
+  }
+  // GODAI の「空いたら振替」(2026-12-11): 見張り中の枠のカードを返すだけ(GODAI には行かない)
+  for (const ev of transferCommands) {
+    ctx.waitUntil(replyRestList(env, ev.replyToken, { build: buildTransferListReply, failText: MSG_TRANSFER_FAILED, tag: 'transfer' }));
   }
   for (const ev of postbacks) {
     ctx.waitUntil(handlePostback(env, ev.replyToken, ev.postback.data, ev.postback.params));
@@ -406,21 +412,26 @@ async function replyEvents(env: Env, replyToken: string): Promise<void> {
 }
 
 // GODAI のお休み: これからの受講予定のカードを reply する(waitUntil 内。例外は全て握ってログに出す)
-async function replyRestList(env: Env, replyToken: string): Promise<void> {
+// 「ふりかえ」の見張りのカードも同じ形なので、作る関数を差し替えて使う
+async function replyRestList(
+  env: Env,
+  replyToken: string,
+  { build = buildRestListReply, failText = MSG_REST_FAILED, tag = 'rest' }: { build?: (env: Env) => Promise<Reply>; failText?: string; tag?: string } = {}
+): Promise<void> {
   const started = Date.now();
   let reply: Reply;
   try {
-    reply = await buildRestListReply(env);
+    reply = await build(env);
   } catch (e) {
-    console.error(`[rest] 一覧の作成に失敗: ${errorMessage(e)}`);
-    reply = { text: MSG_REST_FAILED };
+    console.error(`[${tag}] 一覧の作成に失敗: ${errorMessage(e)}`);
+    reply = { text: failText };
   }
   try {
     if (reply.flex) await replyFlexOrText(env, replyToken, reply.flex, reply.text);
     else await replyText(env.LINE_CHANNEL_ACCESS_TOKEN, replyToken, reply.text);
-    console.log(`[rest] 一覧を返信しました (${Date.now() - started}ms)`);
+    console.log(`[${tag}] 一覧を返信しました (${Date.now() - started}ms)`);
   } catch (e) {
-    console.error(`[rest] 一覧の返信に失敗 (${Date.now() - started}ms): ${errorMessage(e)}`);
+    console.error(`[${tag}] 一覧の返信に失敗 (${Date.now() - started}ms): ${errorMessage(e)}`);
   }
 }
 
@@ -722,6 +733,8 @@ export async function buildPostbackReply(
   if (data === POSTBACK_NO) return { text: MSG_CANCEL_DECLINED };
   // GODAI のお休み(確認カード・「はい」・「いいえ」)。キャンセル機能の ON/OFF とは独立
   if (data.startsWith(REST_PREFIX)) return handleRestPostback(env, data, { now, relay: restViaPi });
+  // GODAI の「空いたら振替」(日付を選んだ・見張りに追加・解除)
+  if (data.startsWith(WATCH_PREFIX)) return handleTransferPostback(env, data, params, { now });
   // フェーズ3 「せってい」カードのボタン(除外日の追加・解除、除外枠の解除)
   if (data.startsWith(AUTO_POSTBACK_PREFIX)) {
     if (!env.BOOKING_SIGNING_SECRET || !env.BOOKING_KV) return { text: MSG_AUTO_UNAVAILABLE };

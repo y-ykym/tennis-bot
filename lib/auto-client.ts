@@ -24,6 +24,8 @@
 // ============================================================
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { isAutoState, isCancelLineResponse, isCancelResponse, isExclusions, isPlansResponse, isTennisbearPlansResponse, isUnknownArray, toError } from './guard.ts';
+import { readWatchSlot } from './godai-transfer.ts';
+import type { WatchSlot } from './godai-transfer.ts';
 import type { AutoState, CancelLineResponse, CancelResponse, Exclusions, Person, Plan, PlansResponse, SlotRef, TennisbearPlansResponse } from './types.ts';
 
 // 予定の一覧が実際に入っている応答
@@ -144,8 +146,20 @@ function triggerCalendarSync(base: string, secret: string, person: Person, { dry
 
 // Pi が取った GODAI の受講予定を Worker へ届ける(Worker がその人のカレンダーの GODAI の予定だけを直す。2026-12-11)。
 // 応答は { [person]: 同期の結果 }。中身は呼ぶ側が確かめながら読む
-function sendGodaiLessons(base: string, secret: string, person: Person, lessons: readonly unknown[], { dryRun = false }: { dryRun?: boolean } = {}): Promise<unknown> {
-  return call(base, secret, 'POST', '/auto/godai-lessons', { person, lessons, dryRun }, { timeoutMs: SYNC_TIMEOUT_MS });
+// vacancies(空き枠。あれば)は、LINE の「ふりかえ」で選べるクラスの一覧を Worker が貯めるのに使う
+function sendGodaiLessons(base: string, secret: string, person: Person, lessons: readonly unknown[], { dryRun = false, vacancies }: { dryRun?: boolean; vacancies?: readonly unknown[] | undefined } = {}): Promise<unknown> {
+  return call(base, secret, 'POST', '/auto/godai-lessons', { person, lessons, dryRun, ...(vacancies ? { vacancies } : {}) }, { timeoutMs: SYNC_TIMEOUT_MS });
+}
+
+// GODAI の「空いたら振替」の見張りの一覧(Worker の KV)を読む / 1 枠外す(2026-12-11)。通信の失敗・形の違いは throw
+async function fetchGodaiWatch(base: string, secret: string): Promise<WatchSlot[]> {
+  const data = await call(base, secret, 'GET', '/auto/godai-watch');
+  const list: unknown = typeof data === 'object' && data !== null ? Reflect.get(data, 'watch') : undefined;
+  if (!isUnknownArray(list)) throw new Error('Worker の応答の形が想定外です /auto/godai-watch');
+  return list.map(readWatchSlot).filter((s): s is WatchSlot => s !== null);
+}
+function dropGodaiWatch(base: string, secret: string, slot: { date: string; course: string }): Promise<unknown> {
+  return call(base, secret, 'POST', '/auto/godai-watch-done', { date: slot.date, course: slot.course });
 }
 
 async function fetchPlans(base: string, secret: string): Promise<PlansResponseWithPlans | null> {
@@ -171,4 +185,4 @@ async function fetchPlansOrThrow(base: string, secret: string): Promise<PlansRes
   return data == null ? null : expectShape(data, isPlansResponse, '/auto/plans');
 }
 
-export { signRequest, verifySignedRequest, cancelLineViaWorker, reservationsLineViaWorker, fetchAutoState, sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlans, fetchPlansOrThrow, triggerCalendarSync, sendGodaiLessons, cancelReservationViaWorker };
+export { signRequest, verifySignedRequest, cancelLineViaWorker, reservationsLineViaWorker, fetchAutoState, sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlans, fetchPlansOrThrow, triggerCalendarSync, sendGodaiLessons, fetchGodaiWatch, dropGodaiWatch, cancelReservationViaWorker };

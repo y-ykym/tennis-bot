@@ -74,7 +74,10 @@ import { codeHash, configSnapshot } from '../src/boot-info.ts';
 import { createAutoRunner, createScraper } from '../src/auto-runner.ts';
 import { createCalendarSyncRequester } from '../src/calendar-sync-request.ts';
 import { createGodaiSync } from '../src/godai-sync.ts';
-import { fetchGodaiLessons, requestGodaiRest } from '../../lib/godai.ts';
+import { fetchGodaiLessons, fetchGodaiVacancies, requestGodaiRest, requestGodaiTransfer } from '../../lib/godai.ts';
+import type { GodaiHold } from '../../lib/godai.ts';
+import { createGodaiWatch } from '../src/godai-watch.ts';
+import type { GodaiWatchMode } from '../src/godai-watch.ts';
 import { createGodaiRest } from '../src/godai-rest.ts';
 import type { GodaiRestMode } from '../src/godai-rest.ts';
 import { createCancelRelay } from '../src/cancel-relay.ts';
@@ -83,7 +86,7 @@ import type { AutoRunner } from '../src/auto-runner.ts';
 import type { BookingPayload, BrowserBundle, HandoffInfo, JobKind, LabeledCredentials, LaunchOptions, ReserveOptions, ReserveResult } from '../src/types.ts';
 
 import { jstTodayIso } from '../../lib/date.ts';
-import { sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlansOrThrow, triggerCalendarSync, sendGodaiLessons, cancelReservationViaWorker, cancelLineViaWorker, reservationsLineViaWorker, verifySignedRequest } from '../../lib/auto-client.ts';
+import { sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlansOrThrow, triggerCalendarSync, sendGodaiLessons, fetchGodaiWatch, dropGodaiWatch, cancelReservationViaWorker, cancelLineViaWorker, reservationsLineViaWorker, verifySignedRequest } from '../../lib/auto-client.ts';
 import { AUTO_BOOKING } from '../../lib/config.ts';
 import { slotKey } from '../../lib/auto-rules.ts';
 // 従来の空き通知カード(予約ボタン付き)。予約直前に対象外になった枠を Pi から通知するのに使う。
@@ -400,11 +403,22 @@ function requestCalendarSync(person: unknown, reason: string): void {
 // 会員番号とパスワード(GODAI_USER_A / GODAI_PASS_A)が .env にあるときだけ動く。GODAI_SYNC=0 で止める
 const GODAI_USER = process.env.GODAI_USER_A || '';
 const GODAI_PASS = process.env.GODAI_PASS_A || '';
+const GODAI_CRED = { user: GODAI_USER, password: GODAI_PASS };
+const GODAI_OPTS = { baseUrl: process.env.GODAI_BASE_URL || undefined, log: (m: string) => log(`[godai] ${m}`) };
+const godaiHold: GodaiHold = {}; // 空き状況を読むためのログインの持ち回し
+const godaiCoaches = new Map<string, string>(); // クラス(曜日:コース番号)→ コーチ名。起動のあいだ覚えておく
 let godaiSync: ReturnType<typeof createGodaiSync> | null = null;
 if (GODAI_USER && GODAI_PASS && WORKER_URL && SECRET && process.env.GODAI_SYNC !== '0') {
   godaiSync = createGodaiSync({
     fetchLessons: () => fetchGodaiLessons({ user: GODAI_USER, password: GODAI_PASS }, { baseUrl: process.env.GODAI_BASE_URL || undefined, withCoach: true, log: (m) => log(`[godai] ${m}`) }),
-    send: (lessons) => sendGodaiLessons(WORKER_URL, SECRET, 'A', lessons),
+    // 受講予定と一緒に空き枠も届ける(LINE の「ふりかえ」で選べるクラスの一覧を Worker が貯める)。空きが取れなくても受講予定は届ける
+    send: async (lessons) => {
+      const vacancies = await fetchGodaiVacancies(GODAI_CRED, { ...GODAI_OPTS, hold: godaiHold, coachCache: godaiCoaches }).catch((e: unknown) => {
+        log(`[godai] 空き状況を取れませんでした(受講予定だけ届けます): ${errorMessage(e)}`);
+        return undefined;
+      });
+      return sendGodaiLessons(WORKER_URL, SECRET, 'A', lessons, { vacancies });
+    },
     person: 'A',
     log,
   });
@@ -414,6 +428,22 @@ if (GODAI_USER && GODAI_PASS && WORKER_URL && SECRET && process.env.GODAI_SYNC !
 // LINE の「おやすみ」→「はい」で GODAI にお休みを登録する(src/godai-rest.ts。2026-12-11)。
 // GODAI_REST=dry で確認画面まで(登録しない)、GODAI_REST=0 で止める
 const GODAI_REST_MODE: GodaiRestMode = process.env.GODAI_REST === '0' || !GODAI_USER || !GODAI_PASS ? 'off' : process.env.GODAI_REST === 'dry' ? 'dry' : 'on';
+// LINE の「ふりかえ」で入れた枠を 10 分おきに見張り、空いたら振替する(src/godai-watch.ts。2026-12-11)。
+// GODAI_TRANSFER=dry で確認画面まで(登録しない)、GODAI_TRANSFER=0 で止める
+const GODAI_TRANSFER_MODE: GodaiWatchMode = process.env.GODAI_TRANSFER === '0' || !GODAI_USER || !GODAI_PASS || !WORKER_URL || !SECRET ? 'off' : process.env.GODAI_TRANSFER === 'dry' ? 'dry' : 'on';
+if (GODAI_TRANSFER_MODE !== 'off') {
+  createGodaiWatch({
+    fetchWatch: () => fetchGodaiWatch(WORKER_URL, SECRET),
+    fetchVacancies: (months) => fetchGodaiVacancies(GODAI_CRED, { ...GODAI_OPTS, months, hold: godaiHold }),
+    transfer: (target, { dryRun }) => requestGodaiTransfer(GODAI_CRED, target, { ...GODAI_OPTS, dryRun }),
+    drop: (slot) => dropGodaiWatch(WORKER_URL, SECRET, slot),
+    notify: (text) => lineQueue.send([{ type: 'text', text }], '振替の結果'),
+    resync: () => godaiSync?.runOnce(),
+    mode: GODAI_TRANSFER_MODE,
+    log,
+  }).start();
+  log(`GODAI の振替の見張り: 起動しました(10 分おき・${GODAI_TRANSFER_MODE})`);
+}
 const godaiRest = createGodaiRest({
   rest: (target, { dryRun }) => requestGodaiRest({ user: GODAI_USER, password: GODAI_PASS }, target, { baseUrl: process.env.GODAI_BASE_URL || undefined, dryRun, log: (m) => log(`[godai] ${m}`) }),
   resync: () => godaiSync?.runOnce(),
