@@ -441,7 +441,7 @@ export async function requestGodaiRest(cred: GodaiCredentials, target: GodaiRest
 //     1〜4. ログイン → 受講カレンダー
 //     5. その月の受講カレンダーに、もうそのコマがあれば何もしない(already)
 //     6. GET  <振替>/J070?…      空き状況内容。「振替」ボタンが無ければ送らない(full)
-//     7. POST <振替>/J070?       → 振替元一覧(J080)。お休み済みの回(振替元振替種類=1)のうち一番古い回を選ぶ。無ければ no_source
+//     7. POST <振替>/J070?       → 振替元一覧(J080)。お休み済みの回(振替元振替種類=1 で印が △。● は振替済みの予定なので選ばない)のうち一番古い回を選ぶ。無ければ no_source
 //     8. POST <振替>/J080/Redirect その行の隠し項目 → 振替確認(J090)
 //     9. POST <振替>/J090        チェックコードと 1 回きりの token = 「登録」(dryRun ならここで止める)。1 回だけ送る
 //    10. 受講カレンダーを取り直し、そのコマが受講予定に入ったかで成否を決める
@@ -569,7 +569,8 @@ export interface GodaiTransferResult {
   status: GodaiTransferStatus;
   source?: string; // 使ったお休みの回 "YYYY-MM-DD"
 }
-const SOURCE_RESTED = '1'; // 振替元一覧(J080)の「振替元振替種類」: 1 = お休み済みでまだ振り替えていない回 / 0 = これからの受講予定
+const SOURCE_RESTED = '1'; // 振替元一覧(J080)の「振替元振替種類」: 1 = 私用振替(お休み済みの回 △ と、もう振り替えた先の受講予定 ● の両方)/ 0 = これからの受講予定
+const MARK_RESTED = '△'; // お休み済みでまだ振り替えていない回の印。種類 1 だけで選ぶと ● を選んでしまい、振替済みの予定を動かしかねない(2026-12-22)
 const SOURCE_LESSON = '0'; // 振替元一覧の「これからの受講予定」(○)の行
 const jpDate = (ymd: string): string => `${Number(ymd.slice(0, 4))}年 ${Number(ymd.slice(4, 6))}月 ${Number(ymd.slice(6, 8))}日`;
 
@@ -611,7 +612,9 @@ export async function requestGodaiTransfer(cred: GodaiCredentials, target: Godai
   for (const m of list.text.matchAll(/\bid="(J080Form__\d+)"/g)) {
     const row = formFields(list.text, m[1] ?? '');
     if (!row || !/^\d{8}$/.test(row['振替元予定年月日'] ?? '')) continue;
-    if (wantYmd ? row['振替元振替種類'] === SOURCE_LESSON && row['振替元予定年月日'] === wantYmd : row['振替元振替種類'] === SOURCE_RESTED) sources.push(row);
+    // 行の印(○ △ ● など)は、同じ行(次の </tr> まで)の <div> に 1 文字で入っている
+    const mark = /<div[^>]*>\s*([○△●□■特◎]+)\s*<\/div>/.exec(list.text.slice(m.index).split('</tr>')[0] ?? '')?.[1];
+    if (wantYmd ? row['振替元振替種類'] === SOURCE_LESSON && row['振替元予定年月日'] === wantYmd : row['振替元振替種類'] === SOURCE_RESTED && mark === MARK_RESTED) sources.push(row);
   }
   const source = sources.toSorted((a, b) => (a['振替元予定年月日'] ?? '').localeCompare(b['振替元予定年月日'] ?? ''))[0];
   const sourceYmd = source?.['振替元予定年月日'] ?? '';

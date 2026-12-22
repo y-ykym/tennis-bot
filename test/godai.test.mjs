@@ -255,8 +255,9 @@ test('godai: 空き状況は月ごとに 1 通信。hold を渡すとログイ�
 const J070 = `<title>WEB振替システム(空き状況内容)</title><form action="/kameido_furikae/J070" id="J070Form" method="post"><input type="button" id="J070BtnFurikae" value="振替" />
 <input type="hidden" name="振替先部門" value="411" /><input type="hidden" name="振替先年月度" value="202610" /><input type="hidden" name="振替先日付" value="20261225" /><input type="hidden" name="振替先コース" value="5345" />
 <input type="hidden" name="振替先キャンセル待ち操作" value="0" /><input type="hidden" name="チェックコード" value="CHECK+CD/x==" /></form>`;
-const srcForm = (n, ymd, kind) => `<form action="/kameido_furikae/J080/Redirect" id="J080Form__${n}" method="post"><input type="button" id="J080BtnSelect__${n}" class="J080_btn_select" value="選択" />
-<input type="hidden" name="振替元部門" value="411" /><input type="hidden" name="振替元予定年月日" value="${ymd}" /><input type="hidden" name="振替元振替種類" value="${kind}" /><input type="hidden" name="振替元コース" value="3345" /><input type="hidden" name="チェックコード" value="CHECK+CD/x==" /></form>`;
+const srcForm = (n, ymd, kind, mark = kind === '1' ? '△' : '○') => `<tr><td rowspan="3"><form action="/kameido_furikae/J080/Redirect" id="J080Form__${n}" method="post"><input type="button" id="J080BtnSelect__${n}" class="J080_btn_select" value="選択" />
+<input type="hidden" name="振替元部門" value="411" /><input type="hidden" name="振替元予定年月日" value="${ymd}" /><input type="hidden" name="振替元振替種類" value="${kind}" /><input type="hidden" name="振替元コース" value="3345" /><input type="hidden" name="チェックコード" value="CHECK+CD/x==" /></form></td>
+<td class="text-center"> <div class="px-1 text-center ns_w_4 bg-dark">${mark}</div> </td></tr><tr class="ns_h_0"></tr>`;
 const J080 = `<title>WEB振替システム(振替元一覧)</title><form id="J080Form"><input type="hidden" name="チェックコード" value="x" /></form>${srcForm(0, '20261125', '1')}${srcForm(1, '20261118', '1')}${srcForm(2, '20261216', '0')}`;
 const J090T = `<title>WEB振替システム(振替確認)</title><form action="/kameido_furikae/J090" id="J090Form" method="post"><input name="チェックコード" type="hidden" value="CHECK+CD/x==" /><input name="token" type="hidden" value="tok9" />
 <h5>2026年 11月 18日(水)</h5><h5>2026年 12月 25日(金)</h5><input type="button" id="J090BtnRegist" value="登録" /></form>`;
@@ -285,6 +286,17 @@ test('godai: 振替の登録。空き状況内容 → 振替 → 振替元一覧
   assert.equal(posts(site, '/kameido_furikae/J070')[0].body.振替先日付, '20261225');
   assert.deepEqual(posts(site, '/kameido_furikae/J080/Redirect')[0].body, { 振替元部門: '411', 振替元予定年月日: '20261118', 振替元振替種類: '1', 振替元コース: '3345', チェックコード: 'CHECK+CD/x==' });
   assert.deepEqual(posts(site, '/kameido_furikae/J090').map((c) => c.body), [{ チェックコード: 'CHECK+CD/x==', token: 'tok9' }], '登録は 1 回だけ');
+});
+
+test('godai: 振替元に、もう振り替えた先の受講予定(●)は選ばない(種類は同じ 1。2026-12-22 に 12/24 △ でなく古い 12/23 分の ● を選んで失敗した)', async () => {
+  const list = (...rows) => page(`<title>WEB振替システム(振替元一覧)</title>${rows.join('')}`);
+  const site = moveSite({ 'GET /kameido_furikae/J080': () => list(srcForm(0, '20261118', '1'), srcForm(1, '20261111', '1', '●')) });
+  assert.deepEqual(await requestGodaiTransfer({ user: 'U', password: 'P' }, MOVE, { baseUrl: BASE, now: NOW, fetchFn: site.fetchFn }), { status: 'done', source: '2026-11-18' });
+  assert.equal(posts(site, '/kameido_furikae/J080/Redirect')[0].body.振替元予定年月日, '20261118');
+  // ● しか無ければ振り替えない(次の行の印を読み違えない)
+  const none = moveSite({ 'GET /kameido_furikae/J080': () => list(srcForm(0, '20261111', '1', '●'), srcForm(1, '20261216', '0')) });
+  assert.deepEqual(await requestGodaiTransfer({ user: 'U', password: 'P' }, MOVE, { baseUrl: BASE, now: NOW, fetchFn: none.fetchFn }), { status: 'no_source' });
+  assert.equal(posts(none, '/kameido_furikae/J080/Redirect').length, 0);
 });
 
 test('godai: 振替の dry-run は確認画面で止まる。登録できない場面では登録を送らない', async () => {
