@@ -120,19 +120,38 @@ test('calendar-sync: 差分 = 無いものは追加・違うものは更新・�
   const goneTb = { id: 'g4', ...eventBody({ key: 'tb:888', summary: '🐻 x', location: '', description: '', startMs: jstMs('2026-10-20', '09:00'), endMs: jstMs('2026-10-20', '11:00') }) };
   const manual = { id: 'g5', summary: '歯医者', start: { dateTime: '2026-10-20T09:00:00+09:00' }, end: { dateTime: '2026-10-20T10:00:00+09:00' } };
   const dup = { id: 'g6', ...eventBody(wanted[0]) };
-  const d = diffEvents(wanted, [same, changed, gone, goneTb, manual, dup]);
+  const d = diffEvents(wanted, [same, changed, gone, goneTb, manual, dup], { now: NOW });
   assert.deepEqual(d.inserts.map((w) => w.key), ['tb:1621300']);
   assert.deepEqual(d.updates.map((u) => [u.id, u.w.key]), [['g2', 'tb:1621297']]);
   // 色が付いていない(黄色にする前に作った)予定は更新に回る
   const { colorId: _omit, ...uncolored } = { id: 'g7', ...eventBody(wanted[0]) };
-  assert.deepEqual(diffEvents([wanted[0]], [uncolored]).updates.map((u) => u.id), ['g7']);
+  assert.deepEqual(diffEvents([wanted[0]], [uncolored], { now: NOW }).updates.map((u) => u.id), ['g7']);
   assert.deepEqual(d.deletes.map((x) => [x.id, x.reason]), [['g6', 'duplicate'], ['g3', 'gone'], ['g4', 'gone']]);
   // 都が取れなかった回: site: は消さない(tb: は消す)
-  const d2 = diffEvents(wanted, [same, changed, gone, goneTb, manual], { allowDelete: { site: false, tb: true } });
+  const d2 = diffEvents(wanted, [same, changed, gone, goneTb, manual], { allowDelete: { site: false, tb: true }, now: NOW });
   assert.deepEqual(d2.deletes.map((x) => x.id), ['g4']);
   // Google が返す dateTime がオフセット違い(Z)でも同じ時刻なら更新しない
   const sameZ = { ...same, start: { dateTime: '2026-10-10T10:00:00Z' }, end: { dateTime: '2026-10-10T12:00:00Z' } };
-  assert.equal(diffEvents(wanted, [sameZ, changed]).updates.length, 1);
+  assert.equal(diffEvents(wanted, [sameZ, changed], { now: NOW }).updates.length, 1);
+});
+
+test('calendar-sync: 都の予約は開始の 3 時間前を過ぎたら、一覧から消えても残す(受付済み)。テニスベア・重複・LINE からの取消は従来どおり消す', async () => {
+  const at = (hhmm) => jstMs('2026-10-08', hhmm);
+  const ev = (id, key, start = '19:00') => ({ id, ...eventBody({ key, summary: '🎾 x', location: '', description: '', startMs: at(start), endMs: at(start) + 7200000 }) });
+  const gone = ev('g1', 'site:1');
+  const ids = (now, events = [gone]) => diffEvents([], events, { now }).deletes.map((x) => x.id);
+  assert.deepEqual(ids(at('15:59')), ['g1'], '3 時間前より前は取消とみなして消す');
+  assert.deepEqual(ids(at('16:00')), [], 'ちょうど 3 時間前から残す');
+  assert.deepEqual(ids(at('23:00')), [], '終わった後も残す');
+  assert.deepEqual(diffEvents([], [gone], { now: at('18:15') }).kept, ['site:1']);
+  assert.deepEqual(ids(at('18:15'), [ev('t1', 'tb:1')]), ['t1'], 'テニスベアは対象外');
+  assert.deepEqual(ids(at('18:15'), [gone, ev('g2', 'site:1')]), ['g2'], '重複は消して 1 件残す');
+  assert.deepEqual(ids(at('18:15'), [{ ...gone, start: {} }]), ['g1'], '開始が読めなければ従来どおり消す');
+  // 同期を通しても残り、LINE からのキャンセルなら消える
+  const gcal = fakeGcal({ 'a@gmail.com': [gone] });
+  const st = await syncPerson(gcal, { slot: 'A', calendarId: 'a@gmail.com', wanted: [], allowDelete: { site: true, tb: true }, now: at('18:15') });
+  assert.deepEqual([st.deleted, st.remaining, gcal.calendars['a@gmail.com'].length], [0, 0, 1]);
+  assert.equal(await removeCalendarEvent(ENV, 'A', 'site:1', { gcal }), 1);
 });
 
 test('calendar-sync: 1 人ぶんの同期は 削除 → 追加 → 更新 の順に、合計 20 件まで。残りは次回', async () => {

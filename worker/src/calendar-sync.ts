@@ -14,6 +14,9 @@
 // ルール(本人決定 2026-10-08):
 //   - 都の予約は全件。テニスベアは確定した参加・主催のみ(tbStatus が空のもの)。キャンセル待ち・承認待ち・中止は対象外で、
 //     いったん載っていた予定がその状態になったら次の同期で消える
+//   - 都の予約は、開始の 3 時間前(KEEP_BEFORE_START_MS)を過ぎたら、予約一覧から消えてもカレンダーに残す(本人決定 2026-12-22)。
+//     窓口で受付を済ませた予約は一覧から消えるため。直前の電話キャンセルとは見分けられないので、そのときは手で消す。
+//     LINE からのキャンセルは removeCalendarEvent が消すので、時刻に関係なく消える
 //   - 今日(JST)以降だけ。過去の予定は触らない
 //   - タイトル「🎾 公園名」「🐻 イベント名」。場所欄は公園名・会場名。説明欄に予約番号・コート種類 / 主催者・URL
 //   - 色は黄色(colorId '5' = Google の「バナナ」。本人決定 2026-10-08)。色が違う予定は次の同期で直す
@@ -102,6 +105,7 @@ export interface EventDiff {
   inserts: WantedEvent[];
   updates: { id: unknown; w: WantedEvent }[];
   deletes: { id: unknown; key: unknown; reason: string }[];
+  kept: unknown[]; // 一覧から消えたが、受付済みとみなして残した予定の目印
 }
 
 // 1 人ぶんの同期の結果
@@ -168,6 +172,8 @@ export const GODAI_LOCATION = 'GODAI亀戸';
 export const GODAI_DESCRIPTION = 'テニススクール(GODAI亀戸)\n自動登録: テニス予約ボット(GODAI のマイページの受講予定を映しています。お休み・振替にすると次の同期で変わります)';
 // 一覧を取る範囲(今日 0:00 JST からこの日数先まで。都の予約は最長 1 か月強、テニスベアは数か月先もありうる)
 export const LOOKAHEAD_DAYS = 180;
+// 都の予約の予定を、一覧から消えても残し始める時刻(開始の何ミリ秒前から)。受付で一覧から消えたのは早くて開始の 1〜2 時間前(2026-12 の記録)
+export const KEEP_BEFORE_START_MS = 3 * 60 * 60 * 1000;
 export const KV_SYNC_STATE = 'calendar_sync_state';
 export const ALERT_AFTER_MS = 6 * 60 * 60 * 1000;
 export const MSG_CALENDAR_ALERT =
@@ -313,11 +319,13 @@ const sameEvent = (w: WantedEvent, e: unknown): boolean =>
   Date.parse(str(prop(prop(e, 'start'), 'dateTime') || '')) === w.startMs &&
   Date.parse(str(prop(prop(e, 'end'), 'dateTime') || '')) === w.endMs;
 
-// 望む予定とカレンダーにある予定の差分。allowDelete: 元ごとに「消してよいか」(取得に失敗した元は false)
-//   戻り値 { inserts: [w], updates: [{ id, w }], deletes: [{ id, key }] }。同じ目印が 2 件以上あれば 1 件を残して他は削除に回す
-export function diffEvents(wanted: WantedEvent[], existing: unknown[] | null | undefined, { allowDelete = { site: true, tb: true, godai: true } }: { allowDelete?: AllowDelete | undefined } = {}): EventDiff {
+// 望む予定とカレンダーにある予定の差分。allowDelete: 元ごとに「消してよいか」(取得に失敗した元は false)。
+//   都の予約は、開始の KEEP_BEFORE_START_MS 前を過ぎていれば消さずに kept へ入れる
+//   戻り値 { inserts: [w], updates: [{ id, w }], deletes: [{ id, key }], kept: [key] }。同じ目印が 2 件以上あれば 1 件を残して他は削除に回す
+export function diffEvents(wanted: WantedEvent[], existing: unknown[] | null | undefined, { allowDelete = { site: true, tb: true, godai: true }, now = Date.now() }: { allowDelete?: AllowDelete | undefined; now?: number | undefined } = {}): EventDiff {
   const byKey = new Map<unknown, unknown>();
   const deletes: EventDiff['deletes'] = [];
+  const kept: EventDiff['kept'] = [];
   for (const e of existing || []) {
     const key = keyOf(e);
     if (!key) continue;
@@ -335,10 +343,16 @@ export function diffEvents(wanted: WantedEvent[], existing: unknown[] | null | u
   }
   for (const [key, e] of byKey) {
     if (wantedKeys.has(key)) continue;
-    if (!allowDelete[sourceOfKey(key)]) continue;
+    const source = sourceOfKey(key);
+    if (!allowDelete[source]) continue;
+    // 開始時刻が読めない予定は NaN との比較で false になり、従来どおり消す
+    if (source === 'site' && now >= Date.parse(str(prop(prop(e, 'start'), 'dateTime') || '')) - KEEP_BEFORE_START_MS) {
+      kept.push(key);
+      continue;
+    }
     deletes.push({ id: prop(e, 'id'), key, reason: 'gone' });
   }
-  return { inserts, updates, deletes };
+  return { inserts, updates, deletes, kept };
 }
 
 // 1 人ぶんの同期。削除 → 追加 → 更新の順に、合計 maxChanges 件まで。認証・権限のエラーは投げ、それ以外は errors に数えて続ける
@@ -357,8 +371,9 @@ export async function syncPerson(
 ): Promise<SyncStats> {
   const todayMs = jstMs(jstTodayIso(now), '00:00');
   const existing = await gcal.listBotEvents(calendarId, { timeMin: toJstIso(todayMs), timeMax: toJstIso(todayMs + LOOKAHEAD_DAYS * 86400000) });
-  const d = diffEvents(wanted, existing, { allowDelete });
+  const d = diffEvents(wanted, existing, { allowDelete, now });
   const stats: SyncStats = { inserted: 0, updated: 0, deleted: 0, errors: 0, remaining: 0, wanted: wanted.length, existing: existing.length, dryRun };
+  if (d.kept.length) log(`[gcal:${slot}] 予約一覧から消えたが開始の 3 時間前を過ぎているので残します(受付済みとみなす): ${d.kept.map((k) => str(k)).join('・')}`);
   const total = d.deletes.length + d.inserts.length + d.updates.length;
   if (dryRun) {
     stats.remaining = total;
@@ -527,7 +542,7 @@ export async function removeCalendarEvent(env: Env, slot: string, key: string, {
     console.log(`[gcal:${slot}] キャンセル直後の削除: ${n} 件`);
     return n;
   } catch (e) {
-    console.error(`[gcal:${slot}] キャンセル直後の削除に失敗(次の同期で消えます): ${errorMessage(e)}`);
+    console.error(`[gcal:${slot}] キャンセル直後の削除に失敗(開始の 3 時間前までなら次の同期で消えます): ${errorMessage(e)}`);
     return 0;
   }
 }
