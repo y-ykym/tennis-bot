@@ -394,6 +394,8 @@ export async function reserve(slot: ReserveSlot, credentials: MaybeCredentials |
     }
     diag.warmAgeSec = warm.topLoadedAt ? Math.round((Date.now() - warm.topLoadedAt) / 1000) : null; // 先に起こしてから何秒たって使ったか
   }
+  const stepTimeout = options.stepTimeoutMs || STEP_TIMEOUT;
+  page.setDefaultTimeout(stepTimeout); // 先に起こしたブラウザは普段の上限で起きているので、毎回ここで決める
   setPhase(fastInPage ? 'top' : 'ui');
 
   // 人間らしい操作(reCAPTCHA v3 のスコア対策)。実際にマウスを動かして押し、入力に間を置くだけで、
@@ -544,7 +546,7 @@ export async function reserve(slot: ReserveSlot, credentials: MaybeCredentials |
             resolve('alert');
           }
         }, 200);
-        setTimeout(() => clearInterval(t), STEP_TIMEOUT);
+        setTimeout(() => clearInterval(t), stepTimeout);
       });
       const outcome = await Promise.race([
         Promise.all([page.waitForNavigation({ waitUntil: 'domcontentloaded' }), humanClick('[onclick*="submitLogin"]')]).then(() => 'nav' as const),

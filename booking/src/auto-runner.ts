@@ -15,6 +15,7 @@
 //     まず「いま」の時刻で対象かどうかをもう一度判定する(要件 #11。23:59 に見つけて 00:01 に実行すると +3 日 = ペナルティ期間になる。
 //     +4 日の枠は 23:35 以降は自動予約しない)。対象外になっていたら予約せず、Pi 自身が従来の空き通知カード(予約ボタン付き)を送る
 //     (Actions は見つけた時点で「対象枠だから通知しない」と処理済みのことがあるため)。除外日・除外枠になっていたらカードも送らない。
+//     行列で待つ間の照会で枠が消えていたら見送り(ログイン不要。skipped_gone。2026-12-22)。
 //     その利用日の残り枚数が 0 なら見送り(ログイン不要)。
 //     手元の予約一覧(Worker の /auto/plans で 1 時間ごとに取り直す A・B の都の予約。成立分はその場で足す)でその日が上限でも見送り(ログイン不要。2026-11-19)。
 //     次に Worker からその人のテニスベアの予定を取り(/auto/tennisbear。10 分は使い回す)、候補と時間が重なる予定(場所を問わず)、
@@ -225,17 +226,24 @@ export function backoffIntervalMs(consecutiveFailures: number, normalMs: number,
   return Math.max(Math.min(step, max), normalMs);
 }
 
-// その時刻(JST)の POLL_SCHEDULE の行に MAX_BACKOFF_MS があれば、それが間隔を広げる上限(無ければ Infinity)。当たる行の選び方は pollIntervalAt と同じ
-export function backoffCapAt(nowMs: number, schedule: PollScheduleRow[] | null | undefined = AUTO_BOOKING.POLL_SCHEDULE): number {
-  if (!schedule || schedule.length === 0) return Infinity;
+// その時刻(JST)に当たる POLL_SCHEDULE の行(先に書いた行が優先。無ければ null)
+function scheduleRowAt(nowMs: number, schedule: PollScheduleRow[] | null | undefined): PollScheduleRow | null {
   const hhmm = jstHHMM(nowMs);
   const day = new Date(nowMs + 9 * 3600 * 1000).getUTCDate();
-  for (const w of schedule) {
+  for (const w of schedule || []) {
     if (w.DAY != null && w.DAY !== day) continue;
     const hit = w.FROM < w.TO ? hhmm >= w.FROM && hhmm < w.TO : hhmm >= w.FROM || hhmm < w.TO;
-    if (hit) return w.MAX_BACKOFF_MS != null ? w.MAX_BACKOFF_MS : Infinity;
+    if (hit) return w;
   }
-  return Infinity;
+  return null;
+}
+// 当たる行に MAX_BACKOFF_MS があれば、それが間隔を広げる上限(無ければ Infinity)
+export function backoffCapAt(nowMs: number, schedule: PollScheduleRow[] | null | undefined = AUTO_BOOKING.POLL_SCHEDULE): number {
+  return scheduleRowAt(nowMs, schedule)?.MAX_BACKOFF_MS ?? Infinity;
+}
+// 当たる行に STEP_TIMEOUT_MS があれば、その時間帯の自動予約で画面の移動を待つ上限(無ければ null = 普段どおり)
+export function stepTimeoutAt(nowMs: number, schedule: PollScheduleRow[] | null | undefined = AUTO_BOOKING.POLL_SCHEDULE): number | null {
+  return scheduleRowAt(nowMs, schedule)?.STEP_TIMEOUT_MS ?? null;
 }
 
 // 次の照会までの待ち時間: 「前回の開始 + 間隔」を目標にし、既に過ぎていれば MIN_GAP_MS だけ空ける
@@ -257,14 +265,8 @@ export function nextDelayMs({ startedAt, finishedAt, intervalMs, minGapMs = MIN_
 // その時刻(JST)に使う照会間隔。AUTO_BOOKING.POLL_SCHEDULE の時間帯(FROM <= 時刻 < TO)に当たればその間隔、当たらなければ baseIntervalMs。
 // DAY(JST の日。1〜31)がある行はその日だけ当たる。上から順に見て最初に当たった行を使うので、日付つきの行は先に書く(2026-11-21)
 export function pollIntervalAt(nowMs: number, baseIntervalMs: number, schedule: PollScheduleRow[] | null | undefined = AUTO_BOOKING.POLL_SCHEDULE): number {
-  if (!schedule || schedule.length === 0) return baseIntervalMs;
-  const hhmm = jstHHMM(nowMs);
-  const day = new Date(nowMs + 9 * 3600 * 1000).getUTCDate();
-  for (const w of schedule) {
-    if (w.DAY != null && w.DAY !== day) continue;
-    const hit = w.FROM < w.TO ? hhmm >= w.FROM && hhmm < w.TO : hhmm >= w.FROM || hhmm < w.TO;
-    if (hit) return Math.max(w.POLL_INTERVAL_MS, AUTO_BOOKING.MIN_POLL_INTERVAL_MS);
-  }
+  const row = scheduleRowAt(nowMs, schedule);
+  if (row) return Math.max(row.POLL_INTERVAL_MS, AUTO_BOOKING.MIN_POLL_INTERVAL_MS);
   return baseIntervalMs;
 }
 
@@ -790,6 +792,16 @@ export function createAutoRunner({
       }
       return { status: 'skipped', message: again.reason, notified: true };
     }
+    // 直近の照会にこの枠がまだあるか(照会が失敗した回は、その前の結果のまま)
+    const stillVacant = () => lastTargets.some((s) => slotKey(s) === key);
+    // 行列で待っている間に照会で消えていたら、ログインせずに飛ばす(2026-12-22 本人指示。同日 0 時台は先を越された 14 回のうち 13 回が、
+    // 消えたと分かっている枠への挑戦だった)。また現れれば「新しく出た空き」として候補に戻る
+    if (!stillVacant()) {
+      log(`見送り(実行直前): ${describe(c)} (行列で待つ間の空き照会で枠が消えているため。ログインせず)`);
+      attempt(c, 'skipped_gone', '行列で待つ間に枠が消えたため');
+      state.save();
+      return { status: 'skipped', message: '行列で待つ間に枠が消えたため' };
+    }
     // 追加枠(「せってい」で場所と時間を本人が指定した枠。again.allowed)は、1 日の上限・テニスベアの予定・接する別の場所の予約の判定を
     // 掛けない(2026-11-03 本人指示)。時間が重なる都の予約だけは予約直前の一覧で見る(選ぶ時点で予約済みの時間は Worker が出さないので通常は当たらない)
     // 行列で待つ間に、追加枠の名義が付け替えられていたら取らない(次の照会で新しい名義の候補として拾い直す。2026-12-15)
@@ -906,11 +918,10 @@ export function createAutoRunner({
       return null;
     };
     log(`自動予約 開始: ${describe(c)} 予約者=${creds.label}(${c.person})${victims.length ? (crossFrom ? ` [乗り換え・${crossFrom} の予約を取消]` : ` [乗り換え・${victims.length} 件取消]`) : ''}${skipList ? ` [予約前の一覧は省く。手元の一覧 ${Math.round((now() - (local?.at ?? 0)) / 60000)} 分前]` : ''}`);
-    // stillVacant: 直近の照会にこの枠がまだあるか(server.ts が、やり直しの前に見る。消えていればやり直さず taken。2026-11-01)
-    const stillVacant = () => lastTargets.some((s) => slotKey(s) === key);
+    // stillVacant は server.ts も、やり直しの前に見る(消えていればやり直さず taken。2026-11-01)
     const bookOnce = async (): Promise<ReserveResult> => {
       try {
-        return await book(c, { credentials: creds, beforeApply, stillVacant, skipList });
+        return await book(c, { credentials: creds, beforeApply, stillVacant, skipList, stepTimeoutMs: stepTimeoutAt(now()) });
       } catch (e) {
         const m = prop(e, 'message'); // Error でない値を throw されたら、書き換え前と同じく理由なし
         return { status: 'error', message: typeof m === 'string' ? m : undefined };

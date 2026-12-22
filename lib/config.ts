@@ -92,7 +92,10 @@ const AUTO_BOOKING = {
   POLL_SCHEDULE: [
     // MAX_BACKOFF_MS: この時間帯は照会が連続で失敗しても間隔をこれより広げない(2026-11-22 本人指示。22 日 0 時は都サイトが 502 を返し続け、
     //   6 回目の失敗で 15 分空けて 0:10〜0:25 に一度も照会できず、5 分後の再挑戦も動けなかった)
-    { DAY: 22, FROM: '00:00', TO: '01:00', POLL_INTERVAL_MS: 30 * 1000, MAX_BACKOFF_MS: 60 * 1000 },
+    // STEP_TIMEOUT_MS: この時間帯の自動予約は、画面の移動をこの時間までしか待たない(2026-12-22 本人指示。普段は 90 秒 = compose の STEP_TIMEOUT_MS)。
+    //   12/22 0 時台は 18 枠が並ぶ中、応答の無い画面を 90 秒待つことが 2 回あり、その間に他の枠が消えた。進んだ回の 1 画面は最長 約 20 秒。
+    //   「予約」を押した後の待ち(APPLY_TIMEOUT_MS)は変えない(途中で切ると成立したかを見誤る。応答は最長 約 38 秒だった)
+    { DAY: 22, FROM: '00:00', TO: '01:00', POLL_INTERVAL_MS: 30 * 1000, MAX_BACKOFF_MS: 60 * 1000, STEP_TIMEOUT_MS: 45 * 1000 },
     { FROM: '01:00', TO: '02:00', POLL_INTERVAL_MS: 3 * 60 * 1000 },
     { FROM: '02:00', TO: '07:00', POLL_INTERVAL_MS: 10 * 60 * 1000 },
     { FROM: '07:00', TO: '09:00', POLL_INTERVAL_MS: 2 * 60 * 1000 },

@@ -23,6 +23,7 @@ export interface PollScheduleRow {
   TO: string; // JST "HH:MM"
   POLL_INTERVAL_MS: number;
   MAX_BACKOFF_MS?: number; // 連続失敗でも間隔をこれより広げない
+  STEP_TIMEOUT_MS?: number; // 自動予約で画面の移動を待つ上限(無ければ環境変数 STEP_TIMEOUT_MS)
 }
 
 // 空き枠(lib/scrape.ts が返す形)

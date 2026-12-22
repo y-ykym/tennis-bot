@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createAutoRunner, nextDelayMs, jitteredIntervalMs, pollIntervalAt, backoffIntervalMs, backoffCapAt, MIN_GAP_MS, DAY_REMAINING_TTL_MS, AUTH_PAUSE_MS, TB_PLANS_TTL_MS, PARTIAL_CARRY_MAX_MS, SITE_LIST_REFRESH_MS, SITE_LIST_RETRY_MS, SITE_LIST_MAX_AGE_MS } from '../src/auto-runner.ts';
+import { createAutoRunner, nextDelayMs, jitteredIntervalMs, pollIntervalAt, backoffIntervalMs, backoffCapAt, stepTimeoutAt, MIN_GAP_MS, DAY_REMAINING_TTL_MS, AUTH_PAUSE_MS, TB_PLANS_TTL_MS, PARTIAL_CARRY_MAX_MS, SITE_LIST_REFRESH_MS, SITE_LIST_RETRY_MS, SITE_LIST_MAX_AGE_MS } from '../src/auto-runner.ts';
 import { createEventLog, readEvents } from '../src/auto-events.ts';
 import { createAutoState } from '../src/auto-state.ts';
 import { createBookingQueue } from '../src/booking-queue.ts';
@@ -1871,6 +1871,59 @@ test('行列の後ろへ戻す(2026-11-22): 1 枠だけなら戻さず、従来�
   for (let i = 0; i < 5; i++) await flush();
   assert.equal(calls.length, 2);
   assert.ok(!h.logs.some((l) => l.includes('行列の後ろへ戻しました')), h.logs.join('\n'));
+});
+
+test('消えた枠は飛ばす(2026-12-22): 行列で待つ間の照会で消えた枠は予約を始めない。また現れたら候補に戻る', async () => {
+  const calls = [];
+  let release;
+  const h = harness({
+    book: async (c) => {
+      calls.push(c.date);
+      if (calls.length === 1) await new Promise((r) => { release = r; }); // 1 枠目の予約が長引く
+      return { status: 'success', reservationNo: `R${calls.length}`, facility: c.facility };
+    },
+  });
+  await h.runner.tick();
+  const [a, b, c] = ['2026-09-29', '2026-09-30', '2026-10-01'].map((d) => slot('猿江恩賜公園', d, '19:00-21:00'));
+  h.advance(60_000);
+  h.setSlots([a, b, c]);
+  await h.runner.tick();
+  await flush();
+  assert.deepEqual(calls, ['2026-09-29']);
+  // 待っている間に 9/30 が消え、続く照会は失敗(直前の結果のまま判定する)
+  h.advance(30_000);
+  h.setSlots([a, c]);
+  await h.runner.tick();
+  h.advance(30_000);
+  h.setSlots(new Error('HTTP 502'));
+  await h.runner.tick().catch(() => {});
+  release();
+  for (let i = 0; i < 5; i++) await flush();
+  assert.deepEqual(calls, ['2026-09-29', '2026-10-01'], '消えた 9/30 には挑戦しない');
+  assert.equal(h.state.attemptStatus('1040|2026-09-30|19:00'), 'skipped_gone');
+  assert.ok(h.logs.some((l) => l.includes('行列で待つ間の空き照会で枠が消えているため')), h.logs.join('\n'));
+  // また空いたら予約する
+  h.advance(30_000);
+  h.setSlots([b]);
+  await h.runner.tick();
+  for (let i = 0; i < 5; i++) await flush();
+  assert.deepEqual(calls, ['2026-09-29', '2026-10-01', '2026-09-30']);
+});
+
+test('22 日 0 時台(2026-12-22): 画面の移動を待つ上限は 45 秒。ほかの時間は普段どおり(null)。book に渡る', async () => {
+  assert.equal(stepTimeoutAt(Date.parse('2026-12-21T15:10:00Z')), 45_000, '12/22 0:10 JST');
+  assert.equal(stepTimeoutAt(Date.parse('2026-12-21T16:00:00Z')), null, '12/22 1:00 JST');
+  assert.equal(stepTimeoutAt(Date.parse('2026-12-20T15:10:00Z')), null, '12/21 0:10 JST');
+  for (const [start, want] of [['2026-12-21T15:07:00Z', 45_000], ['2026-12-22T03:00:00Z', null]]) {
+    const h = harness({ start: Date.parse(start) });
+    await h.runner.tick();
+    h.advance(30_000);
+    h.setSlots([slot('猿江恩賜公園', '2027-01-04', '19:00-21:00')]);
+    await h.runner.tick();
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(h.bookOpts.length, 1, h.logs.join('\n'));
+    assert.equal(h.bookOpts[0].stepTimeoutMs, want);
+  }
 });
 
 test('22 日 0 時台(2026-11-22): 照会が連続で失敗しても間隔は 1 分より広げない。ほかの時間はこれまでどおり 15 分まで', async () => {

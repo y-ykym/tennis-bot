@@ -223,6 +223,7 @@ export interface ReserveOptions extends LaunchOptions {
   searches?: Record<string, SearchEntry | null | undefined> | null;
   warm?: BrowserBundle | null;
   beforeApply?: BeforeApply | null;
+  stepTimeoutMs?: number | null; // 画面の移動などを待つ上限(無ければ環境変数 STEP_TIMEOUT_MS)
 }
 
 // ---- 予約の行列(src/booking-queue.ts) ----
@@ -353,7 +354,7 @@ export interface WorkerApi {
 }
 
 // 候補 1 件の予約の実行(server が reserve() につなぐ)
-export type BookFn = (candidate: Candidate, opts: { credentials: LabeledCredentials; beforeApply: BeforeApply; stillVacant: () => boolean; skipList: boolean }) => Promise<ReserveResult>;
+export type BookFn = (candidate: Candidate, opts: { credentials: LabeledCredentials; beforeApply: BeforeApply; stillVacant: () => boolean; skipList: boolean; stepTimeoutMs: number | null }) => Promise<ReserveResult>;
 
 // 予約の行列のうち、自動予約が使う分
 export interface QueueApi {

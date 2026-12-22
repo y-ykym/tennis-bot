@@ -247,7 +247,7 @@ async function acquireWarmBrowser(): Promise<BrowserBundle | null> {
 }
 
 // 予約フロー本体(行列の中で呼ばれる)。extra は reserve() への追加オプション(自動予約の reservationList / beforeApply)
-async function runReserve(s: Session, extra: Pick<ReserveOptions, 'reservationList' | 'listAfter' | 'beforeApply'> & { stillVacant?: () => unknown } = {}): Promise<ReserveResult> {
+async function runReserve(s: Session, extra: Pick<ReserveOptions, 'reservationList' | 'listAfter' | 'beforeApply' | 'stepTimeoutMs'> & { stillVacant?: () => unknown } = {}): Promise<ReserveResult> {
   // stillVacant(自動予約のみ): 直近の空き照会にその枠がまだあれば true。false ならやり直し(高速経路 2 回目・UI 操作)を省いて taken で終える
   // (2026-10-26 16:24: 高速経路 2 回が都サイトの一時エラーで失敗 → UI 操作のやり直し 90 秒の間に照会は「枠が消えた」を見ていた)
   const { stillVacant, ...extraOptions } = extra;
@@ -499,7 +499,7 @@ if (AUTO_MODE !== 'off') {
       upgrade: process.env.AUTO_UPGRADE !== '0',
       // 同じ時間の枠は、もう一人の名義で取ってから元の予約を取り消す「名義を替えた乗り換え」(AUTO_UPGRADE_CROSS=0 で止める。2026-11-26)
       crossUpgrade: process.env.AUTO_UPGRADE_CROSS !== '0',
-      book: async (c, { beforeApply, stillVacant, skipList }) => {
+      book: async (c, { beforeApply, stillVacant, skipList, stepTimeoutMs }) => {
         // 空き照会の面数(c.count)を vacant として渡し、高速経路の週データの再確認(5〜10 秒)を飛ばす(2026-11-01)。
         // 2026-10-25 は渡さなかった: サーバーは枠選択 Ajax でも確認画面でも空きを検証せず(送った akiNum が 1 以上なら空きでないセルでも
         // 選べて確認画面に到達)、空きの検証は最後の「予約」送信だけで、先に取られていた回に「予約」を押したときの応答が未確認だったため。
@@ -509,7 +509,7 @@ if (AUTO_MODE !== 'off') {
         const payload = { park: c.park, date: c.date, startHour: Number(c.startHour), people: AUTO_BOOKING.PEOPLE, person: c.person, auto: 1, exp: slotExpiry(c.date, Number(c.startHour)), vacant: Number(c.count) >= 1 ? Number(c.count) : null };
         const token = sign(payload, SECRET);
         const s = newSession(token, payload, 'auto');
-        return runReserve(s, { reservationList: !skipList, listAfter: !!skipList, beforeApply, stillVacant });
+        return runReserve(s, { reservationList: !skipList, listAfter: !!skipList, beforeApply, stillVacant, stepTimeoutMs });
       },
       notify: async (message, what) => {
         if (!LINE.token || !LINE.to) return false;

@@ -27,3 +27,14 @@ test('warm を渡さないときは何も閉じない(エラーにならない)'
   const r = await reserve({ park: '1050', date: '2026-11-05', startHour: 10 }, { userId: '12345678', password: 'x' }, {});
   assert.equal(r.status, 'error');
 });
+
+test('画面の移動を待つ上限(stepTimeoutMs)を、受け取った warm の画面に毎回かける。無ければ普段の上限', async () => {
+  const seen = [];
+  const run = (opts) => {
+    const warm = { ...fakeWarm(), page: { isClosed: () => false, setDefaultTimeout: (ms) => { seen.push(ms); throw new Error('ここまで'); } } };
+    return reserve({ park: '1050', date: '2026-11-05', startHour: 11 }, { userId: '12345678', password: 'x' }, { warm, ...opts });
+  };
+  await assert.rejects(run({ stepTimeoutMs: 45_000 }), /ここまで/);
+  await assert.rejects(run({}), /ここまで/);
+  assert.deepEqual(seen, [45_000, Number(process.env.STEP_TIMEOUT_MS) || 30_000]);
+});
