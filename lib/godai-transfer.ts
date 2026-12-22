@@ -101,6 +101,11 @@ export function watchSlotText(s: WatchSlot): string {
 
 export const shortDate = (iso: string): string => restSlotText({ date: iso, start: '', name: '' }).trim();
 
+// お休みの分(振替残)が 0 回になり、それを使う見張りをまとめて外したときの文面(2026-12-22 本人指示)
+export function noLeftText(slots: WatchSlot[]): string {
+  return `お休みの分(振替残)がもう無いから、見張りを解除したッポ\n${slots.map(watchSlotText).join('\n')}`;
+}
+
 // Pi が振替を試みた結果(requestGodaiTransfer の status)→ LINE に知らせる文面。知らせない結果は ''
 export function transferResultText(status: string, s: WatchSlot, source = '', { paid = false }: { paid?: boolean } = {}): string {
   const slot = watchSlotText(s);

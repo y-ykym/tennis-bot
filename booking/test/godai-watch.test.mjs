@@ -8,8 +8,8 @@ const SLOT = { date: '2026-12-25', start: '20:25', name: '金N2C', course: '5345
 const VAC = { ...SLOT, getudo: '202610', vacancy: 1 };
 const tick = () => new Promise((r) => setImmediate(r));
 
-function setup({ watch = [SLOT], vacancies = [VAC], results = [{ status: 'done', source: '2026-11-18' }], mode = 'on', vacFail = null, dropFail = false } = {}) {
-  const s = { transfers: [], drops: [], notes: [], cards: [], logs: [], resyncs: 0, vacCalls: [], now: NOW, watch, vacancies, vacFail };
+function setup({ watch = [SLOT], vacancies = [VAC], results = [{ status: 'done', source: '2026-11-18' }], mode = 'on', vacFail = null, dropFail = false, left = undefined } = {}) {
+  const s = { transfers: [], drops: [], notes: [], cards: [], logs: [], resyncs: 0, vacCalls: [], now: NOW, watch, vacancies, vacFail, dropFail, left };
   s.w = createGodaiWatch({
     fetchWatch: async () => s.watch,
     fetchVacancies: async (months) => {
@@ -17,6 +17,7 @@ function setup({ watch = [SLOT], vacancies = [VAC], results = [{ status: 'done',
       if (s.vacFail) throw s.vacFail;
       return s.vacancies;
     },
+    transferLeft: () => s.left,
     transfer: async (target, opts) => {
       s.transfers.push([target, opts]);
       const r = results[Math.min(s.transfers.length, results.length) - 1];
@@ -24,7 +25,7 @@ function setup({ watch = [SLOT], vacancies = [VAC], results = [{ status: 'done',
       return r;
     },
     drop: async (slot) => {
-      if (dropFail) throw new Error('HTTP 502');
+      if (s.dropFail) throw new Error('HTTP 502');
       s.drops.push(slot);
     },
     notify: (text, card) => {
@@ -112,6 +113,39 @@ test('godai-watch: 先に取られたら黙って続ける。失敗は 3 回で�
   assert.match(none.notes[0], /お休みの分\(振替残\)が無くて/);
   await tick();
   assert.equal(none.resyncs, 0);
+});
+
+test('godai-watch: お休みの分(振替残)が 0 回なら、それを使う枠をまとめて外して 1 通で知らせる。受ける回から移す枠は残す(2026-12-22)', async () => {
+  const other = { ...SLOT, date: '2026-12-18' };
+  const moved = { ...SLOT, date: '2026-12-24', source: '2026-12-23', sourceStart: '20:25' };
+  const s = setup({ watch: [SLOT, other, moved], left: 0 }); // SLOT は空いているが、使えるお休みが無い
+  assert.equal(await s.w.runOnce(), 'none');
+  assert.deepEqual([s.drops, s.transfers.length], [[SLOT, other], 0]);
+  assert.equal(s.notes.length, 1);
+  assert.equal(s.notes[0], 'お休みの分(振替残)がもう無いから、見張りを解除したッポ\n12/25(金) 20:25 金N2C\n12/18(金) 20:25 金N2C');
+  assert.equal(s.cards[0].contents.header.contents[0].text, '🔁 見張りを解除したッポ');
+  // 受ける回から移す枠は、空けば振り替える
+  s.watch = [moved];
+  s.vacancies = [{ ...VAC, date: '2026-12-24' }];
+  assert.equal(await s.w.runOnce(), 'done');
+  // 後でお休みを入れて同じ枠を足し直したら、また見張る
+  const again = setup({ left: 0 });
+  assert.equal(await again.w.runOnce(), 'no_left');
+  again.left = 1;
+  assert.equal(await again.w.runOnce(), 'done');
+  // 数を読めなかったとき・残っているとき・お試しでは外さない
+  for (const opt of [{ left: undefined }, { left: 1 }, { left: 0, mode: 'dry' }]) {
+    const keep = setup({ ...opt, vacancies: [] });
+    assert.equal(await keep.w.runOnce(), 'none');
+    assert.equal(keep.drops.length, 0);
+  }
+  // 外せなかったら知らせず、次の回にまた外す
+  const retry = setup({ left: 0, dropFail: true });
+  assert.equal(await retry.w.runOnce(), 'no_left');
+  assert.equal(retry.notes.length, 0);
+  retry.dropFail = false;
+  await retry.w.runOnce();
+  assert.deepEqual([retry.drops.length, retry.notes.length], [1, 1]);
 });
 
 test('godai-watch: dry は確認画面までを 1 回だけ試し、見張りは残す。認証エラーは 24 時間止める', async () => {

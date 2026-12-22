@@ -368,4 +368,22 @@ test('godai: 画面の「振替残回数」を読む(期の名前や期間の数
   const hold = { left: 9 };
   await fetchGodaiVacancies({ user: 'U', password: 'P' }, { baseUrl: BASE, now: NOW, fetchFn: site.fetchFn, months: 1, hold });
   assert.equal(hold.left, 2);
+  // 期(3 か月)ごとの数しか出ない(2026-12-22 に確認)。0 回なら前の期も見て、前の期を読めなければ「分からない」
+  const leftOf = async (byMonth, months = 1) => {
+    const seen = [];
+    const st = fakeSite({
+      'POST /kameido_furikae/J060': (call) => {
+        const ym = call.body.表示年月;
+        seen.push(ym);
+        return byMonth[ym] === undefined ? page('<title>x</title>') : page(J060(ym, '') + box(byMonth[ym]));
+      },
+    });
+    const h = {};
+    await fetchGodaiVacancies({ user: 'U', password: 'P' }, { baseUrl: BASE, now: Date.parse('2027-01-31T23:00:00+09:00'), fetchFn: st.fetchFn, months, hold: h });
+    return [h.left, seen];
+  };
+  assert.deepEqual(await leftOf({ 202701: '0回', 202610: '1回' }), [1, ['202701', '202610']]);
+  assert.deepEqual(await leftOf({ 202701: '0回', 202610: '0回' }), [0, ['202701', '202610']]);
+  assert.deepEqual(await leftOf({ 202701: '0回' }), [undefined, ['202701', '202610']]);
+  assert.deepEqual(await leftOf({ 202701: '2回', 202702: '0回' }, 2), [2, ['202701', '202702']]);
 });

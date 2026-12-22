@@ -13,6 +13,7 @@
 //   - 空き状況は 1 か月 1 通信。ログインは持ち回す(呼ぶ側の fetchVacancies が lib/godai.ts の hold を使う)
 //   - 振替は 1 回の見回りで 1 枠だけ(続けて何枠も動かさない)。登録は lib/godai.ts が 1 回だけ送る
 //   - 枠に振替元の回(slot.source)があれば、お休みの分ではなくその回から移す。その回の 1 時間前を過ぎたら外して知らせる
+//   - お休みの分(振替残)が 0 回なら、それを使う枠(slot.source が無い枠)は空いても振り替えられないので、まとめて外して 1 通で知らせる(2026-12-22)
 //   - 結果ごと: done / already / no_source / unknown は見張りから外して知らせる。full(先に取られた)は黙って見張りを続ける。
 //     failed は 3 回続いたら外して知らせる。外せなかった枠は、この起動のあいだ二度と振替しない(二重の振替を防ぐ)
 //   - 認証エラー(会員番号かパスワードが違う)は authPauseMs の間は何もしない(繰り返すとロックの恐れ)。止めたことは LINE に 1 通知らせる
@@ -20,10 +21,10 @@
 //     slowMs(1 時間)おきに広げ、1 回でも読めたら元の間隔に戻す(2026-12-11 本人決定。知らせは送らない)
 //   - mode: 'on' / 'dry'(確認画面まで。1 枠につき 1 回だけ試して知らせる)/ 'off'。.env の GODAI_TRANSFER
 // ============================================================
-import { watchKey, watchClosed, sourceClosed, cancelPaid, transferResultText, MSG_WATCH_AUTH_PAUSED } from '../../lib/godai-transfer.ts';
+import { watchKey, watchClosed, sourceClosed, cancelPaid, transferResultText, noLeftText, MSG_WATCH_AUTH_PAUSED } from '../../lib/godai-transfer.ts';
 import type { WatchSlot } from '../../lib/godai-transfer.ts';
 import type { GodaiTransferResult, GodaiRestTarget, GodaiVacancy } from '../../lib/godai.ts';
-import { buildTransferResultFlex } from './godai-flex.ts';
+import { buildTransferResultFlex, buildNoLeftFlex } from './godai-flex.ts';
 import { errorMessage, prop } from './guard.ts';
 import type { FlexMessage, Log, TimerHandle, Timers } from './types.ts';
 
@@ -41,6 +42,7 @@ export type GodaiWatchMode = 'on' | 'dry' | 'off';
 export function createGodaiWatch({
   fetchWatch,
   fetchVacancies,
+  transferLeft = () => undefined,
   transfer,
   drop,
   notify,
@@ -59,6 +61,7 @@ export function createGodaiWatch({
 }: {
   fetchWatch: () => Promise<WatchSlot[]>;
   fetchVacancies: (months: number) => Promise<GodaiVacancy[]>;
+  transferLeft?: () => number | undefined; // 直前の fetchVacancies で読んだ振替残回数(読めなければ undefined)
   transfer: (target: GodaiRestTarget, opts: { dryRun: boolean; source?: string | undefined }) => Promise<GodaiTransferResult>;
   drop: (slot: WatchSlot) => Promise<unknown>;
   notify: (text: string, card?: FlexMessage | null) => unknown; // card: 振替の結果カード(あればこちらを送る。text は通知用の文字と同じ内容)
@@ -103,6 +106,23 @@ export function createGodaiWatch({
     if (text) await Promise.resolve(notify(text, buildTransferResultFlex(status, slot, source, { paid }))).catch((e: unknown) => log(`[振替] 結果を知らせられませんでした: ${errorMessage(e)}`));
   }
 
+  // お休みの分がもう無い: それを使う枠を外して、まとめて 1 通で知らせる。外せなかった枠は次の回にまた試す
+  // (finished には入れない。後でお休みを入れて同じ枠を足し直したら、また見張れるように)
+  async function dropNoLeft(slots: WatchSlot[]): Promise<void> {
+    const dropped: WatchSlot[] = [];
+    for (const slot of slots) {
+      try {
+        await drop(slot);
+        dropped.push(slot);
+      } catch (e) {
+        log(`[振替] 見張りから外せませんでした(次の回にやり直します): ${errorMessage(e)}`);
+      }
+    }
+    if (dropped.length === 0) return;
+    log(`[振替] お休みの分(振替残)が 0 回なので、見張りを ${dropped.length} 枠外しました`);
+    await Promise.resolve(notify(noLeftText(dropped), buildNoLeftFlex(dropped))).catch((e: unknown) => log(`[振替] 外したことを知らせられませんでした: ${errorMessage(e)}`));
+  }
+
   // ログインできなかった: 見張りを止めて、LINE に 1 通だけ知らせる(止まっている間は runOnce が何もしないので、重ねては送らない)
   async function pauseForAuth(): Promise<void> {
     pausedUntil = now() + authPauseMs;
@@ -110,7 +130,7 @@ export function createGodaiWatch({
     await Promise.resolve(notify(MSG_WATCH_AUTH_PAUSED)).catch((e: unknown) => log(`[振替] 止めたことを知らせられませんでした: ${errorMessage(e)}`));
   }
 
-  // 1 回ぶん。戻り値: 'off' | 'paused' | 'busy' | 'idle'(見張る枠なし)| 'none'(空きなし)| 'watch-failed' | 'fetch-failed' | 'auth' | 振替の status
+  // 1 回ぶん。戻り値: 'off' | 'paused' | 'busy' | 'idle'(見張る枠なし)| 'no_left'(お休みの分が無く全部外した)| 'none'(空きなし)| 'watch-failed' | 'fetch-failed' | 'auth' | 振替の status
   async function runOnce(): Promise<string> {
     if (mode === 'off') return 'off';
     if (now() < pausedUntil) return 'paused';
@@ -128,16 +148,9 @@ export function createGodaiWatch({
       for (const slot of slots.filter((x) => sourceClosed(x, now()))) await finish(slot, 'source_closed');
       slots = slots.filter((x) => !finished.has(watchKey(x)));
       if (slots.length === 0) return 'idle';
-      let hit: { slot: WatchSlot; vacancy: GodaiVacancy } | undefined;
+      let vacancies: GodaiVacancy[];
       try {
-        const vacancies = await fetchVacancies(monthsFor(slots));
-        for (const slot of slots) {
-          const vacancy = vacancies.find((v) => watchKey(v) === watchKey(slot));
-          if (vacancy) {
-            hit = { slot, vacancy };
-            break;
-          }
-        }
+        vacancies = await fetchVacancies(monthsFor(slots));
       } catch (e) {
         if (prop(e, 'name') === 'GodaiAuthError') {
           await pauseForAuth();
@@ -153,6 +166,20 @@ export function createGodaiWatch({
         return 'fetch-failed';
       }
       fetchFails = 0;
+      if (mode === 'on' && transferLeft() === 0) {
+        const useless = slots.filter((s) => s.source === undefined);
+        if (useless.length > 0) await dropNoLeft(useless);
+        slots = slots.filter((s) => s.source !== undefined);
+        if (slots.length === 0) return 'no_left';
+      }
+      let hit: { slot: WatchSlot; vacancy: GodaiVacancy } | undefined;
+      for (const slot of slots) {
+        const vacancy = vacancies.find((v) => watchKey(v) === watchKey(slot));
+        if (vacancy) {
+          hit = { slot, vacancy };
+          break;
+        }
+      }
       if (!hit) return 'none';
       const { slot, vacancy } = hit;
       const key = watchKey(slot);

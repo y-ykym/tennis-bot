@@ -504,18 +504,37 @@ export async function fetchGodaiVacancies(
   opts: GodaiOptions & { level?: string | undefined; hold?: GodaiHold | undefined; coachCache?: Map<string, string> | undefined } = {}
 ): Promise<GodaiVacancy[]> {
   const { months = GODAI_MONTHS, now = Date.now(), level = GODAI_LEVEL, hold = {}, log = () => {} } = opts;
+  const openVacancies = async (f: Furikae, ym: string): Promise<Page> => {
+    const form = { チェックコード: f.checkCd, 選択部門: f.bumon, コースレベル条件: level, コーチ条件: '0', コーチ条件変更フラグ: 'false', 開始時刻条件: '', 開始時刻条件変更フラグ: 'false', 表示年月: ym };
+    const page = await f.session.request(`${f.furikae}J060?`, { method: 'POST', form });
+    if (parseVacancyMonth(page.text) !== ym) throw new GodaiError(`GODAI: ${ym} の空き状況を開けませんでした(「${titleOf(page.text).slice(0, 30)}」)`);
+    return page;
+  };
   const read = async (f: Furikae): Promise<GodaiVacancy[]> => {
     const out: GodaiVacancy[] = [];
+    const lefts: number[] = [];
     for (const ym of monthsFrom(now, Math.max(1, months))) {
-      const form = { チェックコード: f.checkCd, 選択部門: f.bumon, コースレベル条件: level, コーチ条件: '0', コーチ条件変更フラグ: 'false', 開始時刻条件: '', 開始時刻条件変更フラグ: 'false', 表示年月: ym };
-      const page = await f.session.request(`${f.furikae}J060?`, { method: 'POST', form });
-      if (parseVacancyMonth(page.text) !== ym) throw new GodaiError(`GODAI: ${ym} の空き状況を開けませんでした(「${titleOf(page.text).slice(0, 30)}」)`);
+      const page = await openVacancies(f, ym);
       out.push(...parseVacancies(page.text));
-      // 振替残回数(同じ画面に載っている。読めなければ古い数を残さない)
       const left = parseTransferLeft(page.text);
-      if (left === undefined) delete hold.left;
-      else hold.left = left;
+      if (left !== undefined) lefts.push(left);
     }
+    // 振替残回数(同じ画面に載っている。読めなければ古い数を残さない)。画面に出るのは「その月が入る期」(3 か月ごと)の数だけなので、
+    // 期をまたいだら多いほうを使う。お休みは次の期の終わりまで使えるので、0 回なら前の期(3 か月前の画面)も見る(2026-12-22 に実物で確認)。
+    // 前の期を読めなければ「分からない」にする(0 回と言い切ると、まだ使えるお休みの見張りまで外してしまう)
+    let total = lefts.length > 0 ? Math.max(...lefts) : undefined;
+    if (total === 0) {
+      const d = new Date(now + JST_MS);
+      const [prev = ''] = monthsFrom(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 3, 1), 1);
+      try {
+        total = parseTransferLeft((await openVacancies(f, prev)).text);
+      } catch (e) {
+        total = undefined;
+        log(`前の期の振替残回数を読めませんでした(${e instanceof Error ? e.name : 'error'})`);
+      }
+    }
+    if (total === undefined) delete hold.left;
+    else hold.left = total;
     return out;
   };
   let out: GodaiVacancy[] | null = null;

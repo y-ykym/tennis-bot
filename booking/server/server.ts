@@ -442,6 +442,7 @@ if (GODAI_TRANSFER_MODE !== 'off') {
   createGodaiWatch({
     fetchWatch: () => fetchGodaiWatch(WORKER_URL, SECRET),
     fetchVacancies: (months) => fetchGodaiVacancies(GODAI_CRED, { ...GODAI_OPTS, months, hold: godaiHold }),
+    transferLeft: () => godaiHold.left,
     transfer: (target, { dryRun, source }) => requestGodaiTransfer(GODAI_CRED, target, { ...GODAI_OPTS, dryRun, source }),
     drop: (slot) => dropGodaiWatch(WORKER_URL, SECRET, slot),
     notify: (text, card) => lineQueue.send([card ?? { type: 'text', text }], '振替の結果'),

@@ -7,7 +7,7 @@
 //   1 件の明細は表(振替先・コーチを太字)、赤は理由だけ、注意は薄い琥珀の箱。説明文は置かない。
 //   通知に出る文字(altText)は、これまでの文字だけの知らせ(lib/godai-transfer.ts の transferResultText)そのまま。
 // ============================================================
-import { CANCEL_FEE_YEN, shortDate, sourceText, transferResultText } from '../../lib/godai-transfer.ts';
+import { CANCEL_FEE_YEN, shortDate, sourceText, transferResultText, noLeftText, watchSlotText } from '../../lib/godai-transfer.ts';
 import type { WatchSlot } from '../../lib/godai-transfer.ts';
 import { restSlotText } from '../../lib/godai-rest.ts';
 import { cardParts } from './result-flex.ts';
@@ -47,6 +47,20 @@ function look(status: string, lesson: string): { title: string; color: string; r
     default:
       return null;
   }
+}
+
+// お休みの分(振替残)が 0 回になって外した見張り。何枠あっても 1 枚(通数を増やさない)
+export function buildNoLeftFlex(slots: WatchSlot[]): FlexMessage {
+  return {
+    type: 'flex',
+    altText: noLeftText(slots).replaceAll('\n', ' / ').slice(0, 400),
+    contents: {
+      type: 'bubble',
+      size: 'mega',
+      header: header('🔁 見張りを解除したッポ', null, COLOR_FAIL),
+      body: body([...slots.map((s) => row('振替先', watchSlotText(s), { strong: true })), row('理由', 'お休みの分(振替残)がもう無いッポ', { strong: true, color: COLOR_REASON })]),
+    },
+  };
 }
 
 export function buildTransferResultFlex(status: string, s: WatchSlot, source = '', { paid = false }: { paid?: boolean } = {}): FlexMessage | null {
