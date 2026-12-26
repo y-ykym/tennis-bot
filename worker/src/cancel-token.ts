@@ -6,7 +6,7 @@
 //
 //     c|A|2026000123|20260918|1700|1900|大島小松川公園|3|1757200000.<署名22文字>
 //     ^  ^  予約番号   利用日    開始 終了  公園名        ^ 期限(unix秒)
-//     種別 人(A/B)                                    ペナルティ日数(サイトの penaltyday)
+//     種別 人(A/B/C)                                   ペナルティ日数(サイトの penaltyday)
 //
 //   署名は HMAC-SHA256(secret, 本文) の先頭 16 バイトを base64url にしたもの(22 文字)。
 //   鍵は既存の BOOKING_SIGNING_SECRET を流用する。
@@ -14,12 +14,12 @@
 //   (「時間切れです」と案内するため)。
 // ============================================================
 
-import type { Person } from './types.ts';
+import type { AllowPerson } from './types.ts';
 
 // トークンの中身。kind: 'c' = 一覧カードの「キャンセル」、'y' = 確認カードの「はい」
 export interface CancelTokenInput {
   kind: 'c' | 'y';
-  person: Person;
+  person: AllowPerson;
   id: string; // 予約番号
   date: string; // "YYYY-MM-DD"
   start: string; // "HH:MM"
@@ -32,7 +32,7 @@ export interface CancelTokenInput {
 // 検証を通ったトークンの中身(期限切れなら expired: true)
 export interface CancelTokenPayload {
   kind: 'c' | 'y';
-  person: Person;
+  person: AllowPerson;
   id: string;
   date: string;
   start: string;
@@ -44,7 +44,7 @@ export interface CancelTokenPayload {
 }
 
 const isKind = (v: unknown): v is 'c' | 'y' => v === 'c' || v === 'y';
-const isPerson = (v: unknown): v is Person => v === 'A' || v === 'B';
+const isPerson = (v: unknown): v is AllowPerson => v === 'A' || v === 'B' || v === 'C';
 
 const SEP = '|';
 const SIG_BYTES = 16;
@@ -87,7 +87,7 @@ const compact = (s: string): string => String(s).replace(/[-:]/g, ''); // "2026-
 const expandDate = (s: string): string => `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
 const expandTime = (s: string): string => `${s.slice(0, 2)}:${s.slice(2, 4)}`;
 
-// payload = { kind:'c'|'y', person:'A'|'B', id, date:'YYYY-MM-DD', start:'HH:MM', end:'HH:MM', facility, penaltyDay, exp(unix秒) }
+// payload = { kind:'c'|'y', person:'A'|'B'|'C', id, date:'YYYY-MM-DD', start:'HH:MM', end:'HH:MM', facility, penaltyDay, exp(unix秒) }
 export async function signCancelToken(secret: string | undefined, payload: CancelTokenInput): Promise<string> {
   if (!secret) throw new Error('署名鍵が未設定です');
   const { kind, person, id, date, start, end, facility, penaltyDay, exp } = payload;

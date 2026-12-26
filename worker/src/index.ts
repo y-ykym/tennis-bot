@@ -38,8 +38,9 @@
 //   LINE_CHANNEL_ACCESS_TOKEN  reply送信用
 //   LINE_GROUP_ID              受け付けるグループのID(C〜)
 //   SITE_USER_A / SITE_PASS_A / LABEL_A   Aの利用者番号・パスワード・表示名
-//   SITE_USER_B / SITE_PASS_B / LABEL_B   Bの同上(未登録なら A だけで動く)
-//   LABEL_C                                C の呼び名(追加枠の名義の表示だけ。無ければ「C」。C の利用者情報は Pi の .env だけ)
+//   SITE_USER_B / LABEL_B                  B の利用者番号(利用者カード用)・表示名。SITE_PASS_B は登録しない
+//                                          (登録すると毎時の同期などで B でもログインする。B・C で予約サイトに繋ぐのは予約と取消のときだけ。2026-12-26)
+//   LABEL_C                                C の呼び名(無ければ「C」。B・C のパスワードは Pi の .env だけに置き、取消のときだけ Pi から受け取る)
 //   TB_EMAIL_A / TB_PASS_A                 A のテニスベアのメールアドレス・パスワード(フェーズ5。未登録なら黙って飛ばす)
 //   TB_EMAIL_B / TB_PASS_B                 B の同上
 //   BOOKING_SIGNING_SECRET     「予約」ボタン(フェーズ2)・「キャンセル」ボタン(フェーズ1.6)・利用者カードの画像URL(フェーズ7)の署名鍵。KV BOOKING_KV も必要(wrangler.toml)
@@ -81,12 +82,13 @@ import { CARD_COMMAND_TEXT, buildCardReply, handleCardImage, MSG_CARD_FAILED } f
 import { CONTACT_COMMAND_TEXT, buildContactReply, MSG_CONTACT_FAILED } from './contacts.ts';
 import { HELP_COMMAND_TEXT, buildHelpReply, MSG_HELP_FAILED } from './help.ts';
 import { EVENT_COMMAND_TEXT, EVENT_NOTIFY_CRON, buildEventReply, runEventNotify, MSG_EVENT_FAILED } from './event-notify.ts';
-import { runCalendarSync, removeCalendarEvent, siteKey } from './calendar-sync.ts';
-import { errorMessage, errorStatus, str, toError } from './guard.ts';
+import { runCalendarSync, removeCalendarEvent, siteKey, KEEP_BEFORE_START_MS, jstMs } from './calendar-sync.ts';
+import { activeGuests, calendarOwnerOf, hasNumber, loadGuestBookings, markGuestCancelled } from './guest-bookings.ts';
+import { errorMessage, errorStatus, prop, str, toError } from './guard.ts';
 import type { CancelTokenPayload } from './cancel-token.ts';
 import type { CancelResult, CancelTarget, DeferLogout, Logout } from './site.ts';
-import type { Env, FlexMessage, Message, Person, Reply, SiteResult, TbFetchResult } from './types.ts';
-import { MSG_CANCEL_EXPIRED, MSG_CANCEL_NOT_FOUND, MSG_CANCEL_MISMATCH, MSG_CANCEL_DECLINED, MSG_CANCEL_DISABLED, MSG_CANCEL_PENDING, MSG_CANCEL_RELAY_LOST, MSG_AUTO_UNAVAILABLE, MSG_RESERVATIONS_PENDING, MSG_RESERVATIONS_RELAY_LOST } from './messages.ts';
+import type { AllowPerson, Env, FlexMessage, Message, Person, PersonResult, Reply, SiteResult, TbFetchResult } from './types.ts';
+import { MSG_CANCEL_EXPIRED, MSG_CANCEL_NOT_FOUND, MSG_CANCEL_MISMATCH, MSG_CANCEL_DECLINED, MSG_CANCEL_DISABLED, MSG_CANCEL_PENDING, MSG_CANCEL_RELAY_LOST, MSG_CANCEL_NEEDS_PI, MSG_AUTO_UNAVAILABLE, MSG_RESERVATIONS_PENDING, MSG_RESERVATIONS_RELAY_LOST } from './messages.ts';
 
 // 予約サイトからの取得全体の上限(waitUntil の30秒枠に返信の時間を残す)
 const FETCH_BUDGET_MS = 25000;
@@ -122,6 +124,8 @@ interface SitePerson {
   userId: string;
   password: string;
 }
+// 取消を実行する人。B・C は Pi から取消のたびに届く利用者情報を使う
+type CancelPerson = Omit<SitePerson, 'slot'> & { slot: AllowPerson };
 // テニスベアの利用者(Secrets が揃っている人)
 interface TbPerson {
   slot: Person;
@@ -176,7 +180,7 @@ export default {
       // /auto/cancel(Pi の「乗り換え」。上位の公園を予約できた後に、優先順の低い予約を 1 件取り消す。2026-11-22)
       cancelSite: ({ person, date, start, park, id }) => cancelForAuto(env, { person, date, start, park, id }),
       // /auto/cancel-line(LINE の取消「はい」を Pi 経由で。30 秒枠の外で最後まで見届ける。2026-11-24)
-      cancelLine: (data) => cancelForLine(env, data),
+      cancelLine: (data, credentials) => cancelForLine(env, data, { credentials }),
       // /auto/reservations-line(「よやく」を Pi 経由で。30 秒枠の外で一覧を最後まで取る。2026-12-08)
       reservationsLine: () => reservationsForLine(env),
       fetchResults: () => fetchAllReservations(env, { budgetMs: PLANS_FETCH_BUDGET_MS, retryUntilMs: PLANS_RETRY_UNTIL_MS, requestTimeoutMs: PLANS_REQUEST_TIMEOUT_MS }),
@@ -464,6 +468,24 @@ export function configuredPeople(env: Env): SitePerson[] {
   return people.filter((p): p is SitePerson => !!p.userId && !!p.password);
 }
 
+// 呼び名(予約サイトの利用者情報が無くても出せる)
+const labelOf = (env: Env, slot: AllowPerson): string => (slot === 'A' ? env.LABEL_A : slot === 'B' ? env.LABEL_B : env.LABEL_C) || slot;
+
+// 「よやく」に B・C で取った予約を足す(2026-12-26)。予約サイトには行かず、Pi から届いた控え(guest-bookings.ts)から出す。
+// 予約サイトから取れた人(results)と同じ予約番号のものは重ねない
+export async function addGuestResults(env: Env, results: PersonResult[], now: number = Date.now()): Promise<void> {
+  const guests = activeGuests(await loadGuestBookings(env, now));
+  for (const slot of ['B', 'C'] as const) {
+    const listed = results.find((r) => r.slot === slot);
+    const rows = guests
+      .filter((g) => g.person === slot && !listed?.reservations?.some((r) => r.id === g.id))
+      .map((g) => ({ id: g.id, date: g.date, start: g.start, end: g.end, facility: g.facility, penaltyDay: DEFAULT_PENALTY_DAYS }));
+    if (!rows.length) continue;
+    if (listed?.reservations) listed.reservations.push(...rows);
+    else results.push({ slot, label: labelOf(env, slot), reservations: rows });
+  }
+}
+
 // テニスベアの取得対象(フェーズ5)。TB_EMAIL_*/TB_PASS_* が揃っている人だけ。都の利用者番号が無い人は「よやく」のカードが無いので対象外
 export function configuredTennisbear(env: Env): TbPerson[] {
   const people: { slot: Person; email: string | undefined; password: string | undefined }[] = [
@@ -474,7 +496,7 @@ export function configuredTennisbear(env: Env): TbPerson[] {
 }
 
 // 一覧の各予約に「キャンセル」ボタン用の署名付き data を付ける(終了済みの予約には付けない)
-export async function attachCancelData<T extends SiteResult>(
+export async function attachCancelData<T extends PersonResult>(
   env: Env,
   results: T[],
   { today = jstTodayIso(), nowHHMM = jstNowHHMM(), now = Date.now(), exp: expOverride }: { today?: string | undefined; nowHHMM?: string | undefined; now?: number | undefined; exp?: number | undefined } = {}
@@ -483,7 +505,7 @@ export async function attachCancelData<T extends SiteResult>(
   // 既定は 60 分。フェーズ4 のアラートは「今日 23:59 まで」を渡す(0 時を過ぎるとペナルティ対象になるため)
   const exp = expOverride ?? Math.floor(now / 1000) + CANCEL_BUTTON_TTL_SEC;
   for (const p of results) {
-    if (p.error) continue;
+    if (p.error || !p.slot) continue;
     for (const r of p.reservations) {
       if (!r.id || !r.date || !r.start || !r.end || isPast(r, today, nowHHMM)) continue;
       try {
@@ -607,17 +629,23 @@ export async function buildReservationReply(
     requestTimeoutMs,
   }: { budgetMs?: number | undefined; deferLogout?: DeferLogout | undefined; fetchSite?: typeof fetchAllReservations | undefined; fetchTb?: typeof fetchAllTennisbear | undefined; addWeather?: typeof attachWeather | undefined; retryUntilMs?: number | undefined; requestTimeoutMs?: number | undefined } = {}
 ): Promise<Reply> {
-  const [results, tb] = await Promise.all([
+  const [site, tb] = await Promise.all([
     fetchSite(env, { budgetMs, deferLogout, ...(retryUntilMs !== undefined ? { retryUntilMs } : {}), ...(requestTimeoutMs !== undefined ? { requestTimeoutMs } : {}) }),
     fetchTb(env).catch((e: unknown): TbFetchResult[] => {
       console.error(`[tb] 取得に失敗: ${errorMessage(e)}`);
       return [];
     }),
   ]);
+  mergeTennisbear(site, tb);
+  const results: PersonResult[] = [...site];
+  try {
+    await addGuestResults(env, results);
+  } catch (e) {
+    console.error(`[reservations] B・C の予約の控えを読めませんでした: ${errorMessage(e)}`);
+  }
   if (results.length === 0) return { text: MSG_FETCH_FAILED };
-  // 署名は都の一覧にだけ付け、その後でテニスベアを添える(テニスベアの行にキャンセルボタンが付かないように)
+  // 署名は都の予約(reservations)にだけ付く。テニスベアの予定は p.tennisbear に分けてあるので、キャンセルボタンは付かない
   await attachCancelData(env, results);
-  mergeTennisbear(results, tb);
   // 天気は「あれば嬉しい」情報。attachWeather は中で失敗を握りつぶすが、念のためここでも守る
   try {
     await addWeather(results, { today: jstTodayIso(), log: (m) => console.log(`[weather] ${m}`) });
@@ -765,7 +793,8 @@ export async function buildPostbackReply(
     return { text: MSG_CANCEL_EXPIRED };
   }
   const person = configuredPeople(env).find((p) => p.slot === token.person);
-  if (!person) {
+  // B・C の利用者情報は Worker に置かない(Pi が取消のたびに渡す。2026-12-26)。A が無いのは設定もれ
+  if (!person && token.person === 'A') {
     console.error(`[cancel] ${token.person} の利用者情報が未設定です`);
     return { text: MSG_CANCEL_DISABLED };
   }
@@ -787,7 +816,7 @@ export async function buildPostbackReply(
     });
     console.log(`[cancel] 確認カード: ${slotText(token)}${penalty ? ' (ペナルティ対象)' : ''}`);
     return {
-      flex: buildCancelConfirmFlex({ label: person.label, reservation, penalty, penaltyDay: token.penaltyDay ?? 3, yesData, noData: POSTBACK_NO }),
+      flex: buildCancelConfirmFlex({ label: labelOf(env, token.person), reservation, penalty, penaltyDay: token.penaltyDay ?? 3, yesData, noData: POSTBACK_NO }),
       text: 'キャンセルの確認カードを表示できなかったッポ… 「よやく」からやり直してほしいクル',
     };
   }
@@ -796,7 +825,7 @@ export async function buildPostbackReply(
   // 自宅の Pi が動いていれば Pi に任せる(2026-11-24)。ここ(LINE の webhook)は waitUntil の 30 秒で打ち切られるため、都サイトが混む夜は
   // 取消を送る前に時間切れになったり、送った直後に打ち切られて成否がわからなくなったりした。Pi は Worker の /auto/cancel-line
   // (普通のリクエストなので 30 秒の上限が無い)を呼んで最後まで見届け、20 秒で終わらなければ結果を LINE に push する
-  if (cancelViaPi && env.CANCEL_VIA_PI !== '0' && env.BOOKING_KV) {
+  if (cancelViaPi && (env.CANCEL_VIA_PI !== '0' || !person) && env.BOOKING_KV) {
     const relayStarted = Date.now();
     const relayed = await cancelViaPi(env, data);
     console.log(`[cancel] Pi に依頼: ${relayed.status}: ${slotText(token)} (${Date.now() - relayStarted}ms)`);
@@ -806,6 +835,7 @@ export async function buildPostbackReply(
     // offline(Pi が止まっている・繋がらない)は、ここで取り消す(残り時間で)
     budgetMs = Math.max(1000, budgetMs - (Date.now() - relayStarted));
   }
+  if (!person) return { text: MSG_CANCEL_NEEDS_PI };
   const reply = await executeCancel(env, token, person, reservation, { budgetMs, retryUntilMs: RETRY_UNTIL_MS, deferLogout, now, cancel });
   return reply;
 }
@@ -815,7 +845,7 @@ export async function buildPostbackReply(
 async function executeCancel(
   env: Env,
   token: CancelTokenPayload,
-  person: SitePerson,
+  person: CancelPerson,
   reservation: CancelReservationRef,
   { budgetMs, retryUntilMs, deferLogout, now = Date.now(), cancel = cancelReservation }: { budgetMs: number; retryUntilMs: number; deferLogout: DeferLogout | undefined; now?: number | undefined; cancel?: CancelFn | undefined }
 ): Promise<PostbackReply & { status: string }> {
@@ -826,7 +856,8 @@ async function executeCancel(
   try {
     result = await cancel(
       { userId: person.userId, password: person.password },
-      reservation,
+      // B・C の控えの公園名は台帳の名前なので、公園コードで照合する。予約番号が無ければ日時と公園で行を探す
+      person.slot === 'A' ? reservation : { ...reservation, id: hasNumber(token.id) ? token.id : undefined, matchFacility: (f: string) => parkCodeOf(f) === parkCodeOf(token.facility) },
       { signal: controller.signal, log: (msg) => console.log(`[cancel:${person.slot}] ${msg}`), retryUntil: started + retryUntilMs, deferLogout }
     );
   } catch (e) {
@@ -839,7 +870,18 @@ async function executeCancel(
   }
   console.log(`[cancel] 結果 ${result.status}: ${slotText(token)} (${Date.now() - started}ms)`);
 
-  if (result.status === 'not_found') return { status: result.status, text: MSG_CANCEL_NOT_FOUND };
+  // B・C の控えに取り消した印を付ける。「見つからない」も、もう無い予約なので控えとカレンダーから外す
+  // (開始の 3 時間前を過ぎていれば、窓口の受付で一覧から消えただけかもしれないので残す)
+  const gone = result.status === 'success' || (result.status === 'not_found' && person.slot !== 'A' && now < jstMs(token.date, token.start) - KEEP_BEFORE_START_MS);
+  if (gone && person.slot !== 'A') {
+    try {
+      await markGuestCancelled(env, { person: token.person, id: token.id }, now);
+    } catch (e) {
+      console.error(`[cancel] B・C の予約の控えを直せませんでした: ${errorMessage(e)}`);
+    }
+  }
+  const calendarRemove = gone && token.id ? { calendarRemove: { slot: calendarOwnerOf(person.slot), key: siteKey(token.id) } } : {};
+  if (result.status === 'not_found') return { status: result.status, text: MSG_CANCEL_NOT_FOUND, ...calendarRemove };
   if (result.status === 'mismatch') return { status: result.status, text: MSG_CANCEL_MISMATCH };
   const ok = result.status === 'success';
   // フェーズ3: 人が意図して手放した枠は、空きとして再出現しても自動予約しない(除外枠)。Pi の次の照会(1 分)より先に KV へ載せるため、返信の前に書く
@@ -857,7 +899,7 @@ async function executeCancel(
       ? `キャンセルしたッポ: ${person.label} ${token.date} ${token.start}-${token.end} ${token.facility}`
       : cancelFailedText(result.status),
     // フェーズ11: 返信のあとにカレンダーから消す 1 件(handlePostback が使う)
-    ...(ok && token.id ? { calendarRemove: { slot: person.slot, key: siteKey(token.id) } } : {}),
+    ...calendarRemove,
   };
 }
 
@@ -881,10 +923,18 @@ export async function reservationsForLine(env: Env, { build = buildReservationRe
   return { status: 'done', reply: reply.flex ? { text: reply.text, flex: reply.flex } : { text: reply.text }, after };
 }
 
+// B・C の利用者情報。Pi が取消の依頼(署名付き)に添えて渡す。Worker には保存せず、ログにも出さない(2026-12-26)
+function guestPersonOf(env: Env, slot: AllowPerson, credentials: unknown): CancelPerson | null {
+  const userId = prop(credentials, 'userId');
+  const password = prop(credentials, 'password');
+  if (slot === 'A' || typeof userId !== 'string' || !userId || typeof password !== 'string' || !password) return null;
+  return { slot, label: labelOf(env, slot), userId, password };
+}
+
 export async function cancelForLine(
   env: Env,
   data: unknown,
-  { now = Date.now(), cancel = cancelReservation }: { now?: number | undefined; cancel?: CancelFn | undefined } = {}
+  { now = Date.now(), cancel = cancelReservation, credentials }: { now?: number | undefined; cancel?: CancelFn | undefined; credentials?: unknown } = {}
 ): Promise<{ status: string; reply: { text: string; flex?: FlexMessage } | null; after: (() => Promise<unknown>)[] }> {
   if (!cancelEnabled(env)) return { status: 'disabled', reply: { text: MSG_CANCEL_DISABLED }, after: [] };
   const token = await verifyCancelToken(env.BOOKING_SIGNING_SECRET, str(data || ''), now);
@@ -893,7 +943,7 @@ export async function cancelForLine(
     return { status: 'invalid', reply: null, after: [] };
   }
   if (token.expired) return { status: 'expired', reply: { text: MSG_CANCEL_EXPIRED }, after: [] };
-  const person = configuredPeople(env).find((p) => p.slot === token.person);
+  const person = configuredPeople(env).find((p) => p.slot === token.person) ?? guestPersonOf(env, token.person, credentials);
   if (!person) return { status: 'disabled', reply: { text: MSG_CANCEL_DISABLED }, after: [] };
   const reservation = { id: token.id, date: token.date, start: token.start, end: token.end, facility: token.facility };
   const after: (() => Promise<unknown>)[] = [];

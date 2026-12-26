@@ -20,7 +20,7 @@ test('Pi(node:crypto)で作ったキャンセルトークンは Worker(Web Crypt
 
 test('不正な値は署名しない(Worker と同じ検査)', () => {
   assert.throws(() => signCancelToken(SECRET, { ...payload, facility: 'a|b' }));
-  assert.throws(() => signCancelToken(SECRET, { ...payload, person: 'C' }));
+  assert.throws(() => signCancelToken(SECRET, { ...payload, person: 'D' }));
   assert.throws(() => signCancelToken(SECRET, { ...payload, date: '2026/09/18' }));
   assert.throws(() => signCancelToken('', payload));
 });

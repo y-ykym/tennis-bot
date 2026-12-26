@@ -2300,15 +2300,16 @@ test('名義を替えた乗り換え(2026-11-26): 予約の前にサイトの一
   assert.deepEqual(h.cancels.map((x) => `${x.person} ${x.start} ${x.park}`), ['A 17:00 1040']);
 });
 
-test('追加枠の名義(2026-12-15): 名義を選んだ追加枠はその名義で取る。同じ日の普段の名義の枠とは別に数え、予約前の一覧は省かず、控え・手元の一覧・取消ボタン・カレンダー同期の外に置く。削除は名義ごと', async () => {
+test('追加枠の名義(2026-12-15): 名義を選んだ追加枠はその名義で取る。同じ日の普段の名義の枠とは別に数え、予約前の一覧は省かず、控え・手元の一覧の外に置く。取れた 1 件を Worker に知らせ、カードに「キャンセル」を付ける(2026-12-26)。削除は名義ごと', async () => {
   // 9/16(水) は試験では普段 B の日。猿江 13:00 は C の名義、大島 17:00 は名義なし(= B)の追加枠
   const allowC = { park: '1040', date: '2026-09-16', start: '13:00', end: '15:00', facility: '猿江恩賜公園', person: 'C' };
   const allowB = { park: '1160', date: '2026-09-16', start: '17:00', end: '19:00', facility: '大島小松川公園' };
   const synced = [];
+  const guests = [];
   const h = harness({
     creds: { A: true, B: true, C: true },
     exclusions: { dates: [], slots: [], allowSlots: [allowC, allowB] },
-    workerOverride: { plans: async () => ({ plans: [], failed: [] }), calendarSync: (p) => synced.push(p) },
+    workerOverride: { plans: async () => ({ plans: [], failed: [] }), calendarSync: (p) => synced.push(p), guestBooked: (b) => guests.push(b) },
   });
   await h.runner.tick();
   await flush();
@@ -2322,7 +2323,10 @@ test('追加枠の名義(2026-12-15): 名義を選んだ追加枠はその名義
   assert.equal(optC.skipList, false, '別名義は予約前にその名義の一覧を見る');
   assert.deepEqual(h.dropped.toSorted((a, b) => a.person.localeCompare(b.person)), [{ date: '2026-09-16', person: 'B' }, { date: '2026-09-16', person: 'C' }]);
   assert.deepEqual(h.state.own().map((o) => o.person), ['B'], '別名義の予約は控えに入れない');
-  assert.deepEqual(synced, ['B'], '別名義はカレンダー同期を頼まない');
+  assert.deepEqual(synced, ['B'], '別名義は同期(一覧の取り直し)を頼まない');
+  assert.deepEqual(guests.map((g) => [g.person, g.date, g.start, g.park]), [['C', '2026-09-16', '13:00', '1040']], '別名義は取れた 1 件を知らせる');
+  const cardC = h.notified.map((n) => JSON.stringify(n.m)).find((m) => m.includes('nameC'));
+  assert.match(cardC, /"data":"c\|C\|/, '別名義の成立カードにはいつでも「キャンセル」が付く');
   assert.ok(h.logs.some((l) => l.includes('別名義(C)の追加枠')), h.logs.join('\n'));
 
   // その名義の一覧に時間が重なる予約があれば見送る(conflict)。C の情報が無ければ見送る

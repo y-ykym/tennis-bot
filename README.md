@@ -255,7 +255,7 @@ LINEグループ「よやく」
 | `LINE_CHANNEL_ACCESS_TOKEN` | reply送信用(GitHub Secrets と同じ値。**再発行するとフェーズ1の通知も止まる**) |
 | `LINE_GROUP_ID` | 反応するグループID(GitHub Secret `LINE_USER_ID` と同じ C〜の値) |
 | `SITE_USER_A` / `SITE_PASS_A` / `LABEL_A` | Aの利用者番号(8桁)・パスワード・返信に表示する名前 |
-| `SITE_USER_B` / `SITE_PASS_B` / `LABEL_B` | Bの同上(未登録なら A だけで動く) |
+| `SITE_USER_B` / `LABEL_B` / `LABEL_C` | B の利用者番号(利用者カード用)と B・C の呼び名。`SITE_PASS_B` は**登録しない**(毎時の同期などで B でもログインしてしまう。B・C で予約サイトに繋ぐのは予約と取消のときだけ。2026-12-26) |
 | `TB_EMAIL_A` / `TB_PASS_A` | A のテニスベアのメールアドレス・パスワード(フェーズ5。未登録なら都の予約だけ) |
 | `TB_EMAIL_B` / `TB_PASS_B` | B の同上(2026-09-18 登録済み。消せば B のカードは都の予約だけに戻る) |
 
@@ -311,7 +311,7 @@ LINE Official Account Manager → 設定 → 応答設定
 A または B が予約サイトのパスワードを変えたら、Secrets も更新します(再デプロイ不要)。
 
 ```bash
-cd worker && npx wrangler secret put SITE_PASS_A     # Bなら SITE_PASS_B
+cd worker && npx wrangler secret put SITE_PASS_A     # B・C のパスワードは Pi の .env だけに置く
 ```
 
 先にローカルで新しいパスワードが通るか確かめられます(パスワードは非表示入力・保存されない):

@@ -66,7 +66,7 @@ export interface Env {
 
 // 予約者(平日 = B、土日祝 = A)
 export type Person = 'A' | 'B';
-// 追加枠で選べる名義(2026-12-15)。C は都のサイトで予約するだけ(利用者カード・カレンダー・テニスベア・取消は A・B のまま)
+// 追加枠で選べる名義(2026-12-15)。C は予約と取消だけ(予定は B のカレンダーへ。利用者カード・テニスベアは A・B のまま。2026-12-26)
 export type AllowPerson = Person | 'C';
 
 // 進行状況のログの出力先
@@ -166,7 +166,7 @@ export interface TennisbearResult {
 // 「よやく」の 1 人ぶん(取れたら reservations、失敗なら error)
 interface PersonBase {
   label: string; // 呼び名
-  slot?: Person; // A か B(index.ts の fetchAllReservations が付ける)
+  slot?: AllowPerson; // A か B(index.ts の fetchAllReservations が付ける)。B・C の控えから足した分は B か C
   tennisbear?: TennisbearResult | null;
 }
 export interface PersonOk extends PersonBase {

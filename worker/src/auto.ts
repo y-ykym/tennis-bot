@@ -57,7 +57,9 @@
 import { PARK_NAMES, courtByTbCode, courtByFacility } from './courts.ts';
 import { buildAutoSettingsFlex, autoSettingsText, buildPickFlex, pickText } from './auto-flex.ts';
 import { fetchTennisbearEvents } from './tennisbear.ts';
-import { syncGodaiLessons } from './calendar-sync.ts';
+import { syncGodaiLessons, addGuestCalendarEvent } from './calendar-sync.ts';
+import { addGuestBooking, readGuestBooking } from './guest-bookings.ts';
+import type { GuestBooking } from './guest-bookings.ts';
 import { saveGodaiLessons } from './godai-rest.ts';
 import { saveGodaiClasses, saveDateCoaches, saveTransferLeft, loadWatch, dropWatch, TRANSFER_PERSON } from './godai-transfer.ts';
 import { watchKey } from '../../lib/godai-transfer.ts';
@@ -189,7 +191,8 @@ export interface HandleAutoOptions {
   runSync?: ((req: SyncRequest) => Promise<unknown>) | undefined;
   syncGodai?: ((person: Person, lessons: GodaiSource[], opts: { dryRun: boolean; now: number }) => Promise<unknown>) | undefined;
   cancelSite?: ((target: AutoCancelTarget) => Promise<AutoCancelResult>) | undefined;
-  cancelLine?: ((data: string) => Promise<CancelLineResult>) | undefined;
+  addGuestEvent?: ((booking: GuestBooking) => Promise<string>) | undefined;
+  cancelLine?: ((data: string, credentials: unknown) => Promise<CancelLineResult>) | undefined;
   reservationsLine?: (() => Promise<CancelLineResult>) | undefined;
 }
 // 「せってい」カードの postback data の中身(verifyAutoData の戻り値)
@@ -621,7 +624,7 @@ export async function fetchAllPlans({ fetchResults, fetchTb }: Pick<HandleAutoOp
 //   fetchEvents: /auto/tennisbear のテニスベア取得(テストで差し替え)。fetchResults / fetchTb: /auto/plans の A・B の予定の取得(index.ts が渡す)
 //   runSync: /auto/calendar-sync(フェーズ11。Pi が予約成立の直後に呼ぶ・手動の確認にも使う)の同期関数(index.ts が渡す。{ persons, dryRun, reason } を受ける)
 //   cancelSite: /auto/cancel の取消関数(index.ts が渡す。{ person, date, start, park, id } を受けて site.ts の cancelReservation の結果を返す)
-export async function handleAuto(request: Request, env: Env, ctx: Pick<ExecutionContext, 'waitUntil'> | null | undefined, { now = Date.now(), fetchEvents, fetchResults, fetchTb, runSync, syncGodai, cancelSite, cancelLine, reservationsLine }: HandleAutoOptions = {}): Promise<Response | null> {
+export async function handleAuto(request: Request, env: Env, ctx: Pick<ExecutionContext, 'waitUntil'> | null | undefined, { now = Date.now(), fetchEvents, fetchResults, fetchTb, runSync, syncGodai, addGuestEvent, cancelSite, cancelLine, reservationsLine }: HandleAutoOptions = {}): Promise<Response | null> {
   const url = new URL(request.url);
   const p = url.pathname;
   if (!p.startsWith('/auto/')) return null;
@@ -673,7 +676,7 @@ export async function handleAuto(request: Request, env: Env, ctx: Pick<Execution
     if (typeof cancelLine !== 'function') return new Response('not implemented', { status: 501 });
     const data = field('data');
     if (typeof data !== 'string' || !data) return new Response('bad request', { status: 400 });
-    const r = await cancelLine(data);
+    const r = await cancelLine(data, field('credentials')); // credentials は B・C の取消のときだけ Pi が添える(ログに出さない)
     if (r.after?.length) {
       const done = Promise.allSettled(r.after.map((fn) => fn()));
       if (ctx?.waitUntil) ctx.waitUntil(done);
@@ -724,6 +727,16 @@ export async function handleAuto(request: Request, env: Env, ctx: Pick<Execution
     }
     const r = result.reservation;
     return Response.json({ status: result.status, ...(r ? { reservation: { id: r.id, date: r.date, start: r.start, end: r.end, facility: r.facility } } : {}) });
+  }
+  // B・C で予約が取れた(2026-12-26)。{ person, id, date, start, park } → 控えに足し、カレンダーに載せる(C は B のカレンダー)。予約サイトには行かない。
+  // Pi は calendar が 'failed' か、返事が無ければやり直す(同じ予約は二重に足さない)
+  if (p === '/auto/guest-booked' && request.method === 'POST') {
+    const booking = readGuestBooking(json, now);
+    if (!booking) return new Response('bad request', { status: 400 });
+    await addGuestBooking(env, booking, now);
+    const calendar = await (addGuestEvent ? addGuestEvent(booking) : addGuestCalendarEvent(env, booking, { now }));
+    console.log(`[auto] /auto/guest-booked: ${booking.person} ${booking.date} ${booking.start} ${booking.facility} カレンダー ${calendar}`);
+    return Response.json({ calendar });
   }
   if (p === '/auto/plans' && request.method === 'GET') {
     return Response.json(await fetchAllPlans({ fetchResults, fetchTb }));
@@ -1044,7 +1057,7 @@ export async function handleAutoPostback(
     const added = toAdd.map((a) => `${a.park}|${a.date}|${a.start}`);
     const names = s.parks.map((p) => PARK_NAMES[p]).join('・');
     const guest = s.person !== personFor(s.date) ? personLabelOf(env, s.person) : null;
-    note = `${fmt(s.date)} ${hoursRangeText(hours)} ${names} の ${added.length} 枠を${guest ? ` ${guest} の名義で` : ''}追加枠に入れたッポ(空きが出れば自動予約するッポ${isPenaltyPeriod(s.date, today) ? '。ペナルティ期間だから、取り消すとペナルティ 1 点が付くッポ' : ''}${guest ? `。${guest} の予約は「よやく」の一覧と取消には出ないッポ` : ''})`;
+    note = `${fmt(s.date)} ${hoursRangeText(hours)} ${names} の ${added.length} 枠を${guest ? ` ${guest} の名義で` : ''}追加枠に入れたッポ(空きが出れば自動予約するッポ${isPenaltyPeriod(s.date, today) ? '。ペナルティ期間だから、取り消すとペナルティ 1 点が付くッポ' : ''}${guest ? `。取れたら「よやく」とカレンダーに載るッポ` : ''})`;
     console.log(`[auto] 追加枠を追加: ${added.join(', ')}${guest ? ` (名義 ${s.person})` : ''}`);
   } else if (t.kind === 'u') {
     const s = parseSlotValue(t.value);

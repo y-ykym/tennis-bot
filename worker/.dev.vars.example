@@ -15,6 +15,7 @@ SITE_USER_A=
 SITE_PASS_A=
 LABEL_A=
 SITE_USER_B=
+# SITE_PASS_B は本番に登録しない(B・C で予約サイトに繋ぐのは予約と取消のときだけ。2026-12-26)
 SITE_PASS_B=
 LABEL_B=
 

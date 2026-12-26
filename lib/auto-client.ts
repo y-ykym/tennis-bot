@@ -126,8 +126,9 @@ async function cancelReservationViaWorker(base: string, secret: string, target: 
 // LINE の取消「はい」(2026-11-24): Pi が Worker に取消を頼み、最後まで待つ。POST /auto/cancel-line { data } → { status, reply: { text, flex? } | null }。
 // Worker 側の上限は 100 秒(都サイトが混む夜でも見届ける)。通信の失敗は throw
 const CANCEL_LINE_TIMEOUT_MS = 150000;
-async function cancelLineViaWorker(base: string, secret: string, data: unknown): Promise<CancelLineResponse> {
-  return expectShape(await call(base, secret, 'POST', '/auto/cancel-line', { data }, { timeoutMs: CANCEL_LINE_TIMEOUT_MS }), isCancelLineResponse, '/auto/cancel-line');
+// credentials: B・C の取消のときだけ渡す利用者情報(Worker は B・C のパスワードを持たない。2026-12-26)
+async function cancelLineViaWorker(base: string, secret: string, data: unknown, credentials?: { userId: string; password: string }): Promise<CancelLineResponse> {
+  return expectShape(await call(base, secret, 'POST', '/auto/cancel-line', { data, ...(credentials ? { credentials } : {}) }, { timeoutMs: CANCEL_LINE_TIMEOUT_MS }), isCancelLineResponse, '/auto/cancel-line');
 }
 
 // 「よやく」(2026-12-08): Pi が Worker に予約一覧を頼み、最後まで待つ。POST /auto/reservations-line {} → { status, reply: { text, flex? } }。
@@ -142,6 +143,12 @@ async function fetchTennisbearPlans(base: string, secret: string, person: Person
 
 function triggerCalendarSync(base: string, secret: string, person: Person, { dryRun = false, reason = 'booked' }: { dryRun?: boolean; reason?: string } = {}): Promise<unknown> {
   return call(base, secret, 'POST', '/auto/calendar-sync', { person, dryRun, reason }, { timeoutMs: SYNC_TIMEOUT_MS });
+}
+
+// B・C で予約が取れたことを知らせる(2026-12-26)。Worker が控えて、カレンダーと「よやく」に載せる。→ { calendar: 'inserted'|'exists'|'skipped'|'failed' }
+const GUEST_TIMEOUT_MS = 30000;
+function reportGuestBooked(base: string, secret: string, booking: { person: string; id: string; date: string; start: string; park: string }): Promise<unknown> {
+  return call(base, secret, 'POST', '/auto/guest-booked', booking, { timeoutMs: GUEST_TIMEOUT_MS });
 }
 
 // Pi が取った GODAI の受講予定を Worker へ届ける(Worker がその人のカレンダーの GODAI の予定だけを直す。2026-12-11)。
@@ -185,4 +192,4 @@ async function fetchPlansOrThrow(base: string, secret: string): Promise<PlansRes
   return data == null ? null : expectShape(data, isPlansResponse, '/auto/plans');
 }
 
-export { signRequest, verifySignedRequest, cancelLineViaWorker, reservationsLineViaWorker, fetchAutoState, sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlans, fetchPlansOrThrow, triggerCalendarSync, sendGodaiLessons, fetchGodaiWatch, dropGodaiWatch, cancelReservationViaWorker };
+export { signRequest, verifySignedRequest, cancelLineViaWorker, reportGuestBooked, reservationsLineViaWorker, fetchAutoState, sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlans, fetchPlansOrThrow, triggerCalendarSync, sendGodaiLessons, fetchGodaiWatch, dropGodaiWatch, cancelReservationViaWorker };

@@ -104,7 +104,8 @@ function personFor(dateIso: string): Person {
 function allowPersonOf(slot: { date: string; person?: string | null | undefined }): Person {
   return isPerson(slot.person) ? slot.person : personFor(slot.date);
 }
-// 普段の名義でない名義(別名義。2026-12-15)か。別名義の予約は 1 日の上限・乗り換え・手元の予約一覧・カレンダー同期の外に置く
+// 普段の名義でない名義(別名義。2026-12-15)か。別名義の予約は 1 日の上限・乗り換え・手元の予約一覧の外に置く
+// (カレンダーと「よやく」には、成立のときに Worker へ知らせて載せる。2026-12-26)
 function isGuestPerson(person: string | null | undefined, dateIso: string): boolean {
   return !!person && person !== personFor(dateIso);
 }

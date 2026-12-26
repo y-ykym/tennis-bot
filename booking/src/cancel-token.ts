@@ -20,10 +20,10 @@ const expandDate = (s: string) => `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6
 const expandTime = (s: string) => `${s.slice(0, 2)}:${s.slice(2, 4)}`;
 const sigOf = (secret: string, body: string) => createHmac('sha256', secret).update(body).digest().subarray(0, SIG_BYTES).toString('base64url');
 
-// payload = { kind:'c'|'y', person:'A'|'B', id, date:'YYYY-MM-DD', start:'HH:MM', end:'HH:MM', facility, penaltyDay, exp(unix秒) }
+// payload = { kind:'c'|'y', person:'A'|'B'|'C', id, date:'YYYY-MM-DD', start:'HH:MM', end:'HH:MM', facility, penaltyDay, exp(unix秒) }
 export interface CancelTokenPayload {
   kind: string; // 'c' | 'y'
-  person: string; // 'A' | 'B'
+  person: string; // 'A' | 'B' | 'C'
   id: string;
   date: string;
   start: string;
@@ -39,7 +39,7 @@ export function signCancelToken(secret: string, payload: CancelTokenPayload): st
   if (!secret) throw new Error('署名鍵が未設定です');
   const { kind, person, id, date, start, end, facility, penaltyDay, exp } = payload;
   if (!['c', 'y'].includes(kind)) throw new Error('kind が不正です');
-  if (!['A', 'B'].includes(person)) throw new Error('person が不正です');
+  if (!['A', 'B', 'C'].includes(person)) throw new Error('person が不正です');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) {
     throw new Error('日付・時刻の形式が不正です');
   }
@@ -64,7 +64,7 @@ export function verifyCancelToken(secret: string, token: unknown, now: number = 
   const f = body.split(SEP);
   if (!isNineFields(f)) return null;
   const [kind, person, id, date, start, end, facility, penaltyDay, exp] = f;
-  if (!['c', 'y'].includes(kind) || !['A', 'B'].includes(person)) return null;
+  if (!['c', 'y'].includes(kind) || !['A', 'B', 'C'].includes(person)) return null;
   if (!/^\d{8}$/.test(date) || !/^\d{4}$/.test(start) || !/^\d{4}$/.test(end) || !/^\d+$/.test(exp)) return null;
   return {
     kind,

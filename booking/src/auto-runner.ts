@@ -813,10 +813,11 @@ export function createAutoRunner({
     }
     const allowed = !!again.allowed;
     if (allowed) log(`追加枠なので 1 日の上限・場所の判定は掛けません: ${describe(c)}`);
-    // 別名義(追加枠で普段と違う名義を選んだ枠。2026-12-15)。手元の予約一覧・控え(own)・1 日の件数の記憶・カレンダー同期・取消ボタンの外に置く。
+    // 別名義(追加枠で普段と違う名義を選んだ枠。2026-12-15)。手元の予約一覧・控え(own)・1 日の件数の記憶の外に置く。
+    // カレンダー・「よやく」には、成立のときに Worker へ知らせて載せる。成立カードには必ず「キャンセル」を付ける(2026-12-26)。
     // 手元にその名義の一覧が無いので、予約の前にサイトの一覧で時間の重なりを見る(予約前の一覧を省かない)
     const guest = allowed && isGuestPerson(c.person, c.date);
-    if (guest) log(`別名義(${c.person})の追加枠: 予約前にその名義の一覧で重なりを見ます。手元の予約一覧・1 日の上限・取消ボタンの外に置きます`);
+    if (guest) log(`別名義(${c.person})の追加枠: 予約前にその名義の一覧で重なりを見ます。手元の予約一覧・1 日の上限の外に置きます`);
     const maxDay = maxPerDayFor(c.date); // 平日 1 件・土日祝 2 件(2026-11-21)
     // 乗り換え: 手元の予約一覧で、その日が上限まで埋まっている・候補とぶつかる予約がある、のどちらでも、取り消せる下位の公園の予約があれば
     // 候補を先に予約してからその予約を取り消す。victims = 取り消す予約(無ければ従来どおり上限・ぶつかりで見送り)
@@ -1013,8 +1014,11 @@ export function createAutoRunner({
           log(`カレンダー同期の依頼に失敗(毎時の同期で載ります): ${errorMessage(e)}`);
         }
       }
+      // 別名義は一覧を取り直さないので、同期ではなくこの 1 件を知らせる(Worker が控えてカレンダーと「よやく」に載せる)
+      if (guest) void worker.guestBooked?.({ person: c.person, id: result.reservationNo || '', date: c.date, start, park: c.park });
+      const lastFreeDay = isFreeCancelLastDay(c.date, today);
       let cancelData = null;
-      if (!guest && isFreeCancelLastDay(c.date, today) && result.reservationNo && signingSecret) {
+      if ((guest || lastFreeDay) && result.reservationNo && signingSecret) {
         try {
           cancelData = signCancelToken(signingSecret, {
             kind: 'c',
@@ -1025,7 +1029,7 @@ export function createAutoRunner({
             end,
             facility: park?.name || c.facility,
             penaltyDay: AUTO_BOOKING.PENALTY_DAYS,
-            exp: jstEndOfDaySec(today),
+            exp: guest ? Math.floor(Date.parse(`${c.date}T${start}:00+09:00`) / 1000) : jstEndOfDaySec(today), // 別名義は利用の開始まで押せる
           });
         } catch (e) {
           log(`キャンセルボタンの署名に失敗(ボタン無しで送ります): ${errorMessage(e)}`);
@@ -1035,7 +1039,7 @@ export function createAutoRunner({
       const penalty = isPenaltyPeriod(c.date, today);
       const doubleBooked = doubled ? doubled.map((r) => `${r.start} ${r.facility}`).join('・') : null;
       const names = (done: boolean): string | null => swaps.filter((x) => x.ok === done).map((x) => x.name).join('・') || null;
-      await notify(buildResultFlex({ slot: bookingSlot(c), ...result }, creds.label, { auto: true, cancelData, penalty, doubleBooked, swapped: names(true), swapFailed: names(false) }), '自動予約の成立カード');
+      await notify(buildResultFlex({ slot: bookingSlot(c), ...result }, creds.label, { auto: true, cancelData, lastFreeDay, penalty, doubleBooked, swapped: names(true), swapFailed: names(false) }), '自動予約の成立カード');
       // 記録: 結果が出てから成立カードを送り終えるまで(乗り換えの取消・署名などの後片付け込み)
       event('notified', { key, ms: now() - resultAt, ...(swaps.length ? { swapped: swaps.every((x) => x.ok) } : {}) });
     } else if (!SILENT_STATUSES.has(result.status)) {

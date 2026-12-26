@@ -24,6 +24,8 @@ export const MSG_CANCEL_RELAY_LOST = '取消を自宅のサーバーに頼んだ
 export const MSG_RESERVATIONS_PENDING = '⏳ 予約サイトが混んでいて時間がかかっているッポ。一覧は取れしだい、このグループに届くッポ(「よやく」をもう一度送らなくて大丈夫だッポ)';
 // Pi に頼んだが返事が来なかった
 export const MSG_RESERVATIONS_RELAY_LOST = '予約一覧を自宅のサーバーに頼んだけど、返事がなかったッポ… 一覧が届かなければ、少し待ってもう一度「よやく」を送ってほしいクル';
+// B・C の取消は Pi からしかできない(Worker は B・C のパスワードを持たない。2026-12-26)
+export const MSG_CANCEL_NEEDS_PI = 'キャンセルできなかったッポ… 自宅のサーバーに繋がらず、取消は送っていないッポ。少し待って「よやく」からやり直すか、予約サイトから操作してほしいクル';
 export const MSG_CANCEL_DISABLED = 'キャンセル機能はいま止まっているッポ。予約サイトから操作してほしいクル';
 
 // ---- フェーズ3 自動予約(「せってい」) ----

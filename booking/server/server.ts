@@ -82,14 +82,17 @@ import type { GodaiWatchMode } from '../src/godai-watch.ts';
 import { createGodaiRest } from '../src/godai-rest.ts';
 import type { GodaiRestMode } from '../src/godai-rest.ts';
 import { createCancelRelay } from '../src/cancel-relay.ts';
+import { verifyCancelToken } from '../src/cancel-token.ts';
+import { createGuestBookedReporter, guestCredentials } from '../src/guest-booked.ts';
 import { errorMessage, firstLine, isBookingPayload, isLineMessages, parseJson, prop, str } from '../src/guard.ts';
 import type { AutoRunner } from '../src/auto-runner.ts';
 import type { BookingPayload, BrowserBundle, HandoffInfo, JobKind, LabeledCredentials, LaunchOptions, ReserveOptions, ReserveResult } from '../src/types.ts';
 
 import { jstTodayIso } from '../../lib/date.ts';
-import { sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlansOrThrow, triggerCalendarSync, sendGodaiLessons, fetchGodaiWatch, dropGodaiWatch, cancelReservationViaWorker, cancelLineViaWorker, reservationsLineViaWorker, verifySignedRequest } from '../../lib/auto-client.ts';
+import { sendHeartbeat, addExcludedSlots, dropAllowedSlots, fetchTennisbearPlans, fetchPlansOrThrow, triggerCalendarSync, reportGuestBooked, sendGodaiLessons, fetchGodaiWatch, dropGodaiWatch, cancelReservationViaWorker, cancelLineViaWorker, reservationsLineViaWorker, verifySignedRequest } from '../../lib/auto-client.ts';
 import { AUTO_BOOKING } from '../../lib/config.ts';
-import { slotKey } from '../../lib/auto-rules.ts';
+import { slotKey, isGuestPerson } from '../../lib/auto-rules.ts';
+import { isPerson } from '../../lib/guard.ts';
 // 従来の空き通知カード(予約ボタン付き)。予約直前に対象外になった枠を Pi から通知するのに使う。
 // ボタンの署名と宛先は lib/notify.ts が環境変数から読む(BOOKING_BASE_URL は Pi では WORKER_URL と同じ)
 process.env.BOOKING_BASE_URL ||= process.env.WORKER_URL || process.env.BOOKING_PUBLIC_URL || '';
@@ -365,7 +368,10 @@ async function runReserve(s: Session, extra: Pick<ReserveOptions, 'reservationLi
   s.message = result.message;
   log(`予約フロー終了: ${result.status} ${result.message}`);
   // フェーズ11: 成立したら Worker にその人の Google カレンダーの同期を頼む(結果は待たない。自動予約は auto-runner が同じものを呼ぶ)
-  if (s.kind === 'manual' && result.status === 'success') {
+  if (s.kind === 'manual' && result.status === 'success' && isPerson(payload.person) && isGuestPerson(payload.person, payload.date)) {
+    // B・C(普段の名義でない)で取れた分は、一覧を取り直さずにこの 1 件を知らせる(2026-12-26)
+    void reportGuest({ person: payload.person, id: result.reservationNo || '', date: payload.date, start: `${String(Number(payload.startHour)).padStart(2, '0')}:00`, park: payload.park });
+  } else if (s.kind === 'manual' && result.status === 'success') {
     requestCalendarSync(payload.person, 'booked');
     // 手元の予約一覧(自動予約が「その日は予約済みか」を見るのに使う)にもその場で足す(2026-11-19)
     autoRunner?.noteBooked(payload.person === 'B' ? 'B' : 'A', { date: payload.date, start: `${String(Number(payload.startHour)).padStart(2, '0')}:00`, park: payload.park });
@@ -400,6 +406,19 @@ function requestCalendarSync(person: unknown, reason: string): void {
   if (!WORKER_URL || !SECRET || (person !== 'A' && person !== 'B')) return;
   void calendarSyncRequest(person, reason);
 }
+// B・C で予約が取れたことを Worker に知らせる(カレンダーと「よやく」に載る)。どうしても載せられなければ LINE に知らせる(2026-12-26)
+const reportGuest = createGuestBookedReporter({
+  send: (b) => {
+    if (!WORKER_URL || !SECRET) return Promise.reject(new Error('WORKER_URL か署名鍵が未設定'));
+    return reportGuestBooked(WORKER_URL, SECRET, b);
+  },
+  onGiveUp: async (b) => {
+    if (!LINE.token || !LINE.to) return;
+    const text = `⚠️ ${credentialsFor(b.person).label} の予約(${b.date} ${b.start} ${PARK_NAMES[b.park] || b.park})を Google カレンダーに載せられなかったッポ… 手で入れてほしいクル`;
+    await lineQueue.send([{ type: 'text', text }], 'カレンダーに載せられなかった知らせ');
+  },
+  log,
+});
 // テニススクール(GODAI)の受講予定を 3 時間おきに取り、Worker へ届けて A の Google カレンダーに映す(src/godai-sync.ts。2026-12-11)。
 // 会員番号とパスワード(GODAI_USER_A / GODAI_PASS_A)が .env にあるときだけ動く。GODAI_SYNC=0 で止める
 const GODAI_USER = process.env.GODAI_USER_A || '';
@@ -488,6 +507,7 @@ if (AUTO_MODE !== 'off') {
         plans: () => fetchPlansOrThrow(WORKER_URL, SECRET),
         cancel: (target) => cancelReservationViaWorker(WORKER_URL, SECRET, target),
         calendarSync: (person) => requestCalendarSync(person, 'auto-booked'),
+        guestBooked: (b) => reportGuest(b),
       },
       credentialsFor: (person): LabeledCredentials | null => {
         const c = credentialsFor(person);
@@ -649,7 +669,8 @@ function tokenOf(url: URL): { token: string; payload: BookingPayload | null } {
 // Worker(webhook。30 秒で打ち切られる)から POST /cancel { data, waitMs }。Worker の /auto/cancel-line を呼んで最後まで待ち、
 // waitMs までに終われば結果を返す(Worker が返信する)。終わらなければ pending を返し、終わったら結果カードを LINE に push する
 const cancelRelay = createCancelRelay({
-  runCancel: (data) => cancelLineViaWorker(WORKER_URL, SECRET, data),
+  // B・C の取消のときだけ、.env の利用者情報を添える(Worker は持たない)
+  runCancel: (data) => cancelLineViaWorker(WORKER_URL, SECRET, data, guestCredentials(verifyCancelToken(SECRET, data), credentialsFor)),
   push: (messages, what) => lineQueue.send(messages, what),
   log: (m) => log(`[取消] ${m}`),
 });

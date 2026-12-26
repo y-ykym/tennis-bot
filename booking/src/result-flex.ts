@@ -95,6 +95,7 @@ export const cardParts = { header, body, row, COLOR_OK, COLOR_FAIL, COLOR_ACT, C
 
 // 予約結果。成功: 緑の帯 + 予約番号・料金。失敗: 灰の帯 + 理由(赤)。
 //   2026-11-10 に情報量を減らした: 見出しの下の言い直し・取り消し方の案内文・フッターのリンクを外し、予約番号は他の行と同じ大きさに
+//   lastFreeDay: ペナルティなしで取り消せるのが今日までか(省略時は cancelData の有無。B・C のカードはいつでも「キャンセル」が付くので分けて渡す。2026-12-26)
 //   penalty: 利用日がペナルティ期間(今日+3 日以内。「せってい」の「追加枠」の自動予約)なら、取消にペナルティが付く旨を出す(2026-10-15。10-25 に枠単位へ)
 //   doubleBooked: 同じ日に既にあった別の予約("17:00 木場公園")。自動予約が予約前の一覧を省いた回に、成立後の一覧で 2 件目と分かったときだけ渡す(2026-11-19)
 //   swapped: 乗り換えで取り消した予約("9:00-11:00 亀戸中央公園")。swapFailed: 乗り換えで取り消すはずが取り消せなかった予約(2026-11-22)
@@ -104,11 +105,12 @@ export function buildResultFlex(
   {
     auto = false,
     cancelData = null,
+    lastFreeDay = !!cancelData,
     penalty = false,
     doubleBooked = null,
     swapped = null,
     swapFailed = null,
-  }: { auto?: boolean; cancelData?: string | null; penalty?: boolean; doubleBooked?: string | null; swapped?: string | null; swapFailed?: string | null } = {}
+  }: { auto?: boolean; cancelData?: string | null; lastFreeDay?: boolean; penalty?: boolean; doubleBooked?: string | null; swapped?: string | null; swapFailed?: string | null } = {}
 ): FlexMessage {
   const ok = r.status === 'success';
   // 見出しで「自動予約」と「LINE のボタン(手動)」を見分けられるようにする(2026-09-25)。自動予約: 🤖 + 「自動予約」。手動: 🎾/⚠️ + 「(ボタン)」
@@ -117,7 +119,7 @@ export function buildResultFlex(
   if (ok) {
     rows.push(row('予約番号', r.reservationNo), row('料金', r.fee));
     // 注意書きは本文のいちばん下 = 赤い「キャンセル」ボタンのすぐ上に置く(2026-11-10 本人指定)
-    const warn = cancelData
+    const warn = lastFreeDay && cancelData
       ? '⚠ ペナルティなしの取消は今日中だッポ' // 利用日が 4 日後: ペナルティなしで取り消せるのは今日 23:59 まで
       : penalty
         ? '⚠ 取り消すとペナルティ 1 点が付くッポ' // 利用日が 3 日以内(「せってい」の追加枠)

@@ -54,7 +54,7 @@ test('token: 区切り文字を含む値・不正な値は署名しない', asyn
   await assert.rejects(signCancelToken(SECRET, { ...payload, facility: 'a|b' }));
   await assert.rejects(signCancelToken(SECRET, { ...payload, id: '1.2' }));
   await assert.rejects(signCancelToken(SECRET, { ...payload, kind: 'x' }));
-  await assert.rejects(signCancelToken(SECRET, { ...payload, person: 'C' }));
+  await assert.rejects(signCancelToken(SECRET, { ...payload, person: 'D' }));
   await assert.rejects(signCancelToken(SECRET, { ...payload, date: '2026/09/18' }));
   await assert.rejects(signCancelToken('', payload));
 });

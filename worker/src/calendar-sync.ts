@@ -17,6 +17,8 @@
 //   - 都の予約は、開始の 3 時間前(KEEP_BEFORE_START_MS)を過ぎたら、予約一覧から消えてもカレンダーに残す(本人決定 2026-12-22)。
 //     窓口で受付を済ませた予約は一覧から消えるため。直前の電話キャンセルとは見分けられないので、そのときは手で消す。
 //     LINE からのキャンセルは removeCalendarEvent が消すので、時刻に関係なく消える
+//   - B・C で取った予約(2026-12-26): 予約サイトには取りに行かず、Pi から届いた控え(guest-bookings.ts)から載せる。成立の直後に addGuestCalendarEvent、
+//     取消の直後に removeCalendarEvent。どちらかが失敗しても毎時の同期が控えを見て直す。C の予定は B のカレンダーへ
 //   - 今日(JST)以降だけ。過去の予定は触らない
 //   - タイトル「🎾 公園名」「🐻 イベント名」。場所欄は公園名・会場名。説明欄に予約番号・コート種類 / 主催者・URL
 //   - 色は黄色(colorId '5' = Google の「バナナ」。本人決定 2026-10-08)。色が違う予定は次の同期で直す
@@ -37,6 +39,8 @@ import { EVENT_INFO_URL } from './tennisbear.ts';
 import { pushText } from './line.ts';
 import { withPushLog } from './push-log.ts';
 import { errorMessage, isRecord, parseJson, prop, str } from './guard.ts';
+import { activeGuests, calendarOwnerOf, hasNumber, loadGuestBookings } from './guest-bookings.ts';
+import type { GuestBooking } from './guest-bookings.ts';
 import type { GcalClient } from './gcal.ts';
 import type { Env, Log, Person, PushFn } from './types.ts';
 
@@ -247,6 +251,17 @@ export function wantedFromSite(reservations: (SiteSource | null | undefined)[] |
   return out;
 }
 
+// B・C で取った予約(控え)→ 望む予定。受付で誰の利用者カードを出すか分かるように、説明欄に予約者を入れる
+export function wantedFromGuests(guests: GuestBooking[], env: Env, { now = Date.now() }: { now?: number | undefined } = {}): WantedEvent[] {
+  return guests.flatMap((g) => {
+    const label = (g.person === 'A' ? env.LABEL_A : g.person === 'B' ? env.LABEL_B : env.LABEL_C) || g.person;
+    return wantedFromSite([g], { now }).map((w) => ({
+      ...w,
+      description: [`予約者: ${label}`, hasNumber(g.id) ? `予約番号: ${g.id}` : '', DESCRIPTION_FOOTER].filter(Boolean).join('\n'),
+    }));
+  });
+}
+
 // テニスベアの予定 → 望む予定。確定した参加・主催(tbStatus が空)だけ。キャンセル待ち・承認待ち・中止は入れない
 export function wantedFromTennisbear(events: (TbSource | null | undefined)[] | null | undefined = [], { now = Date.now() }: { now?: number | undefined } = {}): WantedEvent[] {
   const today = jstTodayIso(now);
@@ -322,7 +337,12 @@ const sameEvent = (w: WantedEvent, e: unknown): boolean =>
 // 望む予定とカレンダーにある予定の差分。allowDelete: 元ごとに「消してよいか」(取得に失敗した元は false)。
 //   都の予約は、開始の KEEP_BEFORE_START_MS 前を過ぎていれば消さずに kept へ入れる
 //   戻り値 { inserts: [w], updates: [{ id, w }], deletes: [{ id, key }], kept: [key] }。同じ目印が 2 件以上あれば 1 件を残して他は削除に回す
-export function diffEvents(wanted: WantedEvent[], existing: unknown[] | null | undefined, { allowDelete = { site: true, tb: true, godai: true }, now = Date.now() }: { allowDelete?: AllowDelete | undefined; now?: number | undefined } = {}): EventDiff {
+//   cancelledKeys: LINE から取り消したと分かっている予定の目印(B・C の控え)。allowDelete や開始時刻に関係なく消す
+export function diffEvents(
+  wanted: WantedEvent[],
+  existing: unknown[] | null | undefined,
+  { allowDelete = { site: true, tb: true, godai: true }, now = Date.now(), cancelledKeys = new Set() }: { allowDelete?: AllowDelete | undefined; now?: number | undefined; cancelledKeys?: ReadonlySet<unknown> | undefined } = {}
+): EventDiff {
   const byKey = new Map<unknown, unknown>();
   const deletes: EventDiff['deletes'] = [];
   const kept: EventDiff['kept'] = [];
@@ -343,6 +363,10 @@ export function diffEvents(wanted: WantedEvent[], existing: unknown[] | null | u
   }
   for (const [key, e] of byKey) {
     if (wantedKeys.has(key)) continue;
+    if (cancelledKeys.has(key)) {
+      deletes.push({ id: prop(e, 'id'), key, reason: 'cancelled' });
+      continue;
+    }
     const source = sourceOfKey(key);
     if (!allowDelete[source]) continue;
     // 開始時刻が読めない予定は NaN との比較で false になり、従来どおり消す
@@ -363,15 +387,16 @@ export async function syncPerson(
     calendarId,
     wanted,
     allowDelete,
+    cancelledKeys,
     now = Date.now(),
     maxChanges = MAX_CALENDAR_CHANGES,
     dryRun = false,
     log = () => {},
-  }: { slot: string; calendarId: string; wanted: WantedEvent[]; allowDelete?: AllowDelete | undefined; now?: number | undefined; maxChanges?: number | undefined; dryRun?: boolean | undefined; log?: Log | undefined }
+  }: { slot: string; calendarId: string; wanted: WantedEvent[]; allowDelete?: AllowDelete | undefined; cancelledKeys?: ReadonlySet<unknown> | undefined; now?: number | undefined; maxChanges?: number | undefined; dryRun?: boolean | undefined; log?: Log | undefined }
 ): Promise<SyncStats> {
   const todayMs = jstMs(jstTodayIso(now), '00:00');
   const existing = await gcal.listBotEvents(calendarId, { timeMin: toJstIso(todayMs), timeMax: toJstIso(todayMs + LOOKAHEAD_DAYS * 86400000) });
-  const d = diffEvents(wanted, existing, { allowDelete, now });
+  const d = diffEvents(wanted, existing, { allowDelete, now, cancelledKeys });
   const stats: SyncStats = { inserted: 0, updated: 0, deleted: 0, errors: 0, remaining: 0, wanted: wanted.length, existing: existing.length, dryRun };
   if (d.kept.length) log(`[gcal:${slot}] 予約一覧から消えたが開始の 3 時間前を過ぎているので残します(受付済みとみなす): ${d.kept.map((k) => str(k)).join('・')}`);
   const total = d.deletes.length + d.inserts.length + d.updates.length;
@@ -453,6 +478,11 @@ export async function runCalendarSync(
         })
       : Promise.resolve([]),
   ]);
+  // B・C で取った予約の控え(予約サイトには行かない)。読めなければ、その回は足しも消しもしない
+  const guests = await loadGuestBookings(env, now).catch((e: unknown): GuestBooking[] => {
+    console.error(`[gcal] B・C の予約の控えを読めませんでした: ${errorMessage(e)}`);
+    return [];
+  });
   const client = gcal || createGcalClient(env, { log: (m) => console.log(`[gcal] ${m}`) });
   const out: SyncOutcome = { reason, dryRun, authFailed: false };
   for (const c of cals) {
@@ -462,8 +492,11 @@ export async function runCalendarSync(
     //     テニスベアの登録が無い人(配列にいない)は「予定 0 件」として扱い、残っている tb: の予定は消してよい
     const siteOk = !!site && !site.error;
     const tbOk = Array.isArray(tb) && (!t || !t.error);
+    const siteWanted = siteOk ? wantedFromSite(site.reservations, { now }) : [];
+    const mine = guests.filter((g) => calendarOwnerOf(g.person) === c.slot);
     const wanted = [
-      ...(siteOk ? wantedFromSite(site.reservations, { now }) : []),
+      ...siteWanted,
+      ...wantedFromGuests(activeGuests(mine), env, { now }).filter((w) => !siteWanted.some((s) => s.key === w.key)),
       ...(tbOk ? wantedFromTennisbear(t?.events || [], { now }) : []),
     ];
     try {
@@ -473,6 +506,7 @@ export async function runCalendarSync(
         wanted,
         // GODAI の予定(godai:)は毎時の同期では触らない(Pi から届いたときに syncGodaiLessons が直す)
         allowDelete: { site: siteOk, tb: tbOk, godai: false },
+        cancelledKeys: new Set(mine.filter((g) => g.cancelledAt !== undefined).map((g) => siteKey(g.id))),
         now,
         maxChanges,
         dryRun,
@@ -522,6 +556,27 @@ export async function syncGodaiLessons(
     const auth = isGcalAuthError(e);
     console.error(`[gcal:${slot}:godai] 同期に失敗(${auth ? '認証・権限' : 'エラー'}): ${errorMessage(e)}`);
     return { error: prop(e, 'message'), auth };
+  }
+}
+
+// B・C で予約が取れた直後に、その 1 件だけをカレンダーに載せる(予約サイトには行かない。通信 2〜3 回)。もう載っていれば何もしない。例外は投げない
+export async function addGuestCalendarEvent(env: Env, booking: GuestBooking, { gcal, now = Date.now() }: { gcal?: GcalClient | undefined; now?: number | undefined } = {}): Promise<'inserted' | 'exists' | 'skipped' | 'failed'> {
+  const owner = calendarOwnerOf(booking.person);
+  const cal = configuredCalendars(env).find((c) => c.slot === owner);
+  const w = wantedFromGuests([booking], env, { now })[0];
+  if (calendarSyncMode(env) !== 'on' || !calendarSyncEnabled(env) || !cal || !w) {
+    console.warn(`[gcal:${owner}] ${booking.person} の予約をカレンダーに載せません(同期が止まっている・書き先が無い・過去の予約)`);
+    return 'skipped';
+  }
+  const client = gcal || createGcalClient(env, { log: (m) => console.log(`[gcal] ${m}`) });
+  try {
+    if ((await client.listBotEvents(cal.calendarId, { key: w.key })).length) return 'exists';
+    await client.insert(cal.calendarId, eventBody(w));
+    console.log(`[gcal:${owner}] ${booking.person} の予約を追加: ${booking.date} ${booking.start} ${booking.facility}`);
+    return 'inserted';
+  } catch (e) {
+    console.error(`[gcal:${owner}] ${booking.person} の予約を追加できませんでした(次の毎時の同期で載ります): ${errorMessage(e)}`);
+    return 'failed';
   }
 }
 

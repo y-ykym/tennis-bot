@@ -351,6 +351,7 @@ export interface WorkerApi {
   plans?: () => Promise<PlansResponse | null | undefined>;
   cancel?: (target: { person: string; date: string; start: string; park: string; id?: string }) => Promise<CancelResponse | null | undefined>;
   calendarSync?: (person: Person) => void;
+  guestBooked?: (booking: { person: string; id: string; date: string; start: string; park: string }) => unknown; // B・C で取れたことを知らせる(待たない。2026-12-26)
 }
 
 // 候補 1 件の予約の実行(server が reserve() につなぐ)
