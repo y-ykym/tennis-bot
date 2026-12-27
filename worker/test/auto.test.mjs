@@ -17,6 +17,11 @@ import { pickTextCommandEvents } from '../src/line.ts';
 // Actions / Pi 側の署名実装(Node crypto)。Worker(Web Crypto)と相互に検証できることを確かめる
 import { signRequest, verifySignedRequest } from '../../lib/auto-client.ts';
 import { slotKey } from '../../lib/auto-rules.ts';
+import { AUTO_BOOKING } from '../../lib/config.ts';
+
+// 本番の設定は A だけ(2026-12-27)。名義を選ぶ仕組みは残しているので、試験は 3 名義で行う(A だけの動きは専用の試験で確かめる)
+const REAL_ALLOW_PERSONS = AUTO_BOOKING.ALLOW_PERSONS;
+AUTO_BOOKING.ALLOW_PERSONS = ['A', 'B', 'C'];
 
 const SECRET = 'test-signing-secret';
 const NOW = Date.parse('2026-09-14T01:00:00Z'); // JST 9/14(月) 10:00
@@ -651,6 +656,36 @@ test('追加枠の名義(2026-12-15): カードの「名義」で A・B・C を 
   assert.deepEqual((await loadExclusions(env, NOW)).allowSlots.map((a) => a.person), ['B']);
   await dropAllowedSlotsAt(env, [{ date: '2026-09-16' }], NOW);
   assert.deepEqual((await loadExclusions(env, NOW)).allowSlots, []);
+});
+
+test('追加枠の名義は A だけ(2026-12-27): カードに名義の行を出さず、B・C の古いカードの決定は受け付けない(A の枠としても入れない)', async () => {
+  const before = AUTO_BOOKING.ALLOW_PERSONS;
+  AUTO_BOOKING.ALLOW_PERSONS = REAL_ALLOW_PERSONS;
+  try {
+    assert.deepEqual(REAL_ALLOW_PERSONS, ['A']);
+    const env = { ...envOf(), LABEL_C: 'さき' };
+    env.BOOKING_KV.store.set('booking_url', 'https://abc.trycloudflare.com');
+    const pi = { mode: 'on', active: true, lastCycle: { at: NOW } };
+    const exp = Math.floor(NOW / 1000) + 3600;
+    const press = async (kind, value) => {
+      const data = await signAutoData(SECRET, kind, value, exp);
+      return withPiStatus(pi, () => buildPostbackReply(env, data, { now: NOW }));
+    };
+    const card = await press('t', '1050_20260916_15_0_A');
+    const labels = actions(card.flex.contents).map((a) => a.label);
+    assert.ok(labels.includes('決定'));
+    assert.ok(!texts(card.flex.contents).includes('名義'));
+    for (const name of ['ゆう', 'B', 'さき']) assert.ok(!labels.includes(name), name);
+    assert.ok(!card.text.includes('名義'));
+    for (const p of ['B', 'C']) {
+      for (const kind of ['t', 'c']) assert.equal((await press(kind, `1050_20260916_15_0_${p}`)).text, MSG_AUTO_BAD_SLOT);
+    }
+    assert.deepEqual((await loadExclusions(env, NOW)).allowSlots, []);
+    await press('c', '1050_20260916_15_0_A');
+    assert.deepEqual((await loadExclusions(env, NOW)).allowSlots.map((a) => [slotKeyOf(a), a.person]), [['1050|2026-09-16|15:00', undefined]]);
+  } finally {
+    AUTO_BOOKING.ALLOW_PERSONS = before;
+  }
 });
 
 test('API: /auto/exclusions の dropAllowSlots で、予約が取れた日の「追加枠」を消す(2026-10-25 は日時。11-03 から日ごと全部)', async () => {

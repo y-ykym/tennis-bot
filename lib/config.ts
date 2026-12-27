@@ -45,6 +45,9 @@ const AUTO_BOOKING = {
   // 予約者: 平日・土日祝とも A(2026-12-02 本人決定。12/1 のサイトのお知らせ「過剰な回数のアクセス」を受け、
   // 利用者登録の抹消のリスクを A だけに絞る。それまでは平日 B・土日祝 A。B のパスワードは Pi・Worker から外した)
   PERSON_BY_DAY: { weekday: 'A', holiday: 'A' } satisfies { weekday: Person; holiday: Person },
+  // 「せってい」の追加枠で選べる名義(カードのボタンの順)。2026-12-27 本人決定で A だけ(B・C は使わない。Pi の .env からも外した)。
+  // 1 つだけなら名義の行は出さない。戻すときは ['A', 'B', 'C'] にして、Pi の .env の B・C のコメントを外す
+  ALLOW_PERSONS: ['A'] as Person[],
   // 申込人数
   PEOPLE: 2,
   // Pi 側の空き照会の間隔(ミリ秒)と、その下限(これより短くしない。要件 §7)。

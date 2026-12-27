@@ -64,6 +64,7 @@ import { saveGodaiLessons } from './godai-rest.ts';
 import { saveGodaiClasses, saveDateCoaches, saveTransferLeft, loadWatch, dropWatch, TRANSFER_PERSON } from './godai-transfer.ts';
 import { watchKey } from '../../lib/godai-transfer.ts';
 import { allowPersonOf, personFor } from '../../lib/auto-rules.ts';
+import { AUTO_BOOKING } from '../../lib/config.ts';
 import type { GodaiSource } from './calendar-sync.ts';
 import { errorMessage, errorName, isObject, isRecord, isUnknownArray, kvOf, parseJson, prop, str } from './guard.ts';
 import type { HourRow, ParkRow, PersonRow, PickModel, SettingsModel, SlotRow } from './auto-flex.ts';
@@ -877,9 +878,8 @@ export async function buildAutoSettingsReply(env: Env, { now = Date.now(), note 
 //   4 つ目の「予約済みの開始時」は 2026-11-03 追加: 日を選んだときに A・B の都の予約一覧を見て決め、以後のカードはこれを持ち回る
 //   (押すたびにサイトへ見に行かない)。この時間帯は選べない。古い形(3 つ)のカードも受け付ける
 //   5 つ目の名義(A・B・C)は 2026-12-15 追加。無ければ普段の名義。予約済みの開始時(4 つ目)は普段の名義の分なので、別名義のときは使わない
-// 追加枠で選べる名義(2026-12-15)。並びはカードのボタンの順
-const ALLOW_PERSONS: readonly AllowPerson[] = ['A', 'B', 'C'];
-const isAllowPerson = (v: unknown): v is AllowPerson => ALLOW_PERSONS.some((p) => p === v);
+// 追加枠で選べる名義(2026-12-15)。2026-12-27 から設定(lib/config.ts の ALLOW_PERSONS)で決める
+const isAllowPerson = (v: unknown): v is AllowPerson => AUTO_BOOKING.ALLOW_PERSONS.some((p) => p === v);
 // 名義の呼び名(LABEL_A ほか)。無ければ A・B・C のまま
 function personLabelOf(env: Env, p: string): string {
   const label = p === 'A' ? env.LABEL_A : p === 'B' ? env.LABEL_B : p === 'C' ? env.LABEL_C : undefined;
@@ -908,7 +908,9 @@ function parsePickValue(value: string): { parks: string[]; hours: number[]; bloc
   const date = `${y}-${mo}-${d}`;
   const parks = parksRaw === '0' ? [] : [...new Set(parksRaw.split('-'))].filter((p) => PARK_NAMES[p]);
   const hoursOf = (v: string | undefined): number[] => (!v || v === '0' ? [] : [...new Set(v.split('-').map(Number))].filter((h) => START_HOURS.includes(h)));
-  const person: AllowPerson = isAllowPerson(personRaw) ? personRaw : 'A';
+  // 使わなくした名義の古いカードは受け付けない(黙って A で予約しない。2026-12-27)
+  if (personRaw !== undefined && !isAllowPerson(personRaw)) return null;
+  const person: AllowPerson = personRaw ?? 'A';
   const blocked = hoursOf(blockedRaw);
   const active = person === personFor(date) ? blocked : [];
   return { parks, hours: hoursOf(hoursRaw).filter((h) => !active.includes(h)), blocked, date, person };
@@ -970,7 +972,8 @@ async function buildPickReply(
   }
   // 名義(2026-12-15)。押すとその名義に切り替わる(1 つだけ選ぶ)。別名義から普段の名義に戻すと、予約済みの時間帯の選択は外す
   const personRows: PersonRow[] = [];
-  for (const p of ALLOW_PERSONS) {
+  const choices = AUTO_BOOKING.ALLOW_PERSONS;
+  for (const p of choices.length > 1 ? choices : []) {
     const keep = p === main ? hours.filter((h) => !blocked.includes(h)) : hours;
     personRows.push({ person: p, label: personLabelOf(env, p), selected: p === person, data: await signAutoData(secret, 't', pv(parks, keep, p), exp) });
   }
@@ -1038,7 +1041,7 @@ export async function handleAutoPostback(
     const open = futureHours(date, now).filter((h) => !blocked.includes(h));
     console.log(`[auto] 追加枠: ${date} の時間帯とコートを選ぶカードを返す(予約済み ${blocked.length} 時間帯${warn ? `。${warn}` : ''})`);
     // 全部予約済みでも、別名義に切り替えれば選べるのでカードは返す(2026-12-15)
-    if (!open.length) warn = `${warn ? `${warn}。` : ''}普段の名義はまだ始まっていない時間帯が全部予約済みだッポ。別の名義なら選べるッポ`;
+    if (!open.length) warn = `${warn ? `${warn}。` : ''}普段の名義はまだ始まっていない時間帯が全部予約済みだッポ${AUTO_BOOKING.ALLOW_PERSONS.length > 1 ? '。別の名義なら選べるッポ' : ''}`;
     return buildPickReply(env, { date, hours: [], parks: [], blocked, today, now, warn });
   } else if (t.kind === 't' || t.kind === 'c') {
     // 時間帯・コートの選択を切り替えた(t。カードを返すだけ)/ 決定(c。選んだ時間帯 × コートの枠をまとめて追加)。
