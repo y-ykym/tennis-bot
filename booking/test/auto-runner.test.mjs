@@ -1343,26 +1343,26 @@ test('即やり直し(2026-11-08): error の後の空き照会で枠が消えて
   assert.equal(h.state.attemptStatus('1040|2026-09-29|19:00'), 'error');
 });
 
-// 一部の 公園×週 だけ取れなかった照会(lib/scrape.ts が failures を添えて返す)を模す
-const partial = (slots, failures) => Object.assign([...slots], { failures: failures.map(([name, code, week, message]) => ({ park: { name, code }, week, error: new Error(message) })) });
+// 一部の公園だけ取れなかった照会(lib/scrape.ts が failures を添えて返す)を模す
+const partial = (slots, failures) => Object.assign([...slots], { failures: failures.map(([name, code, message]) => ({ park: { name, code }, error: new Error(message) })) });
 
-test('照会の部分採用(2026-11-08): 一部の公園×週が取れなかったら、その分は前回の結果で補い、枠が「消えた」ことにしない。取れた公園の新しい空きは普通に予約する', async () => {
+test('照会の部分採用(2026-11-08): 一部の公園が取れなかったら、その分は前回の結果で補い、枠が「消えた」ことにしない。取れた公園の新しい空きは普通に予約する', async () => {
   const eventsFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ev-')), 'auto-events.jsonl');
   const h = harness({ eventsFile, slots: [slot('亀戸中央公園', '2026-09-20', '09:00-11:00'), slot('猿江恩賜公園', '2026-09-29', '19:00-21:00')] });
   await h.runner.tick(); // 初回(既知の登録)
   h.advance(60_000);
-  // 亀戸の 1 週目(9/14〜9/20)が 502。猿江は取れていて、新しい空きが 1 つ
-  h.setSlots(partial([slot('猿江恩賜公園', '2026-09-29', '19:00-21:00'), slot('猿江恩賜公園', '2026-09-30', '19:00-21:00')], [['亀戸中央公園', '1050', 0, '亀戸中央公園 の取得に失敗: HTTP 502: /web/index.jsp']]));
+  // 亀戸が 502。猿江は取れていて、新しい空きが 1 つ
+  h.setSlots(partial([slot('猿江恩賜公園', '2026-09-29', '19:00-21:00'), slot('猿江恩賜公園', '2026-09-30', '19:00-21:00')], [['亀戸中央公園', '1050', '亀戸中央公園 の取得に失敗: HTTP 502: /web/index.jsp']]));
   const r = await h.runner.tick();
   await flush();
   assert.equal(r.skipped, undefined, '照会の失敗(スキップ)にはしない');
-  assert.ok(h.logs.some((l) => l.includes('空き照会の一部が取れず、前回の結果で補いました: 亀戸中央公園 1 週目(亀戸中央公園 の取得に失敗: HTTP 502')), h.logs.join('\n'));
+  assert.ok(h.logs.some((l) => l.includes('空き照会の一部が取れず、前回の結果で補いました: 亀戸中央公園(亀戸中央公園 の取得に失敗: HTTP 502')), h.logs.join('\n'));
   assert.ok(!h.logs.some((l) => l.includes('枠が消えた') && l.includes('亀戸中央公園')), '取れなかった公園の枠を「消えた」にしない');
   assert.ok(h.logs.some((l) => l.includes('照会: 監視対象 3 件(全体 3 件)')), '補った分を含めて数える: ' + h.logs.filter((l) => l.includes('照会:')).join('\n'));
   assert.deepEqual(h.bookings, ['2026-09-30 1040 19 B'], '取れた公園の新しい空きは予約する');
   const ev = readEvents(eventsFile);
   const pp = ev.find((e) => e.type === 'poll_partial');
-  assert.deepEqual(pp.failures, [{ park: '亀戸中央公園', week: 0, message: '亀戸中央公園 の取得に失敗: HTTP 502: /web/index.jsp' }]);
+  assert.deepEqual(pp.failures, [{ park: '亀戸中央公園', message: '亀戸中央公園 の取得に失敗: HTTP 502: /web/index.jsp' }]);
   assert.ok(!ev.some((e) => e.type === 'poll_failed'));
   // 次の照会で亀戸も取れた(空きは変わらず)→ 新規なし・消えたなし
   h.advance(60_000);
@@ -1376,7 +1376,7 @@ test('照会の部分採用(2026-11-08): 一部の公園×週が取れなかっ�
 test('照会の部分採用(2026-11-08): 同じ公園が 10 分より長く取れないままなら、補わずに従来どおり照会の失敗(スキップ)にする。一度も取れていない公園も同じ', async () => {
   const h = harness({ slots: [slot('亀戸中央公園', '2026-09-20', '09:00-11:00'), slot('猿江恩賜公園', '2026-09-29', '19:00-21:00')] });
   await h.runner.tick();
-  const failing = partial([slot('猿江恩賜公園', '2026-09-29', '19:00-21:00')], [['亀戸中央公園', '1050', 0, '亀戸中央公園 の取得に失敗: HTTP 502: /web/index.jsp']]);
+  const failing = partial([slot('猿江恩賜公園', '2026-09-29', '19:00-21:00')], [['亀戸中央公園', '1050', '亀戸中央公園 の取得に失敗: HTTP 502: /web/index.jsp']]);
   h.setSlots(failing);
   h.advance(PARTIAL_CARRY_MAX_MS); // ちょうど 10 分: まだ補う
   let r = await h.runner.tick();
@@ -1397,7 +1397,7 @@ test('照会の部分採用(2026-11-08): 一覧 JSON の方式(failures の week
   const h = harness({ slots: [slot('亀戸中央公園', '2026-09-20', '09:00-11:00'), slot('亀戸中央公園', '2026-10-04', '09:00-11:00'), slot('猿江恩賜公園', '2026-09-29', '19:00-21:00')] }); // 10/4 は日曜(監視対象)
   await h.runner.tick();
   h.advance(60_000);
-  h.setSlots(partial([slot('猿江恩賜公園', '2026-09-29', '19:00-21:00')], [['亀戸中央公園', '1050', null, '亀戸中央公園 の取得に失敗: HTTP 502: /web/index.jsp']]));
+  h.setSlots(partial([slot('猿江恩賜公園', '2026-09-29', '19:00-21:00')], [['亀戸中央公園', '1050', '亀戸中央公園 の取得に失敗: HTTP 502: /web/index.jsp']]));
   const r = await h.runner.tick();
   await flush();
   assert.equal(r.skipped, undefined);

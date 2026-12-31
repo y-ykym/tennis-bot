@@ -132,17 +132,16 @@ export type SiteError = Error & { siteNotice?: boolean; transient?: boolean };
 // LINE への送信で投げる Error
 export type LineError = Error & { status?: number; quotaExceeded?: boolean };
 
-// 取れなかった 公園×週(一覧 JSON の取り方では week は null)
+// 取れなかった公園
 export interface ScrapeFailure {
   park: Park;
-  week: number | null;
   error: SiteError;
 }
 
 // 空き枠の配列。一部だけ取れなかったときは failures が付く
 export type SlotList = Slot[] & { failures?: ScrapeFailure[] };
 
-// セッションを持ち続ける取り手(createPersistentScraper / createListScraper の戻り値)
+// セッションを持ち続ける取り手(createListScraper の戻り値)
 export type Scraper = (() => Promise<SlotList>) & { stats(): { sessions: number; created: number } };
 
 // Cookie を持ち回る HTTP セッション(form があれば POST)。戻り値は応答の本文

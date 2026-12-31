@@ -69,9 +69,9 @@ import { buildResultFlex } from './result-flex.ts';
 import { createPollStats } from './poll-stats.ts';
 
 import { AUTO_BOOKING, PARKS } from '../../lib/config.ts';
-import { scrapeAvailability, createPersistentScraper, createListScraper } from '../../lib/scrape.ts';
+import { createListScraper } from '../../lib/scrape.ts';
 import { isTargetSlot } from '../../lib/filter.ts';
-import { jstTodayIso, jstEndOfDaySec, jstHHMM, daysBetween } from '../../lib/date.ts';
+import { jstTodayIso, jstEndOfDaySec, jstHHMM } from '../../lib/date.ts';
 import { slotKey, parkOf, planAutoBooking, classifySlot, isFreeCancelLastDay, isPenaltyPeriod, startHHMM, findPlaceConflict, maxPerDayFor, pickUpgradeVictim, pickConflictVictims, personFor, allowPersonOf, isGuestPerson } from '../../lib/auto-rules.ts';
 import { errorMessage, isArrayOf, isExclusionSlot, isPerson, isSlotArray, isString, isUnknownArray, parseJson, prop, str, toError } from './guard.ts';
 import type { CancelResponse, Person, PollScheduleRow, SiteError, Slot, SlotList, SlotRef } from '../../lib/types.ts';
@@ -529,9 +529,9 @@ export function createAutoRunner({
     }
   }
 
-  // 一部の 公園×週 だけ取れなかった照会(result.failures)は、その分を前回の結果で補う(2026-11-08)。
+  // 一部の公園だけ取れなかった照会(result.failures)は、その分を前回の結果で補う(2026-11-08)。
   // 補える前回の結果が PARTIAL_CARRY_MAX_MS より古ければ、従来どおり照会の失敗として throw する(呼び出し側の catch へ)
-  function fillPartial(result: SlotList, today: string, started: number): SlotList {
+  function fillPartial(result: SlotList, started: number): SlotList {
     const failures = Array.isArray(result.failures) ? result.failures : [];
     const failedParks = new Set(failures.map((f) => f.park.name));
     for (const p of PARKS) if (!failedParks.has(p.name)) parkFreshAt.set(p.name, started);
@@ -547,13 +547,11 @@ export function createAutoRunner({
       const at = parkFreshAt.get(stale.park.name);
       throw carryNotice(stale.error, new Error(`${stale.error.message}(${at == null ? 'まだ一度も取れていない' : `最後に取れたのが ${Math.round((started - at) / 60000)} 分前`}ため前回の結果では補えない)`));
     }
-    const weekOf = (date: string) => Math.floor(daysBetween(today, date) / 7);
     const filled: SlotList = [...result];
-    // week が null(一覧 JSON の方式: 公園ごと 1 本)ならその公園の全部、数なら 公園×週 の分だけ補う
-    for (const f of failures) filled.push(...lastAllSlots.filter((s) => s.facility === f.park.name && (f.week == null || weekOf(s.date) === f.week)));
+    for (const f of failures) filled.push(...lastAllSlots.filter((s) => s.facility === f.park.name));
     filled.failures = failures;
-    log(`空き照会の一部が取れず、前回の結果で補いました: ${failures.map((f) => `${f.park.name}${f.week == null ? '' : ` ${f.week + 1} 週目`}(${f.error.message})`).join(' / ')}`);
-    event('poll_partial', { failures: failures.map((f) => ({ park: f.park.name, week: f.week, message: f.error.message })) });
+    log(`空き照会の一部が取れず、前回の結果で補いました: ${failures.map((f) => `${f.park.name}(${f.error.message})`).join(' / ')}`);
+    event('poll_partial', { failures: failures.map((f) => ({ park: f.park.name, message: f.error.message })) });
     lastAllSlots = filled;
     return filled;
   }
@@ -581,7 +579,7 @@ export function createAutoRunner({
       const today = jstTodayIso(started);
       let slots: SlotList;
       try {
-        slots = fillPartial(await scrape(), today, started);
+        slots = fillPartial(await scrape(), started);
       } catch (err) {
         const e = toError(err);
         consecutiveFailures++;
@@ -1278,16 +1276,11 @@ export function createAutoRunner({
 }
 
 // 空き照会の関数を作る。MOCK_SLOTS_FILE があればファイルを読む(dry-run の確認用)。
-// 実サイトは既定で「公園 × 週 = 16 本のセッションを持ち続け、毎回は週の JSON だけを全部同時に取る」
-// (lib/scrape.ts の createPersistentScraper。3 公園のとき 1 回の照会 約 50 秒 → 約 10 秒、通信 18 → 12 回。2026-10-25。4 公園は 24 → 16 回)。
-// AUTO_SCRAPE_WEEKS=0 で従来の「公園ごとに新しいセッションで 4 週を順番に取る」に戻す(AUTO_SCRAPE_CONCURRENCY 公園を同時、既定 3)
+// 実サイトは空いている枠だけ返る一覧 JSON で取る(lib/scrape.ts の createListScraper)
 export function createScraper({
   mockFile = process.env.MOCK_SLOTS_FILE,
-  listApi = process.env.AUTO_SCRAPE_LIST !== '0',
-  weekSessions = process.env.AUTO_SCRAPE_WEEKS !== '0',
-  concurrency = Number(process.env.AUTO_SCRAPE_CONCURRENCY) || 3,
   log = console.log,
-}: { mockFile?: string | undefined; listApi?: boolean; weekSessions?: boolean; concurrency?: number; log?: Log } = {}): ScrapeFn {
+}: { mockFile?: string | undefined; log?: Log } = {}): ScrapeFn {
   if (mockFile) {
     // ファイルの中身は空き枠の一覧の形か確かめる。違えば例外(= 空き照会の失敗として、その周期を飛ばす)
     return async () => {
@@ -1296,14 +1289,5 @@ export function createScraper({
       return data;
     };
   }
-  if (listApi) {
-    log('[auto] 空き照会の方式: 空いている枠だけ返る一覧 JSON を公園ごとに 1 本取る(AUTO_SCRAPE_LIST=0 で公園 × 週の方式)');
-    return createListScraper({ log });
-  }
-  if (weekSessions) {
-    log('[auto] 空き照会の方式: 公園 × 週のセッションを持ち続けて週だけ同時に取る(AUTO_SCRAPE_WEEKS=0 で従来の順番取り)');
-    return createPersistentScraper({ log });
-  }
-  log(`[auto] 空き照会の方式: 公園ごとに新しいセッションで 4 週を順番に取る(${concurrency} 公園同時)`);
-  return () => scrapeAvailability({ concurrency });
+  return createListScraper({ log });
 }

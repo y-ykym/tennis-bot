@@ -10,7 +10,7 @@
 //     name:      "水N2C",        // コース名
 //     course:    "3345",         // コース番号(日付 + コース番号で 1 コマが決まる)
 //     getudo:    "202610",       // 年月度(期の始まりの月。サイトがそのまま持っている値)
-//     mark:      "○",           // 受講予定アイコン(下の ATTEND_MARKS / ABSENT_MARKS)
+//     mark:      "○",           // 受講予定アイコン(下の ATTEND_MARKS)
 //     attending: true,           // 受講する予定か(お休みの予定なら false)
 //   }
 //
@@ -66,7 +66,6 @@ const MAX_REDIRECTS = 5;
 //   ○ 受講予定 / ● 私用振替で振替済み / 特◎ 特別振替で振替済み / ■ 代講振替で振替済み → 受講する
 //   △ 私用振替でお休み / 特 特別振替でお休み / □ 代講振替でお休み → 受講しない
 export const ATTEND_MARKS = ['○', '●', '特◎', '■'];
-export const ABSENT_MARKS = ['△', '特', '□'];
 
 export class GodaiError extends Error {
   constructor(message: string) {

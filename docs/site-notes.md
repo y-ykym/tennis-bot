@@ -31,7 +31,7 @@ lib/scrape.js はこの方式で実装している(Playwright不使用。依存�
   週ごとに**別のセッション**(それぞれ top → 検索 → 週)なら 4 本同時でも全部正しく返り、順番取りと結果が一致した
 - **セッションは使い回せる**: 検索を載せたセッションで、60 秒後にもう一度(別の `useDay` でも)週 JSON を取れた。
   放置で切れるのは 10 分(§セッション寿命)。これを使ってフェーズ3 の Pi は「公園 × 週 = 12 本のセッションを持ち続け、
-  毎回は週 JSON だけを 12 本同時に取る」方式にした(lib/scrape.js の `createPersistentScraper`。1 回の照会 約 50 秒 → 約 10 秒)
+  毎回は週 JSON だけを 12 本同時に取る」方式にした(lib/scrape.js の `createPersistentScraper`。2026-12-31 に削除。1 回の照会 約 50 秒 → 約 10 秒)
 - 1 通信あたりの所要(2026-10-25 18 時台、自宅回線): top 3〜5 秒、検索 3〜5 秒、週 JSON 8〜9 秒。速さはほぼ都サイトの応答待ち
 
 ### 予約手続きの往復の実測と省略(2026-10-25 19 時台、Pi から。予約は押していない)
@@ -678,7 +678,7 @@ selectEventName / selectApplyNum / fieldCnt` に値を入れ、`availableTZoneNo
 
 ### HTTP 先行方式の昼間の計測と見送り(2026-11-19 16:45、Pi のコンテナ、本人 A、猿江 12/3 9:00。ブラウザなし・「予約」は押していない)
 
-`booking/scripts/http-first-measure.mjs`(素の HTTP だけ。playwright を読み込まない)で、本番の先取りと同じ順に計測:
+`booking/scripts/http-first-measure.mjs`(スクリプトは 2026-12-31 に削除。git の履歴にある)(素の HTTP だけ。playwright を読み込まない)で、本番の先取りと同じ順に計測:
 
 | 工程 | 所要 |
 |---|---|
@@ -724,7 +724,7 @@ selectEventName / selectApplyNum / fieldCnt` に値を入れ、`availableTZoneNo
   - しかし **ログインの応答は確認画面ではなく一覧画面(`prwrc1000.jsp`、24.8 KB)**。サイトは「ログイン後に元の一覧へ戻す(利用者がもう一度「予約」を押す)」作りだった
   - 戻った一覧からもう一度 `doReserved` を送れば確認画面に行けるかもしれないが、それだと 3 往復(匿名の予約・ログイン・予約)で今と同じ。**往復は減らないので不採用**
     (ログイン済みの `doReserved` は 11/8 に 0 バイトだった。この「ログイン後に戻った一覧」からなら通るかは未確認だが、通っても得が無い)
-  - 計測に使ったスクリプト: `booking/scripts/list-apply-measure.mjs`(`--anon-only` でログインなし、`--no-daily` で一覧画面を省く)
+  - 計測に使ったスクリプト: `booking/scripts/list-apply-measure.mjs`(スクリプトは 2026-12-31 に削除。git の履歴にある)(`--anon-only` でログインなし、`--no-daily` で一覧画面を省く)
 - 確かめ方: 本人ログインの dry-run 1 回(確認画面に着いたら `rsvWOpeReservedApplyBackAction` で戻る。「予約」は押さない)。11/8 夜の教訓(新しいブラウザから
   短時間にログイン・押下を繰り返すと v2 に回される)から、回数は 1 回・本番の先起こしブラウザは使わない
 - 一覧画面の `formData.displayNo` は `pawab2000`(lib/scrape.js は `prwre1000` を送っているが通っている)。`listMax = 100`、画面は `limit: 5`
@@ -754,7 +754,7 @@ selectEventName / selectApplyNum / fieldCnt` に値を入れ、`availableTZoneNo
     `rsvWOpeReservedApplyAction`(X の hidden + `daystart` `applyFlg=1` `selectSize`。Y では一度も検索していない)→ **`prwea1000.jsp`(確認画面。日付の表示・予約ボタンあり)**
   - 確認画面からは `rsvWOpeReservedApplyBackAction` で `prwrc2000.jsp` に戻れた。ログアウトも正常
   - → **予約に使うセッションで検索をする必要は無い。検索結果の hidden は別のセッション(ブラウザの外)で取ったものでよい**
-  - スクリプト: `booking/scripts/no-search-measure.mjs`(Shift_JIS で % エンコードする小さな変換を内蔵)
+  - スクリプト: `booking/scripts/no-search-measure.mjs`(スクリプトは 2026-12-31 に削除。git の履歴にある)(Shift_JIS で % エンコードする小さな変換を内蔵)
 - (上の検証の前の記述)未検証だった点: 一度も検索していないセッションで、ログイン → 枠の選択 → 確認画面 POST(別セッションで取った hidden を使う)が `prwea1000.jsp` に着くか。
   着けば、ブラウザの先取りは **ログイン画面 1 往復だけ**(昼 3〜6 秒)にでき、30 秒の時間切れ(8 日で 26 回)と、先取り中の待ち(最大 30 秒)がほぼ無くなる
 

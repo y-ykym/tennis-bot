@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   handleAuto, verifyAutoRequest, pruneExclusions, addExcludedSlots, loadExclusions, autoStatus, signAutoData, verifyAutoData,
   buildAutoSettingsReply, handleAutoPostback, slotKeyOf, ALIVE_WITHIN_MS, MSG_AUTO_EXPIRED, MSG_AUTO_BAD_DATE, AUTO_COMMAND_TEXT,
-  MSG_AUTO_BAD_SLOT, START_HOURS, hoursRangeText, addAllowedSlot, addAllowedSlots, addExcludedDate, dropAllowedSlotsAt,
+  MSG_AUTO_BAD_SLOT, START_HOURS, hoursRangeText, addAllowedSlots, addExcludedDate, dropAllowedSlotsAt,
 } from '../src/auto.ts';
 import { buildPostbackReply, cancelForLine } from '../src/index.ts';
 import { relayCancelToPi, relayReservationsToPi } from '../src/booking.ts';
@@ -505,12 +505,12 @@ test('追加枠(2026-10-25): 日付ピッカー(b)→ 時間帯とコートを�
   // 同じ枠がキャンセルで除外枠になったら対象からは外れる。逆に対象に追加したら除外枠からは外れる。除外日とは両立する(その日は除外でも、この枠だけは取る)
   await addExcludedSlots(env, [{ park: '1050', date: '2026-09-16', start: '13:00' }], NOW);
   assert.deepEqual(await loadExclusions(env, NOW).then((e) => [e.slots.map(slotKeyOf), e.allowSlots.map(slotKeyOf)]), [['1050|2026-09-16|13:00'], []]);
-  await addAllowedSlot(env, { park: '1050', date: '2026-09-16', start: '13:00' }, NOW);
+  await addAllowedSlots(env, [{ park: '1050', date: '2026-09-16', start: '13:00' }], NOW);
   assert.deepEqual(await loadExclusions(env, NOW).then((e) => [e.slots.map(slotKeyOf), e.allowSlots.map(slotKeyOf)]), [[], ['1050|2026-09-16|13:00']]);
   await addExcludedDate(env, '2026-09-16', NOW);
   assert.deepEqual(await loadExclusions(env, NOW).then((e) => [e.dates, e.allowSlots.map(slotKeyOf)]), [['2026-09-16'], ['1050|2026-09-16|13:00']]);
   // 同じ枠をもう一度足しても 1 つ
-  await addAllowedSlot(env, { park: '1050', date: '2026-09-16', start: '13:00' }, NOW);
+  await addAllowedSlots(env, [{ park: '1050', date: '2026-09-16', start: '13:00' }], NOW);
   assert.equal((await loadExclusions(env, NOW)).allowSlots.length, 1);
 
   // 「解除」→ 消える
@@ -690,19 +690,19 @@ test('追加枠の名義は A だけ(2026-12-27): カードに名義の行を出
 
 test('API: /auto/exclusions の dropAllowSlots で、予約が取れた日の「追加枠」を消す(2026-10-25 は日時。11-03 から日ごと全部)', async () => {
   const env = envOf();
-  for (const park of ['1040', '1050', '1160']) await addAllowedSlot(env, { park, date: '2026-09-16', start: '17:00' }, NOW);
-  await addAllowedSlot(env, { park: '1040', date: '2026-09-16', start: '19:00' }, NOW);
-  await addAllowedSlot(env, { park: '1040', date: '2026-09-17', start: '17:00' }, NOW);
+  for (const park of ['1040', '1050', '1160']) await addAllowedSlots(env, [{ park, date: '2026-09-16', start: '17:00' }], NOW);
+  await addAllowedSlots(env, [{ park: '1040', date: '2026-09-16', start: '19:00' }], NOW);
+  await addAllowedSlots(env, [{ park: '1040', date: '2026-09-17', start: '17:00' }], NOW);
   assert.equal((await loadExclusions(env, NOW)).allowSlots.length, 5);
   // 古い形(日時指定): 大島 9/16 17:00 が取れた → 9/16 17:00 の 3 公園ぶんが消え、9/16 19:00 と 9/17 17:00 は残る
   const res = await handleAuto(signed('POST', '/auto/exclusions', { dropAllowSlots: [{ date: '2026-09-16', start: '17:00' }] }, NOW), env, ctx, { now: NOW });
   assert.equal(res.status, 200);
   assert.deepEqual((await res.json()).allowSlots.map(slotKeyOf), ['1040|2026-09-16|19:00', '1040|2026-09-17|17:00']);
   // 新しい形(2026-11-03。日だけ): その日の追加枠を全部消す。壊れた指定は無視。日時指定と混ざってもよい
-  await addAllowedSlot(env, { park: '1050', date: '2026-09-16', start: '09:00' }, NOW);
+  await addAllowedSlots(env, [{ park: '1050', date: '2026-09-16', start: '09:00' }], NOW);
   await dropAllowedSlotsAt(env, [{ date: '2026-09-16' }, null, { date: '2026-09-17', start: '17:00' }], NOW);
   assert.deepEqual((await loadExclusions(env, NOW)).allowSlots.map(slotKeyOf), []);
-  await addAllowedSlot(env, { park: '1040', date: '2026-09-16', start: '19:00' }, NOW);
+  await addAllowedSlots(env, [{ park: '1040', date: '2026-09-16', start: '19:00' }], NOW);
   const res2 = await handleAuto(signed('POST', '/auto/exclusions', { dropAllowSlots: [{ date: '2026-09-16' }], addSlots: [{ park: '1160', date: '2026-09-20', start: '09:00' }] }, NOW), env, ctx, { now: NOW });
   const ex2 = await res2.json();
   assert.deepEqual([ex2.allowSlots, ex2.slots.map(slotKeyOf)], [[], ['1160|2026-09-20|09:00']]);

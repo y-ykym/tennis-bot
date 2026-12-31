@@ -401,7 +401,6 @@ export async function addAllowedSlots(env: Env, list: readonly { park: string; d
   }
   return saveExclusions(env, ex, now);
 }
-export const addAllowedSlot = (env: Env, slot: { park: string; date: string; start: string }, now: number = Date.now()): Promise<Exclusions> => addAllowedSlots(env, [slot], now);
 export async function removeAllowedSlot(env: Env, key: string, now: number = Date.now()): Promise<Exclusions> {
   const ex = await loadExclusions(env, now);
   ex.allowSlots = ex.allowSlots.filter((a) => slotKeyOf(a) !== key);

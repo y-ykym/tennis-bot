@@ -19,7 +19,7 @@
 // 「つうちおふ」中(2026-12-08): Pi の自動予約が動いていれば照会そのものをしない(lib/auto-rules.ts の shouldSkipPolling)
 // ============================================================
 import fs from 'node:fs';
-import { scrapeAvailability, createListScraper } from './lib/scrape.ts';
+import { createListScraper } from './lib/scrape.ts';
 import { filterTargetSlots } from './lib/filter.ts';
 import { loadState, diffNewSlots, saveState } from './lib/state.ts';
 import { sendLineMessage, formatMessage, warmupBookingServer } from './lib/notify.ts';
@@ -55,15 +55,10 @@ async function main(): Promise<void> {
       // 空いている枠だけ返る一覧 JSON を公園ごとに 1 本取る(Pi の自動予約と同じ取り方。2026-11-21)。
       // 以前は公園ごとに トップ + 検索 + 週 JSON × 4 の 6 通信(4 公園で 24 通信・週 JSON は 1 本 5.6 秒)だったのを、
       // トップ + 一覧 の 2 通信(4 公園で 8 通信・一覧は 1 本 0.3〜0.4 秒)に減らす。都サイトへの負荷を下げるため。
-      // SCRAPE_LIST=0 で以前の取り方に戻す
-      if (process.env.SCRAPE_LIST === '0') {
-        slots = await scrapeAvailability();
-      } else {
-        slots = await createListScraper()();
-        // 一部の公園だけ取れなかった回は使わない(取れなかった公園の枠が「消えた」ことになり、次の回に同じ空きをもう一度通知してしまう)
-        const failed = slots.failures?.[0];
-        if (failed) throw failed.error;
-      }
+      slots = await createListScraper()();
+      // 一部の公園だけ取れなかった回は使わない(取れなかった公園の枠が「消えた」ことになり、次の回に同じ空きをもう一度通知してしまう)
+      const failed = slots.failures?.[0];
+      if (failed) throw failed.error;
     } catch (err) {
       const e = toError(err);
       // メンテナンスや一時的な障害の可能性が高いので、静かにスキップ(次回に任せる)。

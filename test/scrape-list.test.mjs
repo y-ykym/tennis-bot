@@ -170,14 +170,13 @@ test('同じセッションでの取り直しも一時エラーなら、従来�
   assert.deepEqual(slots.failures, []);
 });
 
-test('一部の公園だけ 3 回とも失敗したら、取れた分を返して failures(week: null)を添える。全部失敗なら throw', async () => {
+test('一部の公園だけ 3 回とも失敗したら、取れた分を返して failures を添える。全部失敗なら throw', async () => {
   const site = fakeSite({ list: (session, form) => (form.selectAreaBcd === '1050' ? '<html>502</html>' : undefined) });
   const { scrape } = make(site);
   const slots = await scrape();
   assert.equal(slots.length, 3, '猿江の分は返す');
   assert.equal(slots.failures.length, 1);
   assert.equal(slots.failures[0].park.name, '亀戸中央公園');
-  assert.equal(slots.failures[0].week, null);
   assert.match(slots.failures[0].error.message, /亀戸中央公園 の取得に失敗: 一覧データがJSONではありません/);
   const all = fakeSite({ list: () => '<html>502</html>' });
   await assert.rejects(make(all).scrape(), /の取得に失敗: 一覧データがJSONではありません/);
